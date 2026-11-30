@@ -1,0 +1,138 @@
+{{- /*
+The inline leaseworker (inline-leaseworker/ in unionai/cloud), beside the leaseworker:
+one replica in its orchestrator mode, which runs orchestrator tasks
+(flyte.orchestrator.task, WORKER_KIND_SANDBOX) in monty, with no pod. The leasor sends
+it every orchestrator action routed to this cluster, and the leaseworker everything
+else. Its binary is in the image the leaseworker runs. It uses the leaseworker's
+service account, for the same object store role, and the client credentials the
+leaseworker authenticates with. It needs nothing from the Kubernetes API.
+*/}}
+{{- if include "inline-leaseworker.enabled" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inline-leaseworker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "inline-leaseworker.selectorLabels" . | nindent 4 }}
+spec:
+  # One worker per cluster: it reconnects under the same name, so a restarted pod gets
+  # back the leases of the one it replaces. Recreate, as the leasor keeps one stream
+  # per worker name, so two pods would trade it.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "inline-leaseworker.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- $annotations := merge (dict) (.Values.inlineLeaseworker.podAnnotations | default dict) (include "global.podAnnotations" . | fromYaml | default dict) }}
+      {{- with $annotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        platform.union.ai/zone: "dataplane"
+        {{- /* The chart-wide pod labels: on Azure they turn on the workload identity
+        the worker's storage credentials come from. Not the leaseworker's own, which
+        carry its selector. The worker has no component id on the operator side yet, so
+        a platform.union.ai/component set through these labels is dropped rather than
+        left to report it as something else. */}}
+        {{- $labels := merge (dict) (.Values.inlineLeaseworker.podLabels | default dict) (include "global.podLabels" . | fromYaml | default dict) }}
+        {{- with omit $labels "platform.union.ai/component" }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
+        {{- end }}
+        {{- include "inline-leaseworker.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.inlineLeaseworker.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "leaseworker.serviceAccountName" . }}
+      {{- /* The leaseworker's class unless it has its own. Never a reserved system
+      class: GKE restricts those to kube-system. */}}
+      {{- with .Values.inlineLeaseworker.priorityClassName | default .Values.leaseworker.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.inlineLeaseworker.terminationGracePeriodSeconds }}
+      {{- if .Values.secrets.admin.enable }}
+      volumes:
+        - name: secret-volume
+          secret:
+            secretName: {{ .Values.operator.secretName }}
+      {{- end }}
+      containers:
+        - name: inline-leaseworker
+          image: "{{ tpl .Values.image.union.repository . }}:{{ .Values.image.union.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.union.pullPolicy }}
+          command:
+            - inline-leaseworker
+            - orchestrator
+            - --name
+            - {{ tpl (.Values.inlineLeaseworker.workerName | toString) . | quote }}
+          ports:
+            - name: metrics
+              containerPort: 10255
+              protocol: TCP
+          env:
+            - name: SANDBOX_ENDPOINT
+              value: {{ include "inline-leaseworker.endpoint" . | quote }}
+            - name: SANDBOX_ORG
+              value: {{ tpl (.Values.leaseworker.config.organization | toString) . | quote }}
+            - name: SANDBOX_CLUSTER
+              value: {{ tpl (.Values.leaseworker.config.cluster | toString) . | quote }}
+            {{- /* Without the admin secret the worker sends no credentials, as the
+            leaseworker does in an authless install. */}}
+            {{- if .Values.secrets.admin.enable }}
+            - name: SANDBOX_CLIENT_ID
+              value: {{ tpl (.Values.config.union.auth.clientId | toString) . | quote }}
+            - name: SANDBOX_CLIENT_SECRET_FILE
+              value: {{ .Values.config.union.auth.clientSecretLocation | default "/etc/union/secret/client_secret" | quote }}
+            {{- end }}
+            - name: SANDBOX_CAPACITY
+              value: {{ .Values.inlineLeaseworker.capacity | quote }}
+            - name: SANDBOX_MAX_ORCHESTRATOR_MEMORY_MIB
+              value: {{ .Values.inlineLeaseworker.maxOrchestratorMemoryMiB | quote }}
+            - name: SANDBOX_LOG_FORMAT
+              value: json
+            {{- with include "inline-leaseworker.storageEnv" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- /* additionalPodEnvVars carries an egress proxy (HTTPS_PROXY, NO_PROXY),
+            which the worker dials the control plane and the object store through. */}}
+            {{- with include "global.podEnvVars.additionalPodEnvVars" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.inlineLeaseworker.podEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          # Fails once the worker has had no lease stream for 10 minutes
+          # (SANDBOX_STREAM_DOWN_LIMIT_SECONDS), so a worker that cannot get back to
+          # the leasor is restarted.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.inlineLeaseworker.resources | nindent 12 }}
+          {{- with .Values.inlineLeaseworker.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.secrets.admin.enable }}
+          volumeMounts:
+            - name: secret-volume
+              mountPath: /etc/union/secret
+              readOnly: true
+          {{- end }}
+      {{- /* The leaseworker's scheduling, so it lands on the same nodes. */}}
+      {{- include "leaseworker.scheduling" . | nindent 6 }}
+      {{- include "additionalPodSpec" . | nindent 6 }}
+{{- end }}

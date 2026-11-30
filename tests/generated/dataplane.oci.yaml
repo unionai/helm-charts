@@ -6017,6 +6017,30 @@ data:
         - source_labels: [__meta_kubernetes_pod_name]
           action: replace
           target_label: pod
+    # Inline leaseworker metrics (orchestrator tasks).
+    # No-op when it is not deployed (no pods match the label selector).
+    - job_name: 'inline-leaseworker'
+      kubernetes_sd_configs:
+        - role: pod
+          namespaces:
+            own_namespace: true
+          selectors:
+            - role: pod
+              label: app=inline-leaseworker
+      metric_relabel_configs:
+        - source_labels: [__name__]
+          regex: "inline_leaseworker_.*"
+          action: keep
+      relabel_configs:
+        - source_labels: [__meta_kubernetes_pod_container_name]
+          regex: inline-leaseworker
+          action: keep
+        - source_labels: [__meta_kubernetes_namespace]
+          action: replace
+          target_label: namespace
+        - source_labels: [__meta_kubernetes_pod_name]
+          action: replace
+          target_label: pod
     # Kourier gateway (envoy) metrics for app serving.
     # No-op when serving is not enabled (no pods match the label selector).
     - job_name: 'serving-envoy'
@@ -10450,6 +10474,126 @@ spec:
                 app.kubernetes.io/name: imagebuilder-buildkit
                 app.kubernetes.io/instance: release-name
             topologyKey: "kubernetes.io/hostname"
+---
+# Source: dataplane/templates/inline-leaseworker/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inline-leaseworker
+  namespace: union
+  labels:
+    app: inline-leaseworker
+spec:
+  # One worker per cluster: it reconnects under the same name, so a restarted pod gets
+  # back the leases of the one it replaces. Recreate, as the leasor keeps one stream
+  # per worker name, so two pods would trade it.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: inline-leaseworker
+  template:
+    metadata:
+      labels:
+        platform.union.ai/zone: "dataplane"
+        app: inline-leaseworker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: union-system
+      priorityClassName: union-leaseworker
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - name: secret-volume
+          secret:
+            secretName: union-secret-auth
+      containers:
+        - name: inline-leaseworker
+          image: "public.ecr.aws/unionai/unionoperator:2026.11.15"
+          imagePullPolicy: IfNotPresent
+          command:
+            - inline-leaseworker
+            - orchestrator
+            - --name
+            - "inline-leaseworker"
+          ports:
+            - name: metrics
+              containerPort: 10255
+              protocol: TCP
+          env:
+            - name: SANDBOX_ENDPOINT
+              value: "dns:///union.us-west-2.union.ai"
+            - name: SANDBOX_ORG
+              value: "union"
+            - name: SANDBOX_CLUSTER
+              value: "union-oci"
+            - name: SANDBOX_CLIENT_ID
+              value: "clientId"
+            - name: SANDBOX_CLIENT_SECRET_FILE
+              value: "/etc/union/secret/client_secret"
+            - name: SANDBOX_CAPACITY
+              value: "1000"
+            - name: SANDBOX_MAX_ORCHESTRATOR_MEMORY_MIB
+              value: "256"
+            - name: SANDBOX_LOG_FORMAT
+              value: json
+            - name: AWS_REGION
+              value: "us-ashburn-1"
+            - name: FLYTE_AWS_ENDPOINT
+              value: "https://xxxxxxxxxxx.compat.objectstorage.us-ashburn-1.oraclecloud.com"
+            - name: FLYTE_AWS_ACCESS_KEY_ID
+              value: "accessKey"
+            - name: FLYTE_AWS_SECRET_ACCESS_KEY
+              value: "secretKey"
+            - name: AWS_REQUEST_CHECKSUM_CALCULATION
+              value: "when_required"
+            - name: CREATE_UPRIVER_DATA_SOURCE
+              value: "true"
+            - name: SOME_NUMERIC_VAR
+              value: "42"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          # Fails once the worker has had no lease stream for 10 minutes
+          # (SANDBOX_STREAM_DOWN_LIMIT_SECONDS), so a worker that cannot get back to
+          # the leasor is restarted.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            limits:
+              cpu: 2
+              memory: 4Gi
+            requests:
+              cpu: 500m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: secret-volume
+              mountPath: /etc/union/secret
+              readOnly: true
+      
+      nodeSelector:
+        flyte.org/node-role: worker
+      tolerations:
+        - effect: NoSchedule
+          key: flyte.org/node-role
+          operator: Equal
+          value: worker
+      
+
 ---
 # Source: dataplane/templates/leaseworker/deployment.yaml
 apiVersion: apps/v1
