@@ -74,6 +74,18 @@ Kubernetes: `>= 1.28.0-0`
 
 ## Optional Components
 
+### Image builder bootstrap
+
+With `imageBuilder.bootstrap.enabled: true`, the chart registers the `build-image`
+task with image artifact publication enabled. The task preserves its string output
+and uploads artifact metadata itself, without CoPilot data loading.
+
+The `build-image` binary selected by `image.tag` must support
+`--publish-image-artifact`. Roll out this chart change with the matching Cloud
+image build; older binaries reject the new flag. The bootstrap image's pinned
+Flyte SDK must also support `produces_artifacts` (the serialization test uses
+Flyte 2.13.3).
+
 ### ScyllaDB Manager (Backup and Restore)
 
 **ScyllaDB Manager is NOT included as a subchart** to avoid cross-namespace deployment complexity. If you need backup, repair, or monitoring features for ScyllaDB, you can install scylla-manager separately.
