@@ -18,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD_FILES = [
     REPO_ROOT / "charts/controlplane/dashboards/union-controlplane-overview.json",
     REPO_ROOT / "charts/dataplane/dashboards/union-dataplane-overview.json",
+    REPO_ROOT / "charts/dataplane/dashboards/union-dataplane-executions-overview.json",
 ]
 
 PROMETHEUSRULE_FILES = [
@@ -107,6 +108,7 @@ EXCLUDE = {
     "unless",
     # Common label names (not metrics)
     "namespace",
+    "cluster_pool",
     "pod",
     "container",
     "deployment",
@@ -318,7 +320,7 @@ def main():
     for df in DASHBOARD_FILES:
         plane = plane_name(df)
         metrics = extract_from_dashboard(df)
-        data.setdefault(plane, {})["dashboard_metrics"] = metrics
+        data.setdefault(plane, {}).setdefault("dashboard_metrics", set()).update(metrics)
 
     for pf in PROMETHEUSRULE_FILES:
         plane = plane_name(pf)
