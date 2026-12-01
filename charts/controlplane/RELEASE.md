@@ -1,5 +1,23 @@
 # controlplane — Release Notes
 
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: configure webhook CIDR allowlists ([#709](https://github.com/unionai/helm-charts/pull/709))
+
+Self-hosted operators can set
+`services.executions.configMap.notifications_v2.webhook.allowedCIDRs` to permit
+webhook URLs that resolve to private IPs in explicitly allowed ranges. It defaults
+to an empty list; keep it empty on shared, multi-tenant control planes.
+
+Notable image changes (unionai/cloud `release/2026.11.15..release/2026.12.0`, `953e3f0dbe`):
+
+- **Webhook notifications:** self-hosted control planes can allow webhook targets in configured private CIDR ranges ([cloud#19964](https://github.com/unionai/cloud/pull/19964)).
+- **Leaseworker:** unconfigured resource dimensions are omitted instead of sent as zero, preventing ephemeral-storage pod evictions ([cloud#20750](https://github.com/unionai/cloud/pull/20750)); see the `dataplane` notes.
+- **Console:** deployment model names are now consistently Union-Managed, Self-Managed and Self-Hosted ([cloud#20620](https://github.com/unionai/cloud/pull/20620)); see the `selfhosted-base` notes.
+
 ## 2026.11.15
 
 `version` and `appVersion` move `2026.11.14` → `2026.11.15`, picking up the new
