@@ -1,5 +1,17 @@
 # dataplane — Release Notes
 
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`; lockstep release with
+the `controlplane` chart. No dataplane template changes.
+
+### Leaseworker omits unconfigured zero-valued resources ([cloud#20750](https://github.com/unionai/cloud/pull/20750))
+
+The leaseworker no longer sends zero-valued resource requests and limits for
+dimensions that are not configured. This prevents pods from being evicted for
+ephemeral-storage usage against a zero limit; explicitly configured storage
+defaults continue to apply. The `controlplane` notes list the other image changes.
+
 ## 2026.11.15
 
 `version` and `appVersion` move `2026.11.14` → `2026.11.15`; lockstep release with

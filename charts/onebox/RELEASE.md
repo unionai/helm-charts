@@ -1,5 +1,17 @@
 # onebox — Release Notes
 
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`, picking up the new
+images. Lockstep release with the `controlplane` / `dataplane` charts. This chart is
+published as both `selfhosted-base` and `onebox`.
+
+### Console deployment model names ([cloud#20620](https://github.com/unionai/cloud/pull/20620))
+
+The console now consistently labels the deployment models **Union-Managed**,
+**Self-Managed** and **Self-Hosted** across the cluster setup flow, install panel,
+and license-related pages.
+
 ## 2026.11.15
 
 `version` and `appVersion` move `2026.11.14` → `2026.11.15`, picking up the new
