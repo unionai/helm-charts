@@ -62,6 +62,7 @@ build_image_task = ContainerTask(
     image=f"{union_image_name_prefix}/build-image:{app_version}",
     inputs={"spec": str, "context": str, "target_image": str},
     outputs={"fully_qualified_image": str},
+    produces_artifacts=True,
     pod_template=flyte.PodTemplate(
         primary_container_name="main",
         annotations=task_pod_annotations or None,
@@ -182,6 +183,7 @@ build_image_task = ContainerTask(
         "--target-image",
         "{{.inputs.target_image}}",
         "--optimize",
+        "--publish-image-artifact",
     ],
 )
 
