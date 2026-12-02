@@ -80,6 +80,14 @@ With `imageBuilder.bootstrap.enabled: true`, the chart registers the `build-imag
 task with image artifact publication enabled. The task preserves its string output
 and uploads artifact metadata itself, without CoPilot data loading.
 
+With the matching builder and console updates, the Artifacts page groups new
+container images by their requested image name and shows published versions in
+an expandable row. Selecting a version opens a drawer with copyable image
+references and the requested build recipe. New artifacts also include the build
+completion time and compressed size for each published platform. Size describes
+registry blobs, not unpacked filesystem usage. Existing artifacts remain readable;
+fields absent from older artifacts are shown as unavailable.
+
 The `build-image` binary selected by `image.tag` must support
 `--publish-image-artifact`. Roll out this chart change with the matching Cloud
 image build; older binaries reject the new flag. The bootstrap image's pinned
