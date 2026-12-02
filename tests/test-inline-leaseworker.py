@@ -25,11 +25,16 @@ ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "charts/dataplane"
 HELM = os.environ.get("HELM_BIN", "helm")
 BASE = [
-    "--set", "global.CONTROLPLANE_HOST=cp.example.com",
-    "--set", "orgName=acme",
-    "--set", "clusterName=dp1",
-    "--set", "secrets.admin.clientId=client",
-    "--set", "secrets.admin.clientSecret=secret",
+    "--set",
+    "global.CONTROLPLANE_HOST=cp.example.com",
+    "--set",
+    "orgName=acme",
+    "--set",
+    "clusterName=dp1",
+    "--set",
+    "secrets.admin.clientId=client",
+    "--set",
+    "secrets.admin.clientSecret=secret",
 ]
 
 
@@ -44,9 +49,7 @@ def render(*args, namespace="union"):
 
 
 def find(docs, kind, name):
-    return next(
-        (d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name), None
-    )
+    return next((d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name), None)
 
 
 def worker(*args, **kwargs):
@@ -107,9 +110,12 @@ class InlineLeaseworker(unittest.TestCase):
 
     def test_an_insecure_connection_is_dialed_in_the_clear_without_credentials(self):
         deployment = worker(
-            "--set", "config.union.connection.insecure=true",
-            "--set", "secrets.admin.enable=false",
-            "--set", "zero_trust.enabled=false",
+            "--set",
+            "config.union.connection.insecure=true",
+            "--set",
+            "secrets.admin.enable=false",
+            "--set",
+            "zero_trust.enabled=false",
         )
         got = env(deployment)
         self.assertEqual("http://cp.example.com", got["SANDBOX_ENDPOINT"])
@@ -126,29 +132,53 @@ class InlineLeaseworker(unittest.TestCase):
         s3 = ("FLYTE_AWS_ENDPOINT", "FLYTE_AWS_ACCESS_KEY_ID", "FLYTE_AWS_SECRET_ACCESS_KEY")
         cases = {
             "compat": (
-                ["storage.provider=compat", "storage.endpoint=http://minio:9000",
-                 "storage.accessKey=AK", "storage.secretKey=SK", "storage.region=us-east-1"],
-                {"FLYTE_AWS_ENDPOINT": "http://minio:9000", "FLYTE_AWS_ACCESS_KEY_ID": "AK",
-                 "FLYTE_AWS_SECRET_ACCESS_KEY": "SK", "AWS_REGION": "us-east-1"},
+                [
+                    "storage.provider=compat",
+                    "storage.endpoint=http://minio:9000",
+                    "storage.accessKey=AK",
+                    "storage.secretKey=SK",
+                    "storage.region=us-east-1",
+                ],
+                {
+                    "FLYTE_AWS_ENDPOINT": "http://minio:9000",
+                    "FLYTE_AWS_ACCESS_KEY_ID": "AK",
+                    "FLYTE_AWS_SECRET_ACCESS_KEY": "SK",
+                    "AWS_REGION": "us-east-1",
+                },
                 (),
             ),
             "aws-iam": (
-                ["storage.provider=aws", "storage.authType=iam", "storage.region=us-west-2",
-                 "storage.accessKey=AK", "storage.secretKey=SK"],
+                [
+                    "storage.provider=aws",
+                    "storage.authType=iam",
+                    "storage.region=us-west-2",
+                    "storage.accessKey=AK",
+                    "storage.secretKey=SK",
+                ],
                 {"AWS_REGION": "us-west-2"},
                 s3,
             ),
             "aws-accesskey": (
-                ["storage.provider=aws", "storage.authType=accesskey", "storage.accessKey=AK",
-                 "storage.secretKey=SK"],
+                [
+                    "storage.provider=aws",
+                    "storage.authType=accesskey",
+                    "storage.accessKey=AK",
+                    "storage.secretKey=SK",
+                ],
                 {"FLYTE_AWS_ACCESS_KEY_ID": "AK", "FLYTE_AWS_SECRET_ACCESS_KEY": "SK"},
                 ("FLYTE_AWS_ENDPOINT",),
             ),
             "secret-ref": (
-                ["storage.provider=compat", "storage.credentialsSecretRef.name=creds",
-                 "storage.accessKey=AK", "storage.secretKey=SK"],
-                {"FLYTE_AWS_ACCESS_KEY_ID": secret_ref("creds", "access_key_id"),
-                 "FLYTE_AWS_SECRET_ACCESS_KEY": secret_ref("creds", "secret_key")},
+                [
+                    "storage.provider=compat",
+                    "storage.credentialsSecretRef.name=creds",
+                    "storage.accessKey=AK",
+                    "storage.secretKey=SK",
+                ],
+                {
+                    "FLYTE_AWS_ACCESS_KEY_ID": secret_ref("creds", "access_key_id"),
+                    "FLYTE_AWS_SECRET_ACCESS_KEY": secret_ref("creds", "secret_key"),
+                },
                 (),
             ),
             "gcs": (
@@ -157,19 +187,30 @@ class InlineLeaseworker(unittest.TestCase):
                 (*s3, "AWS_REGION"),
             ),
             "custom-s3": (
-                ["storage.provider=custom", "storage.custom.type=stow",
-                 "storage.custom.stow.kind=s3",
-                 "storage.custom.stow.config.endpoint=https://s3.example.com",
-                 "storage.custom.stow.config.region=eu-west-1",
-                 "storage.custom.stow.config.access_key_id=AK",
-                 "storage.custom.stow.config.secret_key=SK"],
-                {"FLYTE_AWS_ENDPOINT": "https://s3.example.com", "AWS_REGION": "eu-west-1",
-                 "FLYTE_AWS_ACCESS_KEY_ID": "AK", "FLYTE_AWS_SECRET_ACCESS_KEY": "SK"},
+                [
+                    "storage.provider=custom",
+                    "storage.custom.type=stow",
+                    "storage.custom.stow.kind=s3",
+                    "storage.custom.stow.config.endpoint=https://s3.example.com",
+                    "storage.custom.stow.config.region=eu-west-1",
+                    "storage.custom.stow.config.access_key_id=AK",
+                    "storage.custom.stow.config.secret_key=SK",
+                ],
+                {
+                    "FLYTE_AWS_ENDPOINT": "https://s3.example.com",
+                    "AWS_REGION": "eu-west-1",
+                    "FLYTE_AWS_ACCESS_KEY_ID": "AK",
+                    "FLYTE_AWS_SECRET_ACCESS_KEY": "SK",
+                },
                 (),
             ),
             "custom-azure": (
-                ["storage.provider=custom", "storage.custom.type=stow",
-                 "storage.custom.stow.kind=azure", "storage.custom.stow.config.account=acct"],
+                [
+                    "storage.provider=custom",
+                    "storage.custom.type=stow",
+                    "storage.custom.stow.kind=azure",
+                    "storage.custom.stow.config.account=acct",
+                ],
                 {"AZURE_STORAGE_ACCOUNT_NAME": "acct"},
                 (*s3, "AWS_REGION", "AZURE_STORAGE_ACCOUNT_KEY"),
             ),
@@ -184,10 +225,14 @@ class InlineLeaseworker(unittest.TestCase):
 
     def test_pod_labels_and_env_are_the_chart_wide_ones(self):
         deployment = worker(
-            "--set-string", r"additionalPodLabels.azure\.workload\.identity/use=true",
-            "--set", "additionalPodEnvVars.HTTPS_PROXY=http://proxy:3128",
-            "--set", "inlineLeaseworker.podLabels.own=label",
-            "--set", "inlineLeaseworker.podLabels.app=leaseworker",
+            "--set-string",
+            r"additionalPodLabels.azure\.workload\.identity/use=true",
+            "--set",
+            "additionalPodEnvVars.HTTPS_PROXY=http://proxy:3128",
+            "--set",
+            "inlineLeaseworker.podLabels.own=label",
+            "--set",
+            "inlineLeaseworker.podLabels.app=leaseworker",
         )
         labels = deployment["spec"]["template"]["metadata"]["labels"]
         self.assertEqual("true", labels["azure.workload.identity/use"])
