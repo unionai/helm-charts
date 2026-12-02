@@ -249,6 +249,17 @@ class InlineLeaseworker(unittest.TestCase):
                 for name in refused:
                     self.assertNotIn(name, got)
 
+    def test_referenced_storage_keys_restart_it_when_the_storage_config_changes(self):
+        def annotations(*sets):
+            deployment = worker(*[arg for s in sets for arg in ("--set", s)])
+            return deployment["spec"]["template"]["metadata"].get("annotations", {})
+
+        ref = "storage.credentialsSecretRef.name=creds"
+        self.assertNotIn("storageChecksum", annotations())
+        before = annotations(ref)["storageChecksum"]
+        self.assertEqual(before, annotations(ref)["storageChecksum"])
+        self.assertNotEqual(before, annotations(ref, "storage.region=eu-west-1")["storageChecksum"])
+
     def test_pod_labels_and_env_are_the_chart_wide_ones(self):
         deployment = worker(
             "--set-string",

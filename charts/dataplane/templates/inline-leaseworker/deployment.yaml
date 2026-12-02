@@ -28,6 +28,13 @@ spec:
   template:
     metadata:
       {{- $annotations := merge (dict) (.Values.inlineLeaseworker.podAnnotations | default dict) (include "global.podAnnotations" . | fromYaml | default dict) }}
+      {{- /* Keys taken from storage.credentialsSecretRef reach the worker by reference,
+      which leaves the pod as it was when they are rotated. The storage config carries
+      their values, read at render time, so its checksum restarts the worker on the
+      upgrade that rolls the leaseworker onto them. */}}
+      {{- if .Values.storage.credentialsSecretRef.name }}
+      {{- $_ := set $annotations "storageChecksum" (include "storage" . | sha256sum) }}
+      {{- end }}
       {{- with $annotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
