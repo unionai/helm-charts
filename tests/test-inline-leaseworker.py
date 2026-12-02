@@ -108,6 +108,32 @@ class InlineLeaseworker(unittest.TestCase):
     def test_it_is_not_rendered_where_the_certificate_is_not_verified(self):
         self.assertIsNone(worker("--set", "config.union.connection.insecureSkipVerify=true"))
 
+    def test_it_is_not_rendered_where_it_cannot_read_the_action_uris(self):
+        oci = ["--set", "storage.provider=oci", "--set", "storage.bucketName=bucket"]
+        self.assertIsNone(worker(*oci))
+        self.assertIsNotNone(worker(*oci, "--set", "storage.metadataPrefix=s3://bucket"))
+        self.assertIsNone(worker("--set", "storage.metadataPrefix=azblob://container"))
+
+    def test_the_leaseworkers_raw_config_names_its_org_and_cluster(self):
+        docs = render(
+            "--set",
+            "leaseworker.raw_config.cluster=other",
+            "--set",
+            "leaseworker.raw_config.organization=org2",
+        )
+        config = yaml.safe_load(find(docs, "ConfigMap", "leaseworker")["data"]["config.yaml"])
+        got = env(find(docs, "Deployment", "inline-leaseworker"))
+        self.assertEqual("other", got["SANDBOX_CLUSTER"])
+        self.assertEqual("org2", got["SANDBOX_ORG"])
+        self.assertEqual(config["leaseworker"]["cluster"], got["SANDBOX_CLUSTER"])
+        self.assertEqual(config["leaseworker"]["organization"], got["SANDBOX_ORG"])
+
+    def test_no_credentials_where_authentication_is_off(self):
+        deployment = worker("--set", "config.union.auth.enable=false")
+        self.assertNotIn("SANDBOX_CLIENT_ID", env(deployment))
+        self.assertNotIn("volumes", deployment["spec"]["template"]["spec"])
+        self.assertNotIn("volumeMounts", container(deployment))
+
     def test_an_insecure_connection_is_dialed_in_the_clear_without_credentials(self):
         deployment = worker(
             "--set",

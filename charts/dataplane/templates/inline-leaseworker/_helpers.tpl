@@ -1,10 +1,35 @@
 {{/*
-Whether the inline leaseworker renders: beside the leaseworker only, and not where the
-control plane's certificate is not verified (config.union.connection.insecureSkipVerify),
-as the worker verifies against the system roots and has no way to skip that.
+Whether the inline leaseworker renders: beside the leaseworker only, and only where it
+can do its work. Not where the control plane's certificate is not verified
+(config.union.connection.insecureSkipVerify), as the worker verifies against the system
+roots and has no way to skip that. Not where action inputs and outputs are at URIs it
+cannot read: it picks the store from the URI's protocol and knows s3, gs and the Azure
+ones, so not oci:// (storage.provider "oci") or any other storage.metadataPrefix. Setting
+storage.metadataPrefix to s3://<bucket> brings an S3-compatible store back in.
 */}}
 {{- define "inline-leaseworker.enabled" -}}
-{{- if and .Values.leaseworker.enabled .Values.inlineLeaseworker.enabled (not .Values.config.union.connection.insecureSkipVerify) -}}
+{{- $scheme := first (splitList "://" (include "storage.metadata-prefix" .)) -}}
+{{- $readable := has $scheme (list "s3" "s3a" "gs" "abfs" "abfss" "az") -}}
+{{- if and .Values.leaseworker.enabled .Values.inlineLeaseworker.enabled $readable (not .Values.config.union.connection.insecureSkipVerify) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+The leaseworker's organization or cluster, as its ConfigMap resolves it:
+leaseworker.raw_config over leaseworker.config. Call with (dict "root" $ "key" "cluster").
+*/}}
+{{- define "inline-leaseworker.identity" -}}
+{{- $config := mustMergeOverwrite (deepCopy (.root.Values.leaseworker.config | default dict)) (deepCopy (.root.Values.leaseworker.raw_config | default dict)) -}}
+{{- tpl (index $config .key | default "" | toString) .root -}}
+{{- end -}}
+
+{{/*
+Whether the worker authenticates, as the leaseworker does: with the admin secret, unless
+config.union.auth.enable turns authentication off.
+*/}}
+{{- define "inline-leaseworker.authenticated" -}}
+{{- if and .Values.secrets.admin.enable (ne (toString .Values.config.union.auth.enable) "false") -}}
 true
 {{- end -}}
 {{- end -}}

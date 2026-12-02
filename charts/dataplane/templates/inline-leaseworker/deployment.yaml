@@ -56,7 +56,7 @@ spec:
       priorityClassName: {{ . }}
       {{- end }}
       terminationGracePeriodSeconds: {{ .Values.inlineLeaseworker.terminationGracePeriodSeconds }}
-      {{- if .Values.secrets.admin.enable }}
+      {{- if include "inline-leaseworker.authenticated" . }}
       volumes:
         - name: secret-volume
           secret:
@@ -79,12 +79,12 @@ spec:
             - name: SANDBOX_ENDPOINT
               value: {{ include "inline-leaseworker.endpoint" . | quote }}
             - name: SANDBOX_ORG
-              value: {{ tpl (.Values.leaseworker.config.organization | toString) . | quote }}
+              value: {{ include "inline-leaseworker.identity" (dict "root" . "key" "organization") | quote }}
             - name: SANDBOX_CLUSTER
-              value: {{ tpl (.Values.leaseworker.config.cluster | toString) . | quote }}
-            {{- /* Without the admin secret the worker sends no credentials, as the
-            leaseworker does in an authless install. */}}
-            {{- if .Values.secrets.admin.enable }}
+              value: {{ include "inline-leaseworker.identity" (dict "root" . "key" "cluster") | quote }}
+            {{- /* Without the admin secret, or with config.union.auth.enable off, the
+            worker sends no credentials, as the leaseworker does in an authless install. */}}
+            {{- if include "inline-leaseworker.authenticated" . }}
             - name: SANDBOX_CLIENT_ID
               value: {{ tpl (.Values.config.union.auth.clientId | toString) . | quote }}
             - name: SANDBOX_CLIENT_SECRET_FILE
@@ -126,7 +126,7 @@ spec:
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.secrets.admin.enable }}
+          {{- if include "inline-leaseworker.authenticated" . }}
           volumeMounts:
             - name: secret-volume
               mountPath: /etc/union/secret
