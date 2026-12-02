@@ -1,5 +1,35 @@
 # controlplane — Release Notes
 
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`, picking up the new
+images. Lockstep release with the `dataplane` chart. No controlplane template changes.
+
+Notable image changes (unionai/cloud `release/2026.12.0..release/2026.12.1`, `c4bbc7f820`):
+
+- **Cluster resource sync:** fields dropped from cluster resource templates are now removed from the cluster ([cloud#20760](https://github.com/unionai/cloud/pull/20760)); see the `dataplane` notes.
+- **Runs:** aborting a finished run no longer rewrites its state, and `CreateRun` rejects a run that already exists ([flyteorg/flyte#8416](https://github.com/flyteorg/flyte/pull/8416), via [cloud#20760](https://github.com/unionai/cloud/pull/20760)).
+- **Object store:** Flyte components keep idle connections to the object store open for reuse ([unionai/flyte#1061](https://github.com/unionai/flyte/pull/1061), via [cloud#20760](https://github.com/unionai/cloud/pull/20760)).
+- **Authorization:** control plane services and `union-authz` reuse HTTP connections to each other, reducing connection churn under concurrent authorization checks ([cloud#20684](https://github.com/unionai/cloud/pull/20684)).
+
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: configure webhook CIDR allowlists ([#709](https://github.com/unionai/helm-charts/pull/709))
+
+Self-hosted operators can set
+`services.executions.configMap.notifications_v2.webhook.allowedCIDRs` to permit
+webhook URLs that resolve to private IPs in explicitly allowed ranges. It defaults
+to an empty list; keep it empty on shared, multi-tenant control planes.
+
+Notable image changes (unionai/cloud `release/2026.11.15..release/2026.12.0`, `953e3f0dbe`):
+
+- **Webhook notifications:** self-hosted control planes can allow webhook targets in configured private CIDR ranges ([cloud#19964](https://github.com/unionai/cloud/pull/19964)).
+- **Leaseworker:** unconfigured resource dimensions are omitted instead of sent as zero, preventing ephemeral-storage pod evictions ([cloud#20750](https://github.com/unionai/cloud/pull/20750)); see the `dataplane` notes.
+- **Console:** deployment model names are now consistently Union-Managed, Self-Managed and Self-Hosted ([cloud#20620](https://github.com/unionai/cloud/pull/20620)); see the `selfhosted-base` notes.
+
 ## 2026.11.15
 
 `version` and `appVersion` move `2026.11.14` → `2026.11.15`, picking up the new
