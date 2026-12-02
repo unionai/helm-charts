@@ -59,10 +59,22 @@ data:
       {{- end }}
       #  enableDepot: {{ include "operator.enableDepot" . | default "false" }}
       tunnel:
-        enableDirectToAppIngress: {{ if and (include "apps.enabled" .) .Values.tunnelService.apps.enableGlobalIngress }}true{{ else }}false{{ end }}
+        {{- $appsPublicIngress := dig "enablePublicIngress" true .Values.tunnelService.apps }}
+        {{- if and (not $appsPublicIngress) .Values.tunnelService.apps.originURL }}
+        {{- fail "tunnelService.apps.originURL has no effect when tunnelService.apps.enablePublicIngress is false; unset one of them" }}
+        {{- end }}
+        enableDirectToAppIngress: {{ if and (include "apps.enabled" .) $appsPublicIngress .Values.tunnelService.apps.enableGlobalIngress }}true{{ else }}false{{ end }}
         deploymentToRestart: union-operator-proxy
         {{- if include "apps.enabled" . }}
-        {{- if .Values.tunnelService.apps.originURL }}
+        {{- if not $appsPublicIngress }}
+        {{- /* Belt and braces for control planes that predate
+               disableDataplaneAppIngress and would still route the apps
+               hostname: send it to an origin that can never resolve. .invalid
+               is reserved by RFC 2606, and the trailing dot stops the pod's
+               DNS search path from turning it into a Service lookup
+               (<svc>.invalid.svc.cluster.local). */}}
+        appIngressOriginURL: "http://apps-public-ingress-disabled.invalid."
+        {{- else if .Values.tunnelService.apps.originURL }}
         appIngressOriginURL: {{ .Values.tunnelService.apps.originURL | quote }}
         {{- else if include "serving.useVendoredGateway" . }}
         appIngressOriginURL: "http://{{ include "gateway.fullname" . }}:{{ .Values.gateway.service.httpAppsPort }}"
@@ -72,6 +84,11 @@ data:
         {{- end }}
         {{- if .Values.zero_trust.enabled }}
         enableDataplaneIngress: true
+        {{- if not $appsPublicIngress }}
+        {{- /* The control plane then creates no DNS record and no tunnel
+               ingress rule for *.apps.<cluster>.dp.<tenant>. */}}
+        disableDataplaneAppIngress: true
+        {{- end }}
         {{- with .Values.tunnelService.dataplane.originURL }}
         dataplaneIngressOriginURL: {{ . | quote }}
         {{- else }}

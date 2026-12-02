@@ -2883,7 +2883,23 @@ tunnelService:
   dataplane:
     originURL: ""
   apps:
+    # -- Publish the tenant-wide apps hostname (`*.apps.<tenant>`) through the
+    # tunnel. Turn off on a cluster that should not receive tenant-wide app
+    # traffic; the per-cluster hostname is unaffected.
     enableGlobalIngress: true
+    # -- Publish apps through the Union tunnel. Set to `false` to disable the
+    # tunnel path. Private-only access via `gateway.publicLoadBalancer` also
+    # requires cloud-specific internal-LB annotations and separately configured
+    # private DNS for `*.apps.<cluster>.dp.<tenant>`; this flag configures neither.
+    # With this off the control plane creates
+    # no public DNS record and no tunnel route for the per-cluster apps
+    # hostname, `enableGlobalIngress` is treated as false, and `originURL` must
+    # be unset. Needs a control plane that honors the setting; against an older
+    # one the route still exists but points at an unresolvable origin, so the
+    # hostname answers 502 instead of serving the app. A DNS record created
+    # before the setting was turned off is not removed.
+    enablePublicIngress: true
+    # -- Override the in-cluster origin the tunnel forwards app traffic to.
     originURL: ""
 
 # -- Union app serving (Knative Serving). Supersedes the deprecated
