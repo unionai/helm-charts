@@ -1,5 +1,98 @@
 # dataplane — Release Notes
 
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`; lockstep release with
+the `controlplane` chart. No dataplane template changes.
+
+### Cluster resource sync removes dropped template fields ([cloud#20760](https://github.com/unionai/cloud/pull/20760))
+
+With `clusterresourcesync.enabled`, cluster resource sync now removes fields dropped
+from templates after it records its first baseline. Fields removed before that
+baseline still require manual cleanup. Resources whose snapshots exceed the
+annotation budget keep syncing without automatic field-removal tracking; fields
+removed during that gap also require manual cleanup. Concurrent syncs are now
+serialized, and the template checksum cache is safe for concurrent use
+([unionai/flyte#1055](https://github.com/unionai/flyte/pull/1055),
+[#1059](https://github.com/unionai/flyte/pull/1059),
+[#1060](https://github.com/unionai/flyte/pull/1060)).
+
+### Operator proxy shares its object stores ([cloud#20742](https://github.com/unionai/cloud/pull/20742))
+
+`union-operator-proxy` creates one set of object stores shared by its gRPC and
+Connect handlers instead of one set per handler, and no longer leaks a goroutine
+for each proxied request.
+
+### Envoy 1.39.6 ([cloud#20769](https://github.com/unionai/cloud/pull/20769))
+
+Union's Envoy image moves from Envoy 1.38.9 to 1.39.6.
+
+The v2 executor also shares one Kubernetes event watcher across plugin managers
+and fixes two data races ([flyteorg/flyte#8502](https://github.com/flyteorg/flyte/pull/8502),
+[#8472](https://github.com/flyteorg/flyte/pull/8472),
+[#8492](https://github.com/flyteorg/flyte/pull/8492)). The `controlplane` notes list
+the other image changes.
+
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`; lockstep release with
+the `controlplane` chart. No dataplane template changes.
+
+### Leaseworker omits unconfigured zero-valued resources ([cloud#20750](https://github.com/unionai/cloud/pull/20750))
+
+The leaseworker no longer sends zero-valued resource requests and limits for
+dimensions that are not configured. This prevents pods from being evicted for
+ephemeral-storage usage against a zero limit; explicitly configured storage
+defaults continue to apply. The `controlplane` notes list the other image changes.
+
+## 2026.11.15
+
+`version` and `appVersion` move `2026.11.14` → `2026.11.15`; lockstep release with
+the `controlplane` chart. No template changes (task pod security defaults are now
+documented, [#697](https://github.com/unionai/helm-charts/pull/697)). The
+`controlplane` notes list the image changes.
+
+## 2026.11.14
+
+`version` and `appVersion` move `2026.11.12` → `2026.11.14`; lockstep release with
+the `controlplane` chart. No dataplane template changes. The `controlplane` notes
+list the image changes.
+
+## 2026.11.12
+
+`version` and `appVersion` move `2026.11.11` → `2026.11.12`; lockstep release with
+the `controlplane` chart.
+
+### Chart: executor overlay shims removed ([#700](https://github.com/unionai/helm-charts/pull/700))
+
+The images no longer run the executor, so the chart no longer adjusts overlays that
+still set executor keys. **Overlays must drop `config.operator.dependenciesHeartbeat.executor`
+and move any `executor.task_logs` to `leaseworker.task_logs`.**
+
+The `controlplane` notes list the image changes.
+
+## 2026.11.11
+
+`version` and `appVersion` move `2026.11.10` → `2026.11.11`; lockstep release with
+the `controlplane` chart.
+
+### Chart: proxy configuration types declared ([#693](https://github.com/unionai/helm-charts/pull/693))
+
+The values schema declares the 58 supported `config.proxy.*` fields it was missing,
+such as `config.proxy.imageBuilderConfig.orgDepot.enabled` (boolean) and
+`namespaceTemplate` and `secret` (strings), so a mistyped value fails schema validation.
+
+Notable data-plane image changes (unionai/cloud `release/2026.11.7..4a17cf980b`,
+tagged `release/2026.11.11`):
+
+- **Runs:** see the run-loss fix in the `controlplane` notes ([cloud#20266](https://github.com/unionai/cloud/pull/20266)).
+- **leaseworker:** a fasttask worker is recycled after its task is aborted ([cloud#19663](https://github.com/unionai/cloud/pull/19663)).
+- **operator:** a KService whose app no longer exists in the control plane is deleted
+  ([cloud#20282](https://github.com/unionai/cloud/pull/20282)).
+- **node agent:** no nested pod-resources mount under the broker's bidirectional kubelet
+  mount ([cloud#20167](https://github.com/unionai/cloud/pull/20167)).
+- **Image builder:** each build step's `sh -c` runs unsplit ([cloud#20227](https://github.com/unionai/cloud/pull/20227)).
+
 ## 2026.11.10
 
 `version` and `appVersion` move `2026.11.7` → `2026.11.10`; lockstep release with
