@@ -70,6 +70,8 @@ ALLOWLIST = {
     "dataplane-nginx-controller",
     "release-name-metrics-server",
     "release-name-opencost",
+    # The inline leaseworker, beside the leaseworker; no Component value yet.
+    "inline-leaseworker",
 }
 
 
