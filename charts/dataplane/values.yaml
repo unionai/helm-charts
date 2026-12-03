@@ -739,6 +739,20 @@ config:
     # identity.apiKeyOverrides seed.
     apiKey:
       enabled: true
+    # -- Queue metrics exporter. Queues are scheduled in the control plane, so
+    # no dataplane component knows a queue's backlog or whether its head is
+    # blocked. When enabled, the operator reads the live metrics of the queues
+    # routed to this cluster from the control plane and republishes them as
+    # union_operator:queue:* gauges on its own /metrics endpoint, where the
+    # union-services scrape job picks them up. The Executions Overview dashboard
+    # plots them. The calls go out from the operator with its own credentials,
+    # so this works with zero_trust.enabled. Off by default: the operator's app
+    # needs to be allowed to view the organization's queues, and without that
+    # every refresh fails with PermissionDenied. Optional keys: interval (how
+    # often to read a snapshot, default 15s) and queueRefreshInterval (how often
+    # to re-list the queues and their limits, default 1m).
+    queueMetrics:
+      enabled: false
     # -- Compute resource manager configuration.
     computeResourceManager: {}
     # -- Organization namespace template override.
