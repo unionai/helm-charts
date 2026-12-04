@@ -91,7 +91,7 @@ check-vendored-crds:
 	exit $${fail}
 
 .PHONY: helm-test
-helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test
+helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test
 	./tests/run.sh helm
 
 # Every Union workload the dataplane chart renders carries the component label the
@@ -99,6 +99,13 @@ helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buil
 .PHONY: workload-labels-test
 workload-labels-test: requirements
 	uv run python tests/test-workload-labels.py
+
+# The inline leaseworker's Deployment against what it shares with the leaseworker:
+# worker name, endpoint, credentials, object storage, liveness and pod labels.
+.PHONY: inline-leaseworker-test
+inline-leaseworker-test: requirements
+	helm dependency update $(CHART_DIR)
+	uv run python tests/test-inline-leaseworker.py
 
 .PHONY: k3d-storage-test
 k3d-storage-test:
