@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Startup taint on worker nodes from the webhook (`nodeStartupTaints`)
+
+Off by default. With `nodeBootstrap.enabled`, a worker node must not take a pod
+before the Nydus snapshotter runs on it. On EKS and GKE the node pool carries
+the startup taint (`nodeBootstrap.startupTaintKey`) and node bootstrap removes
+it. AKS refuses to let anything remove a taint set on a node pool, so there the
+webhook adds the taint as the node registers:
+
+```yaml
+config:
+  core:
+    webhook:
+      nodeStartupTaints:
+        enabled: true
+```
+
+This one switch turns on the mutator and registers its path in the
+MutatingWebhookConfiguration, for nodes labelled `flyte.org/node-role: worker`
+only (`flytepropellerwebhook.webhook.webhooks.nodeStartupTaints`). It fails the
+render without `nodeBootstrap.enabled` and a `startupTaintKey`, because nothing
+else removes the taint. Like the other webhooks here it fails closed: while the
+webhook is down, a new worker node cannot register.
+
 ### Workload identity (opt-in): task pods without EAGER_API_KEY
 
 `workloadIdentity.enabled: true` lets task and app pods authenticate to the
