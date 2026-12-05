@@ -1,5 +1,27 @@
 # controlplane — Release Notes
 
+## 2026.12.2
+
+`version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: services know the chart version ([#708](https://github.com/unionai/helm-charts/pull/708))
+
+Every controlplane service Deployment gets `HELM_CHART_VERSION` and
+`HELM_APP_VERSION`. The `cluster` service reads them, so a self-hosted control
+plane reports its chart release under **Help → System** in the console and from
+`GET /cluster/api/v1/controlplane/version`
+([cloud#20732](https://github.com/unionai/cloud/pull/20732)). The new variables
+restart every controlplane pod on upgrade.
+
+Notable image changes (unionai/cloud `release/2026.12.1..release/2026.12.2`, `31a254df7e`):
+
+- **Versions:** the console and the API show the control plane and data plane versions ([cloud#20732](https://github.com/unionai/cloud/pull/20732)).
+- **Actions:** an action's start time is the time it was enqueued, not the time it was replicated ([cloud#20791](https://github.com/unionai/cloud/pull/20791)).
+- **Runs:** the executions service survives transient database errors instead of panicking ([cloud#20773](https://github.com/unionai/cloud/pull/20773)), and running runs can be forked in every org ([cloud#20890](https://github.com/unionai/cloud/pull/20890)).
+- **Cluster pools:** clusters in a pool can have weights, so a pool fills owned capacity first ([cloud#20693](https://github.com/unionai/cloud/pull/20693)).
+- **Node bootstrap, support agent:** see the `dataplane` notes.
+
 ## 2026.12.1
 
 `version` and `appVersion` move `2026.12.0` → `2026.12.1`, picking up the new

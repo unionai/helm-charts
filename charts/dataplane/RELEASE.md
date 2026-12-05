@@ -1,6 +1,47 @@
 # dataplane — Release Notes
 
-## Unreleased
+## 2026.12.2
+
+`version` and `appVersion` move `2026.12.1` → `2026.12.2`; lockstep release with
+the `controlplane` chart.
+
+### Node bootstrap on containerd 2.x nodes ([cloud#20783](https://github.com/unionai/cloud/pull/20783))
+
+With `nodeBootstrap.enabled`, the installer now writes the containerd 2.x
+settings on every node whose containerd is 2.x. Before, it chose the layout from
+the `version` line of the node's main containerd config. On a node that runs
+containerd 2.x with a config that still says `version = 2` (seen on AKS with
+Ubuntu 24.04), containerd ignored the Nydus settings and every Nydus image
+failed to pull. The installer also checks what containerd resolved, and fails
+the bootstrap when the snapshotter is not Nydus. Nodes that are already
+bootstrapped do not change until they are replaced or rebooted.
+
+### Chart: inline leaseworker ([#712](https://github.com/unionai/helm-charts/pull/712))
+
+The chart now runs the `inline-leaseworker` Deployment beside the leaseworker
+(`inlineLeaseworker.enabled`, on by default). It runs orchestrator tasks
+(`flyte.orchestrator.task`), which have no pod; without it those tasks waited in
+the queue. It reuses the leaseworker's control plane connection, service
+account, priority class and scheduling, and reads object storage settings from
+`storage`. It is not rendered with
+`config.union.connection.insecureSkipVerify`.
+
+**Upgrade impact:** every dataplane with the leaseworker enabled gains one pod
+that requests 500m CPU and 1Gi of memory.
+
+### Chart: image lookup with basic auth ([#696](https://github.com/unionai/helm-charts/pull/696))
+
+With `imageBuilder.authenticationType: basic`, the operator proxy's image
+lookup now gets its credentials from `imageBuilder.basicAuth` (`username`,
+`passwordSecretName`, `passwordPlainText`). Before, nothing passed them on and
+the proxy failed to start with `basicAuth.username is required`. An explicit
+`config.proxy.imageBuilderConfig.basicAuth` still wins. In Depot mode the
+lookup now gets the Depot defaults (`x-token`, `DEPOT_TOKEN`).
+
+### Support agent session limit ([cloud#20874](https://github.com/unionai/cloud/pull/20874))
+
+The support agent's limit of forwarded connections is now a setting,
+`operator.support.maxSessions`, and its default moves from 256 to 2048.
 
 ### Startup taint on worker nodes from the webhook (`nodeStartupTaints`)
 
