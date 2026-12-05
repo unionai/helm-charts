@@ -4,6 +4,10 @@
 {{- $namespace := .Release.Namespace }}
 {{- $useCertManager := include "flytepropellerwebhook.useCertManager" . }}
 {{- $useLegacy := eq .Values.flytepropellerwebhook.certificate.provider "legacy" }}
+{{- $nodeStartupTaints := eq (include "dataplane.parseBool" (dict "value" (dig "core" "webhook" "nodeStartupTaints" "enabled" false .Values.config) "ctx" . "key" "config.core.webhook.nodeStartupTaints.enabled")) "true" }}
+{{- if and $nodeStartupTaints (not (and .Values.nodeBootstrap.enabled .Values.nodeBootstrap.startupTaintKey)) }}
+{{- fail "config.core.webhook.nodeStartupTaints.enabled needs nodeBootstrap.enabled and nodeBootstrap.startupTaintKey: nothing else removes the taint, so no pod would ever schedule onto a worker node" }}
+{{- end }}
 {{- /* Generate certs once and reuse for both secret and webhook config */ -}}
 {{- $certs := dict }}
 {{- if eq .Values.flytepropellerwebhook.certificate.provider "helm" }}
@@ -155,6 +159,38 @@ webhooks:
           - CREATE
         resources:
           - pods
+        scope: '*'
+    sideEffects: NoneOnDryRun
+    timeoutSeconds: {{ .Values.flytepropellerwebhook.webhook.timeoutSeconds }}
+{{- end }}
+{{- if $nodeStartupTaints }}
+  - name: {{ .Values.flytepropellerwebhook.webhook.webhooks.nodeStartupTaints.name }}
+    admissionReviewVersions:
+      - v1
+      - v1beta1
+    clientConfig:
+      {{- if and (not $useCertManager) (not $useLegacy) }}
+      caBundle: {{ $certs.caCert }}
+      {{- end }}
+      service:
+        name: {{ $serviceName }}
+        namespace: {{ $namespace }}
+        path: {{ .Values.flytepropellerwebhook.webhook.webhooks.nodeStartupTaints.path }}
+        port: {{ .Values.flytepropellerwebhook.service.port }}
+    failurePolicy: {{ .Values.flytepropellerwebhook.webhook.failurePolicy }}
+    matchPolicy: Equivalent
+    objectSelector:
+      {{- toYaml .Values.flytepropellerwebhook.webhook.webhooks.nodeStartupTaints.objectSelector | nindent 6 }}
+    reinvocationPolicy: {{ .Values.flytepropellerwebhook.webhook.reinvocationPolicy }}
+    rules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+        resources:
+          - nodes
         scope: '*'
     sideEffects: NoneOnDryRun
     timeoutSeconds: {{ .Values.flytepropellerwebhook.webhook.timeoutSeconds }}
