@@ -44,6 +44,39 @@ handshake keeps pods on the key until it does). Needs Union images with workload
 identity (unionai/cloud#19529) and tasks built with flyte-sdk 2.15.0 or later;
 pods of older SDKs keep EAGER_API_KEY.
 
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`; lockstep release with
+the `controlplane` chart. No dataplane template changes.
+
+### Cluster resource sync removes dropped template fields ([cloud#20760](https://github.com/unionai/cloud/pull/20760))
+
+With `clusterresourcesync.enabled`, cluster resource sync now removes fields dropped
+from templates after it records its first baseline. Fields removed before that
+baseline still require manual cleanup. Resources whose snapshots exceed the
+annotation budget keep syncing without automatic field-removal tracking; fields
+removed during that gap also require manual cleanup. Concurrent syncs are now
+serialized, and the template checksum cache is safe for concurrent use
+([unionai/flyte#1055](https://github.com/unionai/flyte/pull/1055),
+[#1059](https://github.com/unionai/flyte/pull/1059),
+[#1060](https://github.com/unionai/flyte/pull/1060)).
+
+### Operator proxy shares its object stores ([cloud#20742](https://github.com/unionai/cloud/pull/20742))
+
+`union-operator-proxy` creates one set of object stores shared by its gRPC and
+Connect handlers instead of one set per handler, and no longer leaks a goroutine
+for each proxied request.
+
+### Envoy 1.39.6 ([cloud#20769](https://github.com/unionai/cloud/pull/20769))
+
+Union's Envoy image moves from Envoy 1.38.9 to 1.39.6.
+
+The v2 executor also shares one Kubernetes event watcher across plugin managers
+and fixes two data races ([flyteorg/flyte#8502](https://github.com/flyteorg/flyte/pull/8502),
+[#8472](https://github.com/flyteorg/flyte/pull/8472),
+[#8492](https://github.com/flyteorg/flyte/pull/8492)). The `controlplane` notes list
+the other image changes.
+
 ## 2026.12.0
 
 `version` and `appVersion` move `2026.11.15` → `2026.12.0`; lockstep release with
