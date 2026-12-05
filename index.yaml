@@ -2,6 +2,46 @@ apiVersion: v1
 entries:
   controlplane:
   - apiVersion: v2
+    appVersion: 2026.12.2
+    created: "2026-12-05T09:28:44.087668215Z"
+    dependencies:
+    - alias: flyte
+      name: flyte-core
+      repository: https://helm.flyte.org
+      version: v1.16.1
+    - condition: ingress-nginx.enabled
+      name: ingress-nginx
+      repository: https://kubernetes.github.io/ingress-nginx
+      version: 4.12.3
+    - condition: scylla.enabled
+      name: scylla-operator
+      repository: https://scylla-operator-charts.storage.googleapis.com/stable
+      version: v1.18.1
+    - condition: scylla.enabled
+      name: scylla
+      repository: https://scylla-operator-charts.storage.googleapis.com/stable
+      version: v1.18.1
+    - alias: monitoring
+      condition: monitoring.enabled
+      name: kube-prometheus-stack
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 80.8.0
+    - alias: envoy-gateway
+      condition: envoy-gateway.enabled
+      name: gateway-helm
+      repository: oci://docker.io/envoyproxy
+      version: v1.6.4
+    description: Deploys the Union controlplane components to onboard a kubernetes
+      cluster to the Union Cloud
+    digest: 2e73883407e072bc35a0bd62ad2acf23c1af16831764c578f58c395018f8d424
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: controlplane
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/controlplane-2026.12.2/controlplane-2026.12.2.tgz
+    version: 2026.12.2
+  - apiVersion: v2
     appVersion: 2026.12.1
     created: "2026-12-01T23:57:45.819466789Z"
     dependencies:
@@ -3313,6 +3353,57 @@ entries:
     - https://github.com/unionai/helm-charts/releases/download/controlplane-2025.5.6/controlplane-2025.5.6.tgz
     version: 2025.5.6
   dataplane:
+  - apiVersion: v2
+    appVersion: 2026.12.2
+    created: "2026-12-05T09:28:44.35184685Z"
+    dependencies:
+    - alias: monitoring
+      condition: monitoring.enabled
+      name: kube-prometheus-stack
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 80.8.0
+    - alias: prometheus
+      condition: prometheus.enabled
+      name: prometheus
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 25.30.2
+    - alias: metrics-server
+      condition: metrics-server.enabled
+      name: metrics-server
+      repository: https://kubernetes-sigs.github.io/metrics-server/
+      version: 3.12.2
+    - alias: knative-operator
+      condition: knative-operator.enabled
+      name: knative-operator
+      repository: https://unionai.github.io/helm-charts
+      version: 2026.6.0
+    - alias: fluentbit
+      condition: fluentbit.enabled
+      name: fluent-bit
+      repository: https://fluent.github.io/helm-charts
+      version: 0.48.9
+    - condition: opencost.enabled
+      name: opencost
+      repository: https://opencost.github.io/opencost-helm-chart
+      version: 1.42.0
+    - condition: dcgm-exporter.enabled
+      name: dcgm-exporter
+      repository: https://nvidia.github.io/dcgm-exporter/helm-charts
+      version: 4.7.1
+    - condition: ingress-nginx.enabled
+      name: ingress-nginx
+      repository: https://kubernetes.github.io/ingress-nginx
+      version: 4.12.3
+    description: Deploys the Union dataplane components to onboard a kubernetes cluster
+      to the Union Cloud.
+    digest: 7f0ee4980882cea786c371fd0cf1077073f04fefe378e6b2a7425ffc96c44e28
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: dataplane
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/dataplane-2026.12.2/dataplane-2026.12.2.tgz
+    version: 2026.12.2
   - apiVersion: v2
     appVersion: 2026.12.1
     created: "2026-12-01T23:57:46.091656446Z"
@@ -9205,6 +9296,26 @@ entries:
     version: 2025.1.0
   dataplane-crds:
   - apiVersion: v2
+    appVersion: 2026.12.2
+    created: "2026-12-05T09:28:44.654593892Z"
+    dependencies:
+    - condition: crds.prometheusOperator
+      name: prometheus-operator-crds
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 27.0.0
+    deprecated: true
+    description: 'DEPRECATED. Use `crds/dataplane/` for FlyteWorkflow and `crds/kube-prometheus-stack/`
+      for the prometheus-operator CRDs. This chart remains for back-compat while consumers
+      migrate. Will be removed in a future release. '
+    digest: 8401699c823f345f9c1005d0a551fc775bb4725803329940bf998691c513e5cf
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: dataplane-crds
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/dataplane-crds-2026.12.2/dataplane-crds-2026.12.2.tgz
+    version: 2026.12.2
+  - apiVersion: v2
     appVersion: 2026.12.1
     created: "2026-12-01T23:57:46.306887633Z"
     dependencies:
@@ -10523,6 +10634,22 @@ entries:
   knative-migration:
   - apiVersion: v2
     appVersion: 0.1.0
+    created: "2026-12-05T09:28:44.81423698Z"
+    description: 'One-shot cleanup of knative-operator residue (stuck KnativeServing
+      finalizer, operator CRDs, and operator ClusterRoles/Bindings) left behind after
+      migrating the Union dataplane chart away from KnativeServing CR-based installation.
+      Renders a Job + scoped RBAC; install mode (Helm hook, Argo hook, or plain resources)
+      is chosen by the caller via annotations. '
+    digest: f39e0c9157dbfd7bccd7f76eeac635b880230d8df8c806591459b8c89dd42899
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: knative-migration
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/knative-migration-2026.12.2/knative-migration-2026.12.2.tgz
+    version: 2026.12.2
+  - apiVersion: v2
+    appVersion: 0.1.0
     created: "2026-12-01T23:57:46.522001145Z"
     description: 'One-shot cleanup of knative-operator residue (stuck KnativeServing
       finalizer, operator CRDs, and operator ClusterRoles/Bindings) left behind after
@@ -11233,6 +11360,24 @@ entries:
     version: 2025.6.3
   onebox:
   - apiVersion: v2
+    appVersion: 2026.12.2
+    created: "2026-12-05T09:28:45.008801723Z"
+    dependencies:
+    - condition: prometheus.enabled
+      name: prometheus
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 25.30.2
+    description: Union in one pod. The v2 control plane, the data plane worker and
+      the console, against one Postgres database and one object store, on one port.
+    digest: d98adf4eaa6667f6ad15792d059153b335fd94d19383ec54587c5590de6eb51b
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: onebox
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/onebox-2026.12.2/onebox-2026.12.2.tgz
+    version: 2026.12.2
+  - apiVersion: v2
     appVersion: 2026.12.1
     created: "2026-12-01T23:57:46.689065078Z"
     dependencies:
@@ -11511,6 +11656,18 @@ entries:
     - https://github.com/unionai/helm-charts/releases/download/onebox-2026.10.4/onebox-2026.10.4.tgz
     version: 2026.10.4
   sandbox:
+  - apiVersion: v2
+    appVersion: 2026.12.2
+    created: "2026-12-05T09:28:45.20493889Z"
+    description: Deploys extras for sandbox testing.
+    digest: 8670475e28d8a88e16cce8feb9d900dc8de8327f6e7c31c45c59bbe96f056064
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: sandbox
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/sandbox-2026.12.2/sandbox-2026.12.2.tgz
+    version: 2026.12.2
   - apiVersion: v2
     appVersion: 2026.12.1
     created: "2026-12-01T23:57:46.876951167Z"
@@ -12389,6 +12546,24 @@ entries:
     version: 2025.2.0
   selfhosted-base:
   - apiVersion: v2
+    appVersion: 2026.12.2
+    created: "2026-12-05T09:28:45.438723947Z"
+    dependencies:
+    - condition: prometheus.enabled
+      name: prometheus
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 25.30.2
+    description: Union in one pod. The v2 control plane, the data plane worker and
+      the console, against one Postgres database and one object store, on one port.
+    digest: 80d060b0fa7f1cfaf84eee0ac33517bc3d860ec99e6d39a977a4f0cd5f26665a
+    icon: https://i.ibb.co/JxfDQsL/Union-Symbol-yellow-2.png
+    kubeVersion: '>= 1.28.0-0'
+    name: selfhosted-base
+    type: application
+    urls:
+    - https://github.com/unionai/helm-charts/releases/download/selfhosted-base-2026.12.2/selfhosted-base-2026.12.2.tgz
+    version: 2026.12.2
+  - apiVersion: v2
     appVersion: 2026.12.1
     created: "2026-12-01T23:57:47.030836945Z"
     dependencies:
@@ -12496,4 +12671,4 @@ entries:
     urls:
     - https://github.com/unionai/helm-charts/releases/download/selfhosted-base-2026.11.11/selfhosted-base-2026.11.11.tgz
     version: 2026.11.11
-generated: "2026-12-01T23:57:47.032037418Z"
+generated: "2026-12-05T09:28:45.439935161Z"
