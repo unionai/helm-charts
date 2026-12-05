@@ -565,9 +565,15 @@ config:
       # -- carry that taint themselves: AKS refuses to let anything remove a
       # -- taint set on a node pool. Also registers the webhook's node path
       # -- (flytepropellerwebhook.webhook.webhooks.nodeStartupTaints). Needs
-      # -- nodeBootstrap.enabled, or nothing removes the taint.
+      # -- nodeBootstrap.enabled, or nothing removes the taint. Node bootstrap
+      # -- must run on every node labelled flyte.org/node-role=worker, so a
+      # -- nodeBootstrap.nodeSelector must not exclude a worker pool.
       nodeStartupTaints:
         enabled: false
+        startupTaints:
+          - key: '{{ .Values.nodeBootstrap.startupTaintKey }}'
+            value: "true"
+            effect: NoSchedule
       listenPort: "{{ .Values.flytepropellerwebhook.service.targetPort }}"
       secretManagerTypes:
       - Embedded

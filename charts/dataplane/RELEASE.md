@@ -23,7 +23,20 @@ MutatingWebhookConfiguration, for nodes labelled `flyte.org/node-role: worker`
 only (`flytepropellerwebhook.webhook.webhooks.nodeStartupTaints`). It fails the
 render without `nodeBootstrap.enabled` and a `startupTaintKey`, because nothing
 else removes the taint. Like the other webhooks here it fails closed: while the
-webhook is down, a new worker node cannot register.
+webhook is down, a new worker node cannot register. So the webhook needs a pool
+other than the worker pool that it can always schedule on. Without one, once
+the worker nodes are gone no new worker node can register.
+
+With `flytepropellerwebhook.managedConfig: false`:
+
+- With `singleNamespace: false` the webhook registers its own
+  MutatingWebhookConfiguration, named `union-pod-webhook`. After you switch
+  such an install to `managedConfig: true`, delete `union-pod-webhook`. The
+  chart does not delete it, and a stale node rule in it can stop worker nodes
+  from registering. Delete it only after this switch: an install that stays on
+  `managedConfig: false` still uses it.
+- In single-namespace mode (the default) nothing registers the node rule.
+  Register it yourself.
 
 ### Workload identity (opt-in): task pods without EAGER_API_KEY
 
