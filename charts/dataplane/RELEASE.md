@@ -1,5 +1,17 @@
 # dataplane — Release Notes
 
+## 2026.12.3
+
+`version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
+images. Lockstep release with the `controlplane` chart. No dataplane template or
+default changes.
+
+Notable image changes (unionai/cloud `release/2026.12.2..release/2026.12.3`, `b3f8d11f23`):
+
+- **GPU history:** the operator proxy labels GPU workload history with its org and hides entries that have none ([cloud#20910](https://github.com/unionai/cloud/pull/20910)).
+- **GPU quarantine:** the operator image carries a controller that taints and cordons a GPU node after a critical Xid ([cloud#18752](https://github.com/unionai/cloud/pull/18752)). This chart has no setting for it, so it stays off.
+- **Flyte, scheduling, secrets:** see the `controlplane` notes.
+
 ## 2026.12.2
 
 `version` and `appVersion` move `2026.12.1` → `2026.12.2`; lockstep release with
