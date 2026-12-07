@@ -1,0 +1,43 @@
+{{- define "uvolBroker.openShiftName" -}}
+{{- printf "%s-uvol-broker" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- if and .Values.uvolMountBroker.enabled .Values.uvolMountBroker.openShift.enabled }}
+{{- $name := include "uvolBroker.openShiftName" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "uvolBroker.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "uvolBroker.labels" . | nindent 4 }}
+allowHostDirVolumePlugin: true
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegeEscalation: true
+allowPrivilegedContainer: true
+allowedCapabilities: []
+runAsUser:
+  type: MustRunAs
+  uid: 0
+seLinuxContext:
+  type: RunAsAny
+fsGroup:
+  type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+volumes:
+  - configMap
+  - hostPath
+---
+{{ include "openshift.sccRbac" (dict "root" . "name" $name "labels" (include "uvolBroker.labels" .) "serviceAccountName" $name) }}
+{{- end }}

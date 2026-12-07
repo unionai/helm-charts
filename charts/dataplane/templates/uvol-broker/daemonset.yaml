@@ -46,15 +46,19 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- include "global.podAnnotations" . | nindent 8 }}
+        {{- if .Values.uvolMountBroker.openShift.enabled }}
+        openshift.io/required-scc: {{ include "uvolBroker.openShiftName" . | quote }}
+        {{- end }}
       labels:
         platform.union.ai/zone: "dataplane"
         {{- include "uvolBroker.selectorLabels" . | nindent 8 }}
         {{- include "dataplane.componentLabel" "uvol-broker" | nindent 8 }}
     spec:
-      # No ServiceAccount and no token: the broker never calls the Kubernetes
-      # API. A privileged (host root + CAP_SYS_ADMIN) container with no API
-      # credential cannot be turned into a confused deputy for the cluster.
+      # The broker never calls the Kubernetes API.
       automountServiceAccountToken: false
+      {{- if .Values.uvolMountBroker.openShift.enabled }}
+      serviceAccountName: {{ include "uvolBroker.openShiftName" . }}
+      {{- end }}
       {{- $priorityClassName := include "uvolBroker.priorityClassName" . }}
       {{- if $priorityClassName }}
       priorityClassName: {{ $priorityClassName }}
