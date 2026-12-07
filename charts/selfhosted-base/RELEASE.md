@@ -1,5 +1,22 @@
 # onebox — Release Notes
 
+## 2026.12.2
+
+`version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
+images. Lockstep release with the `controlplane` / `dataplane` charts. This chart is
+published as both `selfhosted-base` and `onebox`. No template changes. The
+`controlplane` and `dataplane` notes list the image changes.
+
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`, picking up the new
+images. Lockstep release with the `controlplane` / `dataplane` charts. This chart is
+published as both `selfhosted-base` and `onebox`. No template changes.
+
+The Envoy image (`ghcr.io/unionai/envoy`) moves from Envoy 1.38.9 to 1.39.6
+([cloud#20769](https://github.com/unionai/cloud/pull/20769)). The `controlplane` and
+`dataplane` notes list the other image changes.
+
 ## 2026.12.0
 
 `version` and `appVersion` move `2026.11.15` → `2026.12.0`, picking up the new

@@ -187,7 +187,7 @@ metadata:
   name: webhook-certs
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -363,7 +363,7 @@ metadata:
   name: union-operator-gateway-envoy-bootstrap
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -642,7 +642,7 @@ metadata:
   name: config-autoscaler
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -857,7 +857,7 @@ metadata:
   name: config-defaults
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1017,7 +1017,7 @@ metadata:
   name: config-deployment
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1156,7 +1156,7 @@ metadata:
   name: config-domain
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1225,7 +1225,7 @@ metadata:
   name: config-features
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1489,7 +1489,7 @@ metadata:
   name: config-gc
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1593,7 +1593,7 @@ metadata:
   name: config-kourier
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1681,7 +1681,7 @@ metadata:
   name: config-leader-election
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1747,7 +1747,7 @@ metadata:
   name: config-logging
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -1832,7 +1832,7 @@ metadata:
   name: config-network
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -2042,7 +2042,7 @@ metadata:
   name: config-observability
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -2166,7 +2166,7 @@ metadata:
   name: config-tracing
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -2362,6 +2362,12 @@ data:
             operator: Exists
       listenPort: '9443'
       localCert: true
+      nodeStartupTaints:
+        enabled: true
+        startupTaints:
+        - effect: NoSchedule
+          key: 'startup-taint.cluster-autoscaler.kubernetes.io/custom-not-ready'
+          value: "true"
       secretManagerTypes:
       - Embedded
       - K8s
@@ -5995,10 +6001,10 @@ metadata:
   name: release-name-prometheus
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
 data:
   allow-snippet-annotations: "false"
@@ -6175,6 +6181,30 @@ data:
       relabel_configs:
         - source_labels: [__meta_kubernetes_pod_container_name]
           regex: flytepropeller
+          action: keep
+        - source_labels: [__meta_kubernetes_namespace]
+          action: replace
+          target_label: namespace
+        - source_labels: [__meta_kubernetes_pod_name]
+          action: replace
+          target_label: pod
+    # Inline leaseworker metrics (orchestrator tasks).
+    # No-op when it is not deployed (no pods match the label selector).
+    - job_name: 'inline-leaseworker'
+      kubernetes_sd_configs:
+        - role: pod
+          namespaces:
+            own_namespace: true
+          selectors:
+            - role: pod
+              label: app=inline-leaseworker
+      metric_relabel_configs:
+        - source_labels: [__name__]
+          regex: "inline_leaseworker_.*"
+          action: keep
+      relabel_configs:
+        - source_labels: [__meta_kubernetes_pod_container_name]
+          regex: inline-leaseworker
           action: keep
         - source_labels: [__meta_kubernetes_namespace]
           action: replace
@@ -7223,10 +7253,10 @@ kind: ClusterRole
 metadata:
   name: union-prometheus-cluster-read
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 rules:
@@ -7251,10 +7281,10 @@ kind: ClusterRole
 metadata:
   name: union-kube-state-metrics-cluster-read
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 rules:
@@ -7403,10 +7433,10 @@ kind: ClusterRoleBinding
 metadata:
   name: union-prometheus-cluster-read
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 subjects:
@@ -7424,10 +7454,10 @@ kind: ClusterRoleBinding
 metadata:
   name: union-kube-state-metrics-cluster-read
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 subjects:
@@ -8093,10 +8123,10 @@ metadata:
   name: union-operator-prometheus-rbac
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 rules:
@@ -8116,10 +8146,10 @@ metadata:
   name: union-prometheus-apiserver-discovery
   namespace: default
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 rules:
@@ -8139,10 +8169,10 @@ metadata:
   name: release-name-kube-state-metrics
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 rules:
@@ -8432,10 +8462,10 @@ metadata:
   name: union-operator-prometheus-rbac
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 subjects:
@@ -8454,10 +8484,10 @@ metadata:
   name: union-prometheus-apiserver-discovery
   namespace: default
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 subjects:
@@ -8476,10 +8506,10 @@ metadata:
   name: release-name-kube-state-metrics
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/name: release-name-dataplane
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2026.12.0"
+    app.kubernetes.io/version: "2026.12.2"
     app.kubernetes.io/managed-by: Helm
     release: release-name
 subjects:
@@ -8698,7 +8728,7 @@ metadata:
   name: activator-service
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -8733,7 +8763,7 @@ apiVersion: v1
 kind: Service
 metadata:
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -8760,7 +8790,7 @@ apiVersion: v1
 kind: Service
 metadata:
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -8790,7 +8820,7 @@ apiVersion: v1
 kind: Service
 metadata:
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -8820,7 +8850,7 @@ metadata:
   namespace: union
   labels:
     app: gateway
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
 spec:
@@ -8849,7 +8879,7 @@ metadata:
   namespace: union
   labels:
     app: gateway
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
 spec:
@@ -8873,7 +8903,7 @@ metadata:
   name: net-kourier-controller
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -8900,7 +8930,7 @@ apiVersion: v1
 kind: Service
 metadata:
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -9451,7 +9481,7 @@ spec:
         - operator: Exists
       initContainers:
         - name: install-deps
-          image: "public.ecr.aws/unionai/node-bootstrap:2026.12.0"
+          image: "public.ecr.aws/unionai/node-bootstrap:2026.12.2"
           imagePullPolicy: IfNotPresent
           args:
             - entrypoint.sh
@@ -9466,7 +9496,7 @@ spec:
             # up. Put the same key on the nodepool as a startup taint so no
             # pod is scheduled onto a node that cannot yet pull Nydus images.
             - name: STARTUP_TAINT_KEY
-              value: "startup-taint.cluster-autoscaler.kubernetes.io/unionai-node-not-ready"
+              value: "startup-taint.cluster-autoscaler.kubernetes.io/custom-not-ready"
           securityContext:
             privileged: true
           volumeMounts:
@@ -9592,7 +9622,7 @@ spec:
         # In-place upgrade safe: kernel mounts and pod-held fds survive
         # restarts; the state journal + client fd re-registration resume the rest.
         - name: uvol-mount-broker
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: IfNotPresent
           terminationMessagePolicy: FallbackToLogsOnError
           args:
@@ -9933,7 +9963,7 @@ spec:
         - name: dataproxy
           securityContext:
             {}
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: IfNotPresent
           terminationMessagePolicy: FallbackToLogsOnError
           resources:
@@ -10087,7 +10117,7 @@ metadata:
   name: activator
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -10220,7 +10250,7 @@ metadata:
   name: autoscaler-hpa
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -10328,7 +10358,7 @@ metadata:
   name: autoscaler
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -10445,7 +10475,7 @@ metadata:
   name: controller
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -10548,7 +10578,7 @@ metadata:
   namespace: union
   labels:
     app: gateway
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     platform.union.ai/component: gateway
@@ -10565,7 +10595,7 @@ spec:
     metadata:
       labels:
         app: gateway
-        helm.sh/chart: dataplane-2026.12.0
+        helm.sh/chart: dataplane-2026.12.2
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/instance: release-name
         platform.union.ai/component: gateway
@@ -10577,14 +10607,14 @@ spec:
         # makes the pod-template hash drift when the configmap content
         # does. Mirrors the legacy serving/knative-serving.yaml workload-
         # block at .annotations.checksum/bootstrap-config.
-        checksum/bootstrap-config: 27696302eb345fcf243edac6ef5f2eac0122da42ef06c11848c8762ee578afa3
+        checksum/bootstrap-config: cde27a4aba6edcef598bf485705a12f6af0acae2ba1786a1d72ca084d13d5cc6
         prometheus.io/scrape: "true"
         prometheus.io/port: "9000"
         prometheus.io/path: "/stats/prometheus"
     spec:
       containers:
         - name: kourier-gateway
-          image: public.ecr.aws/unionai/envoy:2026.12.0
+          image: public.ecr.aws/unionai/envoy:2026.12.2
           args:
             - --base-id 1
             - -c /tmp/config/envoy-bootstrap.yaml
@@ -10693,7 +10723,7 @@ metadata:
   name: net-kourier-controller
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -10719,7 +10749,7 @@ spec:
         prometheus.io/path: "/metrics"
       labels:
         app: net-kourier-controller
-        helm.sh/chart: dataplane-2026.12.0
+        helm.sh/chart: dataplane-2026.12.2
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/instance: release-name
         app.kubernetes.io/name: knative-serving
@@ -10729,7 +10759,7 @@ spec:
     spec:
       containers:
         - name: controller
-          image: public.ecr.aws/unionai/unionoperator:2026.12.0
+          image: public.ecr.aws/unionai/unionoperator:2026.12.2
           command:
             - /bin/kourier
           env:
@@ -10827,7 +10857,7 @@ metadata:
   name: webhook
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -10958,7 +10988,7 @@ spec:
       serviceAccountName: "union-system"
       containers:
         - name: "buildkit"
-          image: "public.ecr.aws/unionai/buildkit:2026.12.0"
+          image: "public.ecr.aws/unionai/buildkit:2026.12.2"
           imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAME
@@ -11042,6 +11072,107 @@ spec:
                 app.kubernetes.io/instance: release-name
             topologyKey: "kubernetes.io/hostname"
 ---
+# Source: dataplane/templates/inline-leaseworker/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inline-leaseworker
+  namespace: union
+  labels:
+    app: inline-leaseworker
+spec:
+  # One worker per cluster: it reconnects under the same name, so a restarted pod gets
+  # back the leases of the one it replaces. Recreate, as the leasor keeps one stream
+  # per worker name, so two pods would trade it.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: inline-leaseworker
+  template:
+    metadata:
+      labels:
+        platform.union.ai/zone: "dataplane"
+        app: inline-leaseworker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: union-system
+      priorityClassName: union-leaseworker
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - name: secret-volume
+          secret:
+            secretName: union-secret-auth
+      containers:
+        - name: inline-leaseworker
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
+          imagePullPolicy: IfNotPresent
+          command:
+            - inline-leaseworker
+            - orchestrator
+            - --name
+            - "inline-leaseworker"
+          ports:
+            - name: metrics
+              containerPort: 10255
+              protocol: TCP
+          env:
+            - name: SANDBOX_ENDPOINT
+              value: "dns:///test-controlplane-host"
+            - name: SANDBOX_ORG
+              value: "union"
+            - name: SANDBOX_CLUSTER
+              value: "test-cluster-name"
+            - name: SANDBOX_CLIENT_ID
+              value: "test-client-id"
+            - name: SANDBOX_CLIENT_SECRET_FILE
+              value: "/etc/union/secret/client_secret"
+            - name: SANDBOX_CAPACITY
+              value: "1000"
+            - name: SANDBOX_MAX_ORCHESTRATOR_MEMORY_MIB
+              value: "256"
+            - name: SANDBOX_LOG_FORMAT
+              value: json
+            - name: AWS_REGION
+              value: "test-region"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          # Fails once the worker has had no lease stream for 10 minutes
+          # (SANDBOX_STREAM_DOWN_LIMIT_SECONDS), so a worker that cannot get back to
+          # the leasor is restarted.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            limits:
+              cpu: 2
+              memory: 4Gi
+            requests:
+              cpu: 500m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: secret-volume
+              mountPath: /etc/union/secret
+              readOnly: true
+      
+      
+
+---
 # Source: dataplane/templates/leaseworker/deployment.yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -11061,7 +11192,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "9604925f22c6236d575111be0d1e8682a36641e74abedd4a78fcec813e49b765"
+        configChecksum: "b5f2f8e22153bfcf2d6b402e2e82c86a7b2f4a81138868bd01da90e0c5eb1bd5"
         
       labels:
         platform.union.ai/zone: "dataplane"
@@ -11088,7 +11219,7 @@ spec:
             secretName: union-secret-auth
       containers:
         - name: leaseworker
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: IfNotPresent
           command:
             - leaseworker
@@ -11197,7 +11328,7 @@ spec:
         - name: operator-proxy
           securityContext:
             {}
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: IfNotPresent
           terminationMessagePolicy: FallbackToLogsOnError
           resources:
@@ -11265,7 +11396,7 @@ spec:
         - name: "tunnel"
           securityContext:
             {}
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: IfNotPresent
           args:
             - cloudflared
@@ -11344,7 +11475,7 @@ spec:
         - name: operator
           securityContext:
             {}
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: IfNotPresent
           terminationMessagePolicy: FallbackToLogsOnError
           resources:
@@ -11364,9 +11495,9 @@ spec:
               readOnly: true
           env:
             - name: HELM_CHART_VERSION
-              value: "2026.12.0"
+              value: "2026.12.2"
             - name: HELM_APP_VERSION
-              value: "2026.12.0"
+              value: "2026.12.2"
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -11452,7 +11583,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         platform.union.ai/component: webhook
       annotations:
-        configChecksum: "9604925f22c6236d575111be0d1e8682a36641e74abedd4a78fcec813e49b765"
+        configChecksum: "b5f2f8e22153bfcf2d6b402e2e82c86a7b2f4a81138868bd01da90e0c5eb1bd5"
         
     spec:
       securityContext:
@@ -11463,7 +11594,7 @@ spec:
       serviceAccountName: union-system
       containers:
         - name: webhook
-          image: "public.ecr.aws/unionai/unionoperator:2026.12.0"
+          image: "public.ecr.aws/unionai/unionoperator:2026.12.2"
           imagePullPolicy: "IfNotPresent"
           command:
             - flytepropeller
@@ -11584,7 +11715,7 @@ metadata:
   name: activator
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -11619,7 +11750,7 @@ metadata:
   namespace: union
   labels:
     app: gateway
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
 spec:
@@ -11664,7 +11795,7 @@ metadata:
   name: webhook
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -11711,7 +11842,7 @@ kind: MutatingWebhookConfiguration
 metadata:
   name: webhook.serving.knative.dev
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -11880,6 +12011,35 @@ webhooks:
         scope: '*'
     sideEffects: NoneOnDryRun
     timeoutSeconds: 30
+  - name: node-startup-taints-webhook.union.ai
+    admissionReviewVersions:
+      - v1
+      - v1beta1
+    clientConfig:
+      caBundle: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUROekNDQWgrZ0F3SUJBZ0lVSm9kQ09lem4vd1BHQTZjYkw1U3duSlpYT2hJd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0t6RXBNQ2NHQTFVRUF3d2dabXg1ZEdWd2NtOXdaV3hzWlhJdGQyVmlhRzl2YXk1MWJtbHZiaTV6ZG1NdwpIaGNOTWpZd01USXpNREl6TmpVMVdoY05Nell3TVRJeE1ESXpOalUxV2pBck1Ta3dKd1lEVlFRRERDQm1iSGwwClpYQnliM0JsYkd4bGNpMTNaV0pvYjI5ckxuVnVhVzl1TG5OMll6Q0NBU0l3RFFZSktvWklodmNOQVFFQkJRQUQKZ2dFUEFEQ0NBUW9DZ2dFQkFJcjBSWDRGRjFNVTNYdFBmUHErMDUrMGI1Qm0xK3hsTVR5ZUp4bG5mWFJuRlgyegpPcHV6NmsreUpBQk4xRkxmNDVYRnlJclFlaW5DWWJtckZXalFRc3ZDWEloNkpPNGMwdmRMVVU5RERYcldWRFlsCkRNZytTUDlJVnZBMm5USkVFZ2RFREVsKzNWeThUbUJoNlNmcGthcXdHajY5SmhIdy9OeE9yZzM2bUY3TU5VZ1MKWXJVUkxqUFFzTUN6NElTVzhhQnEzS2IwRUFWUTA4V1lZQ0ZEbjY1aHBzVFdxR05rL3BKRnVTYjlsZll6RVdyYwpJeW5wNDhqTnIvNUdKS3NnWG9LeTUwZVo4UkppeTVyOUhENGtnSW15TVNQR2RDMXFZSVppRHRlZW8yOElxNk5nCmd1dWcyTGhlNndYYW9YZXFCQ2d3SHpwWFVXM1hJVzI5eFoxUkFRRUNBd0VBQWFOVE1GRXdIUVlEVlIwT0JCWUUKRktITDQ1RWhQaVg5bnlRN241QUk0YUZVNFlCL01COEdBMVVkSXdRWU1CYUFGS0hMNDVFaFBpWDlueVE3bjVBSQo0YUZVNFlCL01BOEdBMVVkRXdFQi93UUZNQU1CQWY4d0RRWUpLb1pJaHZjTkFRRUxCUUFEZ2dFQkFEeTRac21XCkNjZ3B5TmI4cU1ydzNYclBNejZLMTRlTVhqQVk1bERFYXM1NklLZExoZFM1bi9sWk95bENuUUtOZ3RHS0VrY3UKT05tMEE2Z0xNT3UzcE43dG9aNXh0WktOcnUvS0x6dm44QUNNNndCbUR0bG5oRERDa3ZUTHBVRzh6UTZSNmlaegpzTWlhVmpLSUJiWkJsZXNYSHZZQnQ2YlRTN2o1QWM2aTdYc1RPK3ZqQ2RUQjVYdCtEZ0x2QnBJRWh2ZGJzNXhmClFtc3ZzQmwxenJnR3JXemo4d0txcXNUMzZaOVU1TzdSK1RJMlQrUDVOR25SeHNQOGJ0R0RtMGZ5SW55WlJrSkcKVTdpVFJyMlZRWlRyaTNZQ2dlVjN1UjFtMnJjc2hyU1Avb082T0QyTXR5Q1FMRWtFK1pxVUVJVnpSYmVaNXl2RQptM29YMFV2OUtBUy9pWTA9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+      service:
+        name: union-pod-webhook
+        namespace: union
+        path: /mutate--v1-node/node-startup-taints
+        port: 443
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    objectSelector:
+      matchLabels:
+        flyte.org/node-role: worker
+    reinvocationPolicy: Never
+    rules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+        resources:
+          - nodes
+        scope: '*'
+    sideEffects: NoneOnDryRun
+    timeoutSeconds: 30
 
 ---
 # Source: dataplane/templates/gateway/webhookconfigurations.yaml
@@ -11902,7 +12062,7 @@ kind: ValidatingWebhookConfiguration
 metadata:
   name: config.webhook.serving.knative.dev
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -11947,7 +12107,7 @@ kind: ValidatingWebhookConfiguration
 metadata:
   name: validation.webhook.serving.knative.dev
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving
@@ -12162,7 +12322,7 @@ metadata:
   name: queue-proxy
   namespace: union
   labels:
-    helm.sh/chart: dataplane-2026.12.0
+    helm.sh/chart: dataplane-2026.12.2
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/name: knative-serving

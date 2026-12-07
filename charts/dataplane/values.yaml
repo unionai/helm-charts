@@ -559,6 +559,21 @@ config:
         enabled: false
         type: spc_t
         nodeOSImageSubstrings: []
+      # -- Taint each worker node (flyte.org/node-role=worker) as it registers
+      # -- with nodeBootstrap.startupTaintKey, which node bootstrap removes once
+      # -- the Nydus snapshotter runs. For clusters whose node pools cannot
+      # -- carry that taint themselves: AKS refuses to let anything remove a
+      # -- taint set on a node pool. Also registers the webhook's node path
+      # -- (flytepropellerwebhook.webhook.webhooks.nodeStartupTaints). Needs
+      # -- nodeBootstrap.enabled, or nothing removes the taint. Node bootstrap
+      # -- must run on every node labelled flyte.org/node-role=worker, so a
+      # -- nodeBootstrap.nodeSelector must not exclude a worker pool.
+      nodeStartupTaints:
+        enabled: false
+        startupTaints:
+          - key: '{{ .Values.nodeBootstrap.startupTaintKey }}'
+            value: "true"
+            effect: NoSchedule
       listenPort: "{{ .Values.flytepropellerwebhook.service.targetPort }}"
       secretManagerTypes:
       - Embedded
@@ -1002,9 +1017,11 @@ config:
       authenticationType: "{{ .Values.imageBuilder.authenticationType }}"
       defaultRepository: '{{ include "imagebuilder.defaultRepository" . }}'
       # basicAuth is only for basic-auth registries; cloud registries (google/aws/azure)
-      # authenticate via workload identity. Left commented (intended usage TBD).
+      # authenticate via workload identity. With authenticationType "basic" the chart
+      # fills it from imageBuilder.basicAuth; set it here to override (for example to
+      # name a registry host other than the default repository's).
       # basicAuth:
-      #   registry: "{{ .Values.imageBuilder.defaultRepository }}"
+      #   registry: "registry.example.com"
       #   username: "{{ .Values.imageBuilder.basicAuth.username }}"
       #   passwordSecretName: "{{ .Values.imageBuilder.basicAuth.passwordSecretName }}"
   # -- Resource manager configuration
@@ -1513,6 +1530,64 @@ leaseworker:
   # -- nodeName constraints for leaseworker deployment
   nodeName: ""
 
+# -- The inline leaseworker: a second Deployment beside the leaseworker, from the same
+# image, rendered only when the leaseworker is. One replica, in its orchestrator mode:
+# it runs orchestrator tasks (`flyte.orchestrator.task`) in a sandboxed interpreter,
+# with no pod, and the leasor sends it those and the leaseworker the rest. With it off,
+# orchestrator tasks wait in the queue. Organization, cluster, control plane endpoint,
+# credentials, service account and scheduling are the leaseworker's; object storage
+# follows `storage`. It makes no Kubernetes API calls. Not rendered when
+# `config.union.connection.insecureSkipVerify` is set: the worker verifies the control
+# plane's certificate against the system roots and cannot skip that.
+inlineLeaseworker:
+  # -- Not rendered with config.union.connection.insecureSkipVerify, which the worker
+  # cannot honour, or where the storage metadata prefix is not an s3://, gs:// or Azure
+  # (abfs://, abfss://, az://) URI: with storage.provider "oci", set
+  # storage.metadataPrefix to s3://<bucket>.
+  enabled: true
+  # -- The worker's name in its cluster, as the leasor knows it. A restarted worker
+  # under the same name gets back the leases of the one before, and a second
+  # connection under the name replaces the first, so keep it stable and different
+  # from leaseworker.config.workerName.
+  workerName: inline-leaseworker
+  # -- Orchestrator actions held at once.
+  capacity: 1000
+  # -- Memory each orchestrator may use, in MiB; together they may add up to more than
+  # the container has.
+  maxOrchestratorMemoryMiB: 256
+  # -- Leases held are handed back to the next worker under the same name, so a short
+  # grace period loses nothing.
+  terminationGracePeriodSeconds: 30
+  # -- PriorityClass of the pod; leaseworker.priorityClassName when empty. Do NOT use a
+  # reserved system class (e.g. system-cluster-critical): GKE restricts those to
+  # kube-system.
+  priorityClassName: ""
+  # -- Pod labels, beside additionalPodLabels.
+  podLabels: { }
+  # -- Pod annotations, beside additionalPodAnnotations.
+  podAnnotations: { }
+  # -- Additional container environment variables, after additionalPodEnvVars. For
+  # example SANDBOX_MAX_TASK_CALLS, or SANDBOX_TOKEN_URL, SANDBOX_SCOPES and
+  # SANDBOX_AUDIENCE where the control plane's own OAuth2 metadata does not fit this
+  # client.
+  podEnv: [ ]
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  resources:
+    limits:
+      cpu: 2
+      memory: 4Gi
+    requests:
+      cpu: 500m
+      memory: 1Gi
+
 # -- Flytepropeller configuration
 flytepropeller:
   enabled: false
@@ -1776,6 +1851,19 @@ flytepropellerwebhook:
               operator: Exists
             - key: domain
               operator: Exists
+      # -- Node startup taint webhook. Registered when
+      # -- config.core.webhook.nodeStartupTaints.enabled is true.
+      nodeStartupTaints:
+        # -- Name of the webhook
+        name: node-startup-taints-webhook.union.ai
+        # -- Path for the webhook
+        path: /mutate--v1-node/node-startup-taints
+        # -- Object selector for the webhook. Worker nodes only: these
+        # -- webhooks fail closed, and a node outside the selector registers
+        # -- whether or not the webhook is up.
+        objectSelector:
+          matchLabels:
+            flyte.org/node-role: worker
 
   # -- Configuration for webhook certificates
   certificate:
@@ -2550,6 +2638,30 @@ prometheus:
         - source_labels: [__meta_kubernetes_pod_name]
           action: replace
           target_label: pod
+    # Inline leaseworker metrics (orchestrator tasks).
+    # No-op when it is not deployed (no pods match the label selector).
+    - job_name: 'inline-leaseworker'
+      kubernetes_sd_configs:
+        - role: pod
+          namespaces:
+            own_namespace: true
+          selectors:
+            - role: pod
+              label: app=inline-leaseworker
+      metric_relabel_configs:
+        - source_labels: [__name__]
+          regex: "inline_leaseworker_.*"
+          action: keep
+      relabel_configs:
+        - source_labels: [__meta_kubernetes_pod_container_name]
+          regex: inline-leaseworker
+          action: keep
+        - source_labels: [__meta_kubernetes_namespace]
+          action: replace
+          target_label: namespace
+        - source_labels: [__meta_kubernetes_pod_name]
+          action: replace
+          target_label: pod
     # Kourier gateway (envoy) metrics for app serving.
     # No-op when serving is not enabled (no pods match the label selector).
     - job_name: 'serving-envoy'
@@ -3012,10 +3124,13 @@ imageBuilder:
 
   # -- Basic auth credentials for registry authentication (e.g. Depot, GHCR).
   # -- Used by the operator proxy to authenticate when checking image existence.
+  # -- Applied only when authenticationType is "basic".
   basicAuth:
     # -- Username for registry authentication. For Depot use "x-token".
     username: "x-token"
     # -- Secret name for password lookup via secret manager (recommended for production).
+    # -- The operator proxy reads it from the env var FLYTE_SECRET_<name> (set it with
+    # -- proxy.podEnv) or from the file /etc/secrets/<name>.
     passwordSecretName: "DEPOT_TOKEN"
     # -- Plain text password or token (use passwordSecretName for production).
     passwordPlainText: ""
@@ -4012,3 +4127,33 @@ dataproxy:
   additionalVolumes: []
   # -- Appends additional volume mounts to the main container's spec. May include template values.
   additionalVolumeMounts: []
+
+# -- Workload identity: task and app pods authenticate to the control plane with
+# their own projected service-account token instead of EAGER_API_KEY. A task pod
+# acts as its run's creator (within the run's project and domain), an app's pod
+# as the app. The operator publishes the cluster's service-account issuer keys
+# and reports app pods; the leaseworker tells each covered task pod which
+# attempt it runs and reports the pod it created; pods get the token through the
+# task-template PodTemplate (and the leaseworker or apps controller adds it to
+# pods built without it).
+#
+# Which pods drop EAGER_API_KEY: single-pod tasks (container, sidecar, pod),
+# reusable environment workers and apps, whose task or app was serialized by
+# flyte-sdk 2.15.0 or later (the SDK recorded at deploy time, not the one in the
+# image). Ray, Spark and Dask pods are told to use their token but keep the key
+# as a fallback; older SDKs keep the key.
+#
+# The operator records in the union-workload-identity ConfigMap whether the
+# control plane verifies this cluster's tokens; until it says so, pods keep
+# EAGER_API_KEY. The answer decides how new pods are built; pods already running
+# keep the credentials they were built with. Turn on the control plane's side
+# first (cluster workloadIdentity.enabled and the edge's workloadTokenVerifyURL).
+workloadIdentity:
+  # -- Publish the issuer keys and have task and app pods authenticate as themselves. Also turns on
+  # config.operator.apps.controller.workloadIdentity (set its enabled: false to keep apps on the key;
+  # its tokenMountPath, if set, must equal tokenMountPath below).
+  enabled: false
+  # -- Where task pods get the projected service-account token (audience union-control-plane).
+  tokenMountPath: /var/run/secrets/union.ai/workload
+  # -- Lifetime the kubelet requests for the projected token; it rotates it before expiry.
+  projectedTokenExpirationSeconds: 3600
