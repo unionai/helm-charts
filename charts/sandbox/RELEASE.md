@@ -1,5 +1,10 @@
 # sandbox — Release Notes
 
+## 2026.12.3
+
+Lockstep `version` bump `2026.12.2` → `2026.12.3` with the `controlplane` /
+`dataplane` charts. `appVersion` stays `2026.12.2`. No template or image changes.
+
 ## 2026.12.2
 
 `version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new

@@ -1,5 +1,10 @@
 # controlplane — Release Notes
 
+## 2026.12.3
+
+Chart-only release: `version` moves `2026.12.2` → `2026.12.3`, `appVersion` stays
+`2026.12.2`. No template or image changes. Lockstep release with the `dataplane` chart.
+
 ## 2026.12.2
 
 `version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
