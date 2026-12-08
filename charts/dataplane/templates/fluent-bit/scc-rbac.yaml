@@ -1,0 +1,8 @@
+{{- if and .Values.fluentbit.enabled .Values.fluentbit.openShift.enabled .Values.fluentbit.serviceAccount.create }}
+{{- $fluentbit := .Subcharts.fluentbit -}}
+{{- $serviceAccount := include "fluent-bit.serviceAccountName" $fluentbit -}}
+{{- if and (include "useCommonServiceAccount" .) (eq $serviceAccount (include "common.serviceAccountName" .)) -}}
+{{- fail "Fluent Bit's OpenShift SCC requires a dedicated service account" -}}
+{{- end -}}
+{{- include "openshift.sccRbac" (dict "root" . "name" (include "fluent-bit.openShiftSccName" $fluentbit) "labels" (include "fluentbit.labels" .) "serviceAccountName" $serviceAccount) }}
+{{- end }}
