@@ -4,7 +4,7 @@ Runs the same flyte v2 scenarios the release-integration workflow's "Functional
 tests" step drives, now as standard pytest. Reads the leg's contract from the
 environment (set by the workflow's creds-resolution step): CONTROL_PLANE_URL,
 FLYTE_API_KEY, CLUSTER_NAME, ORG_NAME. Task definitions live in tasks/ (one module
-per scenario: simple, imgbuild, imgcache, reusable, trigger, app); shared
+per scenario: simple, imgbuild, imgcache, reusable, shortlived, trigger, app); shared
 client/retry helpers in flyte_ops.py. Transient reruns via pytest-rerunfailures
 (--only-rerun patterns in pyproject.toml).
 """
@@ -29,6 +29,7 @@ import flyte_ops  # noqa: E402
 import imgbuild  # noqa: E402,F401
 import imgcache  # noqa: E402,F401
 import reusable  # noqa: E402,F401
+import shortlived  # noqa: E402,F401
 import simple  # noqa: E402,F401
 import trigger  # noqa: E402,F401
 
@@ -57,6 +58,11 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "volume: mount-broker volume test, skipped with --skip-volume"
     )
+    config.addinivalue_line(
+        "markers",
+        "reusable_token_command: needs a reusable worker that runs its token command "
+        "(a flyte SDK with flyte-sdk#1915, or FUNCTIONAL_PODS_WITHOUT_API_KEY=1)",
+    )
 
 
 # Run light/warming scenarios first, heaviest (app) last. The app deploy (two
@@ -71,6 +77,8 @@ _ORDER = {
     "test_logs": 5,
     "test_trigger": 6,
     "test_reusable": 7,
+    "test_short_lived_tokens": 7,
+    "test_short_lived_tokens_reusable": 7,
     "test_app": 8,
 }
 
@@ -81,6 +89,10 @@ def pytest_collection_modifyitems(config, items):
     skip_volume = pytest.mark.skip(
         reason="--skip-volume: mount broker not enabled on this topology"
     )
+    skip_reusable_token = pytest.mark.skip(
+        reason="the installed flyte SDK predates flyte-sdk#1915 and this leg injects an api key, "
+        "so a reusable worker would use the key in place of its token command"
+    )
     for item in items:
         if config.getoption("--skip-app") and "app" in item.keywords:
             item.add_marker(skip_app)
@@ -88,6 +100,11 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_logs)
         if config.getoption("--skip-volume") and "volume" in item.keywords:
             item.add_marker(skip_volume)
+        if (
+            not shortlived.REUSABLE_WORKER_RUNS_TOKEN_COMMAND
+            and "reusable_token_command" in item.keywords
+        ):
+            item.add_marker(skip_reusable_token)
     items.sort(key=lambda it: _ORDER.get(it.name.split("[")[0], 3))
 
 
@@ -131,6 +148,8 @@ _SCENARIO = {  # test function name → scenario label shown in the summary
     "test_image_builder": "verify_image_builder",
     "test_image_cache": "verify_image_cache",
     "test_reusable": "verify_reusable",
+    "test_short_lived_tokens": "verify_short_lived_tokens",
+    "test_short_lived_tokens_reusable": "verify_short_lived_tokens_reusable",
     "test_trigger": "verify_trigger",
     "test_app": "verify_app",
 }
