@@ -1,5 +1,10 @@
 # dataplane-crds — Release Notes
 
+## 2026.12.3
+
+`version` and `appVersion` move `2026.12.2` → `2026.12.3`; lockstep release with
+the `controlplane` / `dataplane` charts. No CRD changes.
+
 ## 2026.12.2
 
 `version` and `appVersion` move `2026.12.1` → `2026.12.2`; lockstep release with
