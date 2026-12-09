@@ -4,7 +4,7 @@ Runs the same flyte v2 scenarios the release-integration workflow's "Functional
 tests" step drives, now as standard pytest. Reads the leg's contract from the
 environment (set by the workflow's creds-resolution step): CONTROL_PLANE_URL,
 FLYTE_API_KEY, CLUSTER_NAME, ORG_NAME. Task definitions live in tasks/ (one module
-per scenario: simple, imgbuild, imgcache, reusable, trigger, app); shared
+per scenario: simple, imgbuild, imgcache, reusable, shortlived, trigger, app); shared
 client/retry helpers in flyte_ops.py. Transient reruns via pytest-rerunfailures
 (--only-rerun patterns in pyproject.toml).
 """
@@ -29,6 +29,7 @@ import flyte_ops  # noqa: E402
 import imgbuild  # noqa: E402,F401
 import imgcache  # noqa: E402,F401
 import reusable  # noqa: E402,F401
+import shortlived  # noqa: E402,F401
 import simple  # noqa: E402,F401
 import trigger  # noqa: E402,F401
 
@@ -57,6 +58,11 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "volume: mount-broker volume test, skipped with --skip-volume"
     )
+    config.addinivalue_line(
+        "markers",
+        "pods_without_api_key: needs a leg whose task pods get no api key "
+        "(FUNCTIONAL_PODS_WITHOUT_API_KEY=1)",
+    )
 
 
 # Run light/warming scenarios first, heaviest (app) last. The app deploy (two
@@ -71,6 +77,8 @@ _ORDER = {
     "test_logs": 5,
     "test_trigger": 6,
     "test_reusable": 7,
+    "test_short_lived_tokens": 7,
+    "test_short_lived_tokens_reusable": 7,
     "test_app": 8,
 }
 
@@ -81,6 +89,10 @@ def pytest_collection_modifyitems(config, items):
     skip_volume = pytest.mark.skip(
         reason="--skip-volume: mount broker not enabled on this topology"
     )
+    skip_keyless = pytest.mark.skip(
+        reason="FUNCTIONAL_PODS_WITHOUT_API_KEY is not set: this leg's task pods get an api key, "
+        "which a reusable worker uses in place of its token command"
+    )
     for item in items:
         if config.getoption("--skip-app") and "app" in item.keywords:
             item.add_marker(skip_app)
@@ -88,6 +100,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_logs)
         if config.getoption("--skip-volume") and "volume" in item.keywords:
             item.add_marker(skip_volume)
+        if not shortlived.PODS_WITHOUT_API_KEY and "pods_without_api_key" in item.keywords:
+            item.add_marker(skip_keyless)
     items.sort(key=lambda it: _ORDER.get(it.name.split("[")[0], 3))
 
 
@@ -131,6 +145,8 @@ _SCENARIO = {  # test function name → scenario label shown in the summary
     "test_image_builder": "verify_image_builder",
     "test_image_cache": "verify_image_cache",
     "test_reusable": "verify_reusable",
+    "test_short_lived_tokens": "verify_short_lived_tokens",
+    "test_short_lived_tokens_reusable": "verify_short_lived_tokens_reusable",
     "test_trigger": "verify_trigger",
     "test_app": "verify_app",
 }
