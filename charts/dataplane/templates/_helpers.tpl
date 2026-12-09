@@ -445,6 +445,21 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
+"true" when the GPU fault watcher renders. The watcher is a privileged DaemonSet in the
+host PID namespace with a ClusterRole, which an install limited to its namespaces must
+not get, so the render fails when low_privilege or
+config.operator.disableClusterPermissions is set with it.
+*/}}
+{{- define "gpuFaultWatcher.enabled" -}}
+{{- if .Values.gpuFaultWatcher.enabled -}}
+{{- if or .Values.low_privilege .Values.config.operator.disableClusterPermissions -}}
+{{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet with a ClusterRole. Set low_privilege to false and leave config.operator.disableClusterPermissions false, or leave gpuFaultWatcher.enabled false" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 The chart's own non-preempting class, used when gpuFaultWatcher.priorityClassName
 names no existing class.
 */}}
@@ -453,12 +468,11 @@ names no existing class.
 {{- end -}}
 
 {{/*
-PROVISIONAL: release / quarantine enablement HOLD. 2026.10.0 does NOT contain the
-controller. Replace this minimum only after verifying an image containing cloud
-PR #18752; do not guess a future release. Until then this guard is incomplete.
+The first union release whose operator has the GPU quarantine controller. Earlier
+releases reject the gpuQuarantine config section.
 */}}
 {{- define "gpuQuarantine.minOperatorVersion" -}}
-2026.10.0
+2026.12.3
 {{- end -}}
 
 {{/*

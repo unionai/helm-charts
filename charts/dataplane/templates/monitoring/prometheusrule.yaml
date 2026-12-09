@@ -105,11 +105,11 @@ spec:
     {{- end }}
 
     {{- $quarantine := include "gpuQuarantine.enabled" . }}
-    {{- if and .Values.monitoring.alerting.enabled (or .Values.gpuFaultWatcher.enabled $quarantine) }}
+    {{- if and .Values.monitoring.alerting.enabled (or (include "gpuFaultWatcher.enabled" $) $quarantine) }}
     # --- GPU fault handling alerts (with gpuFaultWatcher and config.gpuQuarantine) ---
     - name: union_dataplane_gpu_alerts
       rules:
-        {{- if .Values.gpuFaultWatcher.enabled }}
+        {{- if (include "gpuFaultWatcher.enabled" $) }}
         # Freshness comes from the fault's own time, so old faults stay quiet after Prometheus
         # restarts with empty storage, and a repeat fault alerts after the watcher restarts.
         # The newest fault per group counts, so an old fault on another GPU cannot hide it.

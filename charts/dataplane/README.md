@@ -451,13 +451,10 @@ pod appears in the run's logs with its other Kubernetes events.
 
 ### Enabling
 
-**Release / quarantine enablement HOLD:** no operator image containing the quarantine
-controller has been verified. Cloud PR #18752 is still a prerequisite. The chart's
-`gpuQuarantine.minOperatorVersion` value of `2026.10.0` is provisional, **not a
-capability guarantee**: that release lacks the controller and rejects its config.
-Do not enable quarantine (even dry run) or release this feature until the controller
-lands, its image is verified, and the chart's version guard and tests are updated.
-The example below describes the intended configuration after that hold is cleared.
+The watcher runs on union 2026.9.7 and later. Quarantine needs union 2026.12.3 or
+later, the first release whose operator has the controller, and the render fails for
+an older release tag. Both need the cluster permissions that `low_privilege` and
+`config.operator.disableClusterPermissions` take away, so the render fails with either.
 
 ```yaml
 gpuFaultWatcher:
@@ -514,9 +511,9 @@ ValidatingAdmissionPolicy, so an offline `helm template` needs
 Checkpoint-capable watcher builds keep their place in the kernel log in `gpuFaultWatcher.config.stateDir`
 (default `/var/lib/union/gpufaultwatcher`), a host directory mounted read-write so a
 restart picks up where it stopped. It must be an absolute path other than `/`. The
-container's root filesystem and its other host mounts stay read-only. The inspected
-2026.9.7 and 2026.10.0 releases do not read `stateDir` or persist this checkpoint;
-mounting the directory alone does not provide restart persistence.
+container's root filesystem and its other host mounts stay read-only. Releases
+before 2026.11.3 do not read `stateDir`, so with them a restarted watcher starts again
+from the kernel log's current end.
 
 Image requirements: the watcher ships in the union operator image from 2026.9.7.
 The chart passes the same settings both at the config root (the 2026.9.7 loader)
@@ -526,15 +523,13 @@ This also works with commit tags and image mirrors without guessing a version fr
 the tag. Custom metrics ports, kubelet sockets and config fields reach both layouts.
 Two parts need a newer image:
 
-- Quarantine needs an operator image that includes the controller. The operator
-  rejects config keys it does not know, so an unsupported operator fails to start
-  with `config.gpuQuarantine.enabled`. The provisional minimum does not yet protect
-  against every unsupported release (including 2026.10.0); commit tags are unchecked.
-  Keep quarantine disabled pending the verified image and corrected guard above.
+- Quarantine needs union 2026.12.3 or later. The operator rejects config keys it does
+  not know, so an older operator fails to start with `config.gpuQuarantine.enabled`,
+  and the render fails for an older release tag. Commit tags are not checked.
 - The `UUID` and `gpu` labels on `union_gpufaultwatcher_faults_total`, the per-pod
   `union_gpufaultwatcher_pod_faults_total`, and
-  `union_gpufaultwatcher_last_fault_timestamp_seconds` come with a newer watcher. Until
-  then the dashboard lists faults by node with the GPU columns empty, and
+  `union_gpufaultwatcher_last_fault_timestamp_seconds` come with the watcher in 2026.11.3.
+  With an older one the dashboard lists faults by node with the GPU columns empty, and
   `UnionDPGPUFaultDetected` does not fire.
 
 ### Alerts

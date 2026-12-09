@@ -2063,7 +2063,9 @@ nodeobserver:
 # recover from. It never cordons or taints; config.gpuQuarantine acts on the condition.
 # See "GPU fault handling" in the chart README.
 gpuFaultWatcher:
-  # -- Deploy the DaemonSet. Only useful on clusters with NVIDIA GPU nodes.
+  # -- Deploy the DaemonSet. Only useful on clusters with NVIDIA GPU nodes. The watcher
+  # runs privileged in the host PID namespace with a ClusterRole, so the render fails with
+  # low_privilege or config.operator.disableClusterPermissions.
   enabled: false
   # -- Port serving /metrics and /healthz.
   metricsPort: 9096
@@ -2141,8 +2143,8 @@ gpuFaultWatcher:
     podResourcesSocket: unix:///var/lib/kubelet/pod-resources/kubelet.sock
     # -- Host directory, mounted read-write, where the watcher keeps its place in the
     # kernel log so a restart picks up after the last record it handled. Must be an
-    # absolute path other than the node's root. The 2026.9.7 and 2026.10.0 releases
-    # ignore this key; persistence requires a checkpoint-capable watcher build.
+    # absolute path other than the node's root. Releases before 2026.11.3 ignore
+    # this key.
     stateDir: /var/lib/union/gpufaultwatcher
 
 # -- Union Object Store configuration

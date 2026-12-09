@@ -22,11 +22,13 @@ BASE_VALUES = {
         "AUTH_CLIENT_ID": "test-client-id",
     },
     "secrets": {"admin": {"create": False}},
+    # The watcher and quarantine need cluster permissions, which low_privilege (on by
+    # default) takes away. Tests of that mode set it back explicitly.
+    "low_privilege": False,
 }
 WATCHER = {"gpuFaultWatcher": {"enabled": True}}
-# Provisional chart guard fixture, NOT a verified controller-capable release.
-# Release / quarantine enablement stays on HOLD; see the chart README.
-QUARANTINE_RELEASE = "2026.10.0"
+# The first union release whose operator has the quarantine controller.
+QUARANTINE_RELEASE = "2026.12.3"
 QUARANTINE = {
     "low_privilege": False,
     "image": {"union": {"tag": QUARANTINE_RELEASE}},
@@ -170,8 +172,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
         # cloud 66d3a483 (2026.10.0): even the gpufaultwatcher compatibility
         # entrypoint uses the non-strict flytestdlib accessor's gpuFaultWatcher
         # section. The executable name alone does not choose the file format.
-        # Neither release reads stateDir yet; keep it in BOTH layouts for
-        # checkpoint-capable builds, without claiming either release persists it.
+        # Neither release reads stateDir, which starts in 2026.11.3, so both
+        # layouts carry it.
         settings = {
             "kmsgPath": "/dev/custom-kmsg",
             "podResourcesSocket": "unix:///run/custom-kubelet/pod-resources/kubelet.sock",
@@ -295,9 +297,36 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertEqual(rules_for(role, "nodes"), {"get"})
         self.assertEqual(rules_for(role, "pods"), {"get", "list", "watch"})
 
-    def test_rbac_is_cluster_scoped_under_low_privilege(self):
-        docs = render({"low_privilege": True, **WATCHER})
-        self.assertIsNotNone(find(docs, "ClusterRoleBinding", "union-gpufaultwatcher"))
+    def test_without_cluster_permissions_fails(self):
+        # The watcher is privileged, in the host PID namespace and bound to a ClusterRole,
+        # so an install without cluster permissions must not get it silently, with or
+        # without its scrape, alerts and dashboard.
+        monitoring = {
+            "monitoring": {
+                "serviceMonitors": {"enabled": True},
+                "alerting": {"enabled": True},
+                "dashboards": {"enabled": True},
+            }
+        }
+        for values in (
+            {"low_privilege": True},
+            {"config": {"operator": {"disableClusterPermissions": True}}},
+        ):
+            for extra in ({}, monitoring):
+                with self.subTest(values=values, extra=extra):
+                    stderr = render({**WATCHER, **extra, **values}, success=False)
+                    self.assertIn("gpuFaultWatcher.enabled needs cluster permissions", stderr)
+
+    def test_low_privilege_renders_no_watcher_objects(self):
+        docs = render({"low_privilege": True})
+        self.assertEqual(watcher_docs(docs), [])
+        for kind in ("DaemonSet", "ClusterRole", "ClusterRoleBinding"):
+            self.assertIsNone(find(docs, kind, "union-gpufaultwatcher"))
+        self.assertIsNone(find(docs, "PriorityClass", "gpu-test-gpufaultwatcher"))
+        self.assertFalse(
+            [d for d in docs if d["kind"].startswith("ValidatingAdmissionPolicy")
+             and "gpufaultwatcher" in d["metadata"]["name"]]
+        )
 
     def test_global_pod_labels_reach_the_watcher_pods(self):
         docs = render({**WATCHER, "additionalPodLabels": {"team": "gpu", "cost-center": "ml"}})
@@ -400,7 +429,7 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertNotIn("RBAC", install_notes(without_quarantine))
 
     def test_operator_release_without_the_controller_fails(self):
-        for tag in ("2026.9.7", "v2026.9.7", "2026.9.7-beta.1"):
+        for tag in ("2026.9.7", "v2026.9.7", "2026.9.7-beta.1", "2026.10.0", "2026.11.2-2", "2026.12.2"):
             with self.subTest(tag=tag):
                 values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
                 self.assertIn(
@@ -408,8 +437,8 @@ class GpuQuarantineTest(unittest.TestCase):
                     render(values, success=False),
                 )
 
-    def test_provisional_guard_accepts_newer_release_or_build_tags(self):
-        for tag in (QUARANTINE_RELEASE, f"{QUARANTINE_RELEASE}-beta.0", "v2026.11.2", "6caf8646"):
+    def test_release_with_the_controller_or_build_tags_pass(self):
+        for tag in (QUARANTINE_RELEASE, f"{QUARANTINE_RELEASE}-beta.0", "v2026.12.3", "2026.12.4", "6caf8646"):
             with self.subTest(tag=tag):
                 values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
                 self.assertIn("gpuQuarantine", operator_config(render(values)))
