@@ -156,8 +156,8 @@ curl -O https://raw.githubusercontent.com/unionai/helm-charts/main/charts/datapl
 
 For intra-cluster topologies (CP + DP in the same cluster), layer
 `examples/values.{cloud}.intracluster.yaml` on top — it overrides the
-DP→CP routing globals (`CONTROLPLANE_GRPC_ENDPOINT`, `QUEUE_GRPC_ENDPOINT`)
-to dial cluster-local Services.
+DP→CP routing global (`CONTROLPLANE_HOST`) to dial the control plane's
+cluster-local ingress Service.
 
 ### 4. Install the chart
 
@@ -247,6 +247,47 @@ The AWS values files derive both Union system service account annotations and wo
 The IAM role trust policies must still trust the Kubernetes service account subjects used by the rendered service accounts.
 
 ---
+
+## Task pod security contexts
+
+For Flyte 2 Linux task pods using Pod Security Admission `restricted`, configure both
+pod-level and container-level defaults under `config.k8s.plugins.k8s`:
+
+```yaml
+config:
+  k8s:
+    plugins:
+      k8s:
+        default-pod-security-context:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        default-security-context:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+```
+
+These settings cover the non-root, seccomp, privilege-escalation, and capability
+requirements in the [Kubernetes Restricted Pod Security Standard](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted).
+Task and copilot images must support execution as a non-root user, with writable
+paths for the configured UID. Set `runAsUser` and `fsGroup` in
+`default-pod-security-context` when your images or volumes require a particular
+numeric UID or group.
+
+`default-pod-security-context` supplies a missing pod security context.
+`default-security-context` supplies a missing primary-container security context.
+After accelerator and base PodTemplates are merged, generated copilot downloader
+and uploader containers inherit an independent copy of the primary container's
+effective security context when their own context is missing. An explicit helper
+context, including an empty context, is preserved; inheritance does not fill its
+missing fields. Other user-supplied containers need their own container-level
+settings, which can be provided through PodTemplates.
+
+Copilot inheritance requires runtime images containing the fixes tracked in
+[ENG26-1566](https://linear.app/unionai/issue/ENG26-1566). For older images, use a
+PodTemplate with `default` and `default-init` entries to configure container
+security contexts.
 
 ## OpenShift
 
@@ -453,14 +494,14 @@ pod appears in the run's logs with its other Kubernetes events.
 
 The watcher runs on union 2026.9.7 and later. Quarantine needs union 2026.12.3 or
 later, the first release whose operator has the controller, and the render fails for
-an older release tag. Both need the cluster permissions that `low_privilege` and
+an older release tag. Both need the cluster permissions that `singleNamespace` (the default) and
 `config.operator.disableClusterPermissions` take away, so the render fails with either.
 
 ```yaml
 gpuFaultWatcher:
   enabled: true
-# Quarantine acts on nodes through the operator's cluster permissions.
-low_privilege: false
+# The watcher and quarantine need cluster permissions.
+singleNamespace: false
 config:
   gpuQuarantine:
     enabled: true
@@ -606,6 +647,28 @@ with `time()` as `UnionDPGPUFaultDetected` does. Take its `max_over_time` over a
 longer than the alert's, since the watcher keeps the gauge in memory and a restart drops it. The counter is a poor signal for this: a
 series appears with its first fault already counted, which `increase()` misses, and every
 series looks new after Prometheus restarts with empty storage.
+
+## RBAC
+
+`singleNamespace: true`, the default, runs Union in the release namespace with namespaced
+`Role`s. `singleNamespace: false` runs it across per-project namespaces with `ClusterRole`s.
+`low_privilege` is the key's older name and still works as an alias. Either mode keeps some
+cluster-scoped grants, so deploying the chart takes more than a namespace-confined install
+identity.
+
+Under `singleNamespace: false`, every work namespace needs a `<release-ns>-work-ns`
+RoleBinding. `namespaces.enabled` and `clusterresourcesync.enabled` both default to `false`,
+so setting only `singleNamespace: false` renders cleanly, and the first task fails with
+`Forbidden`. [Who creates the work-namespace binding](docs/rbac/work-namespaces.md#who-creates-the-work-namespace-binding)
+covers the routes.
+
+[docs/rbac/](docs/rbac/README.md) is the full reference:
+
+- [README.md](docs/rbac/README.md) covers the scope keys, what each mode promises, and where
+  in the code each grant is declared.
+- [slots.md](docs/rbac/slots.md) covers the slot system that Union's own components declare
+  their grants through.
+- [work-namespaces.md](docs/rbac/work-namespaces.md) covers the work-namespace RoleBinding.
 
 ---
 
@@ -791,8 +854,8 @@ Kubectl hook cleanup jobs use `image.kubectl`:
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `image.kubectl.repository` | `bitnami/kubectl` | Kubectl image repository used by dataplane Helm hook cleanup jobs. |
-| `image.kubectl.tag` | `latest` | Kubectl image tag used by dataplane Helm hook cleanup jobs. |
+| `image.kubectl.repository` | `docker.io/alpine/k8s` | Kubectl image repository used by dataplane Helm hook cleanup jobs. |
+| `image.kubectl.tag` | `1.32.3` | Kubectl image tag used by dataplane Helm hook cleanup jobs. |
 | `image.kubectl.pullPolicy` | `""` | Optional imagePullPolicy for dataplane Helm hook cleanup jobs. Omit when empty. |
 | `image.kubectl.imagePullSecrets` | `[]` | Optional imagePullSecrets for dataplane Helm hook cleanup jobs. |
 

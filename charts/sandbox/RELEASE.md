@@ -1,5 +1,82 @@
 # sandbox — Release Notes
 
+## 2026.12.2
+
+`version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.11.15
+
+`version` and `appVersion` move `2026.11.14` → `2026.11.15`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.11.14
+
+`version` and `appVersion` move `2026.11.12` → `2026.11.14`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.11.12
+
+`version` and `appVersion` move `2026.11.11` → `2026.11.12`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.11.11
+
+`version` and `appVersion` move `2026.11.10` → `2026.11.11`, picking up the new
+images. No sandbox template changes. Lockstep release with the `controlplane` /
+`dataplane` charts.
+
+## 2026.11.10
+
+Lockstep release with the `controlplane` / `dataplane` charts. `version` and the
+informational `appVersion` move to `2026.11.10`. No sandbox template changes.
+
+`kubeVersion` is now `>= 1.28.0-0`, so the chart installs on EKS and GKE, whose
+versions count as prereleases ([#691](https://github.com/unionai/helm-charts/pull/691)).
+
+## 2026.11.7
+
+Lockstep release with the `controlplane` / `dataplane` charts. `version` and the
+informational `appVersion` move to `2026.11.7`. No sandbox template changes.
+
+## 2026.11.6
+
+Lockstep release with the `controlplane` / `dataplane` charts. `version` and the
+informational `appVersion` move to `2026.11.6`. No sandbox template changes.
+
+## 2026.11.5
+
+Lockstep release with the `controlplane` / `dataplane` charts. `version` moves to
+`2026.11.5`; the informational `appVersion` stays `2026.11.4`. No sandbox template
+or image changes, no functional changes.
+
+## 2026.11.4
+
+Lockstep release with the `controlplane` / `dataplane` charts. `version` and the
+informational `appVersion` move to `2026.11.4`. No sandbox template changes.
+
+## 2026.11.3
+
+Lockstep release with the `controlplane` / `dataplane` charts. `version` moves to
+`2026.11.3`; the informational `appVersion` stays `2026.11.2`. No sandbox template
+or image changes.
+
 ## 2026.11.2
 
 Lockstep release with the `controlplane` / `dataplane` charts. `version` and the

@@ -1,5 +1,280 @@
 # controlplane — Release Notes
 
+## 2026.12.2
+
+`version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: services know the chart version ([#708](https://github.com/unionai/helm-charts/pull/708))
+
+Every controlplane service Deployment gets `HELM_CHART_VERSION` and
+`HELM_APP_VERSION`. The `cluster` service reads them, so a self-hosted control
+plane reports its chart release under **Help → System** in the console and from
+`GET /cluster/api/v1/controlplane/version`
+([cloud#20732](https://github.com/unionai/cloud/pull/20732)). The new variables
+restart every controlplane pod on upgrade.
+
+Notable image changes (unionai/cloud `release/2026.12.1..release/2026.12.2`, `31a254df7e`):
+
+- **Versions:** the console and the API show the control plane and data plane versions ([cloud#20732](https://github.com/unionai/cloud/pull/20732)).
+- **Actions:** an action's start time is the time it was enqueued, not the time it was replicated ([cloud#20791](https://github.com/unionai/cloud/pull/20791)).
+- **Runs:** the executions service survives transient database errors instead of panicking ([cloud#20773](https://github.com/unionai/cloud/pull/20773)), and running runs can be forked in every org ([cloud#20890](https://github.com/unionai/cloud/pull/20890)).
+- **Cluster pools:** clusters in a pool can have weights, so a pool fills owned capacity first ([cloud#20693](https://github.com/unionai/cloud/pull/20693)).
+- **Node bootstrap, support agent:** see the `dataplane` notes.
+
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`, picking up the new
+images. Lockstep release with the `dataplane` chart. No controlplane template changes.
+
+Notable image changes (unionai/cloud `release/2026.12.0..release/2026.12.1`, `c4bbc7f820`):
+
+- **Cluster resource sync:** fields dropped from cluster resource templates are now removed from the cluster ([cloud#20760](https://github.com/unionai/cloud/pull/20760)); see the `dataplane` notes.
+- **Runs:** aborting a finished run no longer rewrites its state, and `CreateRun` rejects a run that already exists ([flyteorg/flyte#8416](https://github.com/flyteorg/flyte/pull/8416), via [cloud#20760](https://github.com/unionai/cloud/pull/20760)).
+- **Object store:** Flyte components keep idle connections to the object store open for reuse ([unionai/flyte#1061](https://github.com/unionai/flyte/pull/1061), via [cloud#20760](https://github.com/unionai/cloud/pull/20760)).
+- **Authorization:** control plane services and `union-authz` reuse HTTP connections to each other, reducing connection churn under concurrent authorization checks ([cloud#20684](https://github.com/unionai/cloud/pull/20684)).
+
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: configure webhook CIDR allowlists ([#709](https://github.com/unionai/helm-charts/pull/709))
+
+Self-hosted operators can set
+`services.executions.configMap.notifications_v2.webhook.allowedCIDRs` to permit
+webhook URLs that resolve to private IPs in explicitly allowed ranges. It defaults
+to an empty list; keep it empty on shared, multi-tenant control planes.
+
+Notable image changes (unionai/cloud `release/2026.11.15..release/2026.12.0`, `953e3f0dbe`):
+
+- **Webhook notifications:** self-hosted control planes can allow webhook targets in configured private CIDR ranges ([cloud#19964](https://github.com/unionai/cloud/pull/19964)).
+- **Leaseworker:** unconfigured resource dimensions are omitted instead of sent as zero, preventing ephemeral-storage pod evictions ([cloud#20750](https://github.com/unionai/cloud/pull/20750)); see the `dataplane` notes.
+- **Console:** deployment model names are now consistently Union-Managed, Self-Managed and Self-Hosted ([cloud#20620](https://github.com/unionai/cloud/pull/20620)); see the `selfhosted-base` notes.
+
+## 2026.11.15
+
+`version` and `appVersion` move `2026.11.14` → `2026.11.15`, picking up the new
+images. Lockstep release with the `dataplane` chart. No controlplane template
+changes.
+
+Notable image changes (unionai/cloud `release/2026.11.14..release/2026.11.15`, `077af496d7`):
+
+- **Workload identity:** task pods act as their run's creator, without an `EAGER_API_KEY` ([cloud#19529](https://github.com/unionai/cloud/pull/19529)).
+- **Org storage:** native GCS and Azure org stores ([cloud#20510](https://github.com/unionai/cloud/pull/20510)).
+- **flyteadmin:** dynamic nodes are validated against the resolved cluster pool ([cloud#20579](https://github.com/unionai/cloud/pull/20579)).
+- **Console:** usage and cost charts reach back only as far as `trends_history_days` ([cloud#20470](https://github.com/unionai/cloud/pull/20470)).
+- **Self-hosted Base:** see the `selfhosted-base` notes ([cloud#20538](https://github.com/unionai/cloud/pull/20538)).
+
+## 2026.11.14
+
+`version` and `appVersion` move `2026.11.12` → `2026.11.14`, picking up the new
+images. Lockstep release with the `dataplane` chart. No controlplane template
+changes.
+
+Notable image changes (unionai/cloud `release/2026.11.12..9786b50c73`, tagged `release/2026.11.14`; `2026.11.13` had no chart release):
+
+- **actions:** the startup scan evicts each row's TypeSpec as it goes, so a large backlog no longer holds them all in memory ([cloud#20515](https://github.com/unionai/cloud/pull/20515)).
+- **leasor:** places an action on the worker its task prefers ([cloud#20521](https://github.com/unionai/cloud/pull/20521)).
+- **Fork a running run:** the backend for `flyte fork` of a run that is still running, behind `task.allowForkFromRunningRun` ([cloud#20465](https://github.com/unionai/cloud/pull/20465)).
+- **Self-hosted Base memory:** see the `selfhosted-base` notes ([cloud#20487](https://github.com/unionai/cloud/pull/20487)).
+
+## 2026.11.12
+
+`version` and `appVersion` move `2026.11.11` → `2026.11.12`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: no-op `actionsLeasor` value removed ([#700](https://github.com/unionai/helm-charts/pull/700))
+
+The `actionsLeasor` value did nothing and is gone, along with the queue service's
+ScyllaDB authentication doc and stale comments.
+
+Notable image changes (unionai/cloud `release/2026.11.11..bbaf4c80fa`, tagged `release/2026.11.12`):
+
+- **Actions only:** every run goes through the actions service; the legacy queue service and executor are gone ([cloud#19096](https://github.com/unionai/cloud/pull/19096), [cloud#19502](https://github.com/unionai/cloud/pull/19502), [cloud#20464](https://github.com/unionai/cloud/pull/20464)).
+- **Validation errors read differently:** protovalidate v1.4.1 drops the rule ID from violation messages and says "validation errors:" for several ([cloud#20405](https://github.com/unionai/cloud/pull/20405)). It also uses far less memory for built validators.
+- **cacheservice:** v2 Gets find entries stored without an org ([cloud#20403](https://github.com/unionai/cloud/pull/20403)).
+- **dataproxy:** no longer panics when a data plane response breaks mid-read ([cloud#20307](https://github.com/unionai/cloud/pull/20307)).
+- **Org limits:** refusals carry the tier default and an upgrade URL; runs past their retention are hidden from the remaining read paths and cache hits ([cloud#20254](https://github.com/unionai/cloud/pull/20254), [cloud#20179](https://github.com/unionai/cloud/pull/20179), [cloud#20181](https://github.com/unionai/cloud/pull/20181)).
+- **Self-hosted Base:** license keys carry both the `selfhosted-base` and `onebox` audiences; the server and console images are also published as `selfhosted-base-server` and `selfhosted-base-console` ([cloud#20336](https://github.com/unionai/cloud/pull/20336)).
+
+## 2026.11.11
+
+`version` and `appVersion` move `2026.11.10` → `2026.11.11`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+### Chart: the cache service runs as `cloudcacheservice` ([#655](https://github.com/unionai/helm-charts/pull/655))
+
+The control plane's cache service runs `cloudcacheservice` (`migrate`, then `serve`)
+instead of the old `cacheservice` binary. The Deployment, Service, database and
+`flyte.cacheservice.*` values stay the same, and existing overrides keep working.
+`flyteidl2.cacheservice.v2.CacheService` is routed in the ingress and `GRPCRoute`.
+`cache-server` and `private` are dropped from the defaults.
+
+Notable image changes (unionai/cloud `release/2026.11.7..4a17cf980b`, tagged
+`release/2026.11.11`; 2026.11.11 is cut from `main`, so it also carries the two
+2026.11.10 migration fixes):
+
+- **Runs:** CreateRun no longer drops a run when two concurrent creates draw the same
+  generated name. Under heavy concurrent load about 2 in 1,000 runs were accepted but
+  never created; names now come from `crypto/rand`, and a collision is refused with a
+  retryable error ([cloud#20266](https://github.com/unionai/cloud/pull/20266)).
+- **Migrations:** upgrades from 2026.7.x no longer fail in `cluster-migrate`, and
+  executions migrations run on PostgreSQL 14 ([cloud#20238](https://github.com/unionai/cloud/pull/20238), [cloud#20242](https://github.com/unionai/cloud/pull/20242)).
+- **Authorization:** tenants can no longer delete org or domain resources or create
+  domain resources, `_cluster` domain names are reserved ([cloud#20256](https://github.com/unionai/cloud/pull/20256), [cloud#20257](https://github.com/unionai/cloud/pull/20257)), and
+  writing settings requires scope administration ([cloud#20255](https://github.com/unionai/cloud/pull/20255)).
+- **Org limits:** runs, triggers, apps and logs past their retention are hidden, active log
+  streams are capped, `0` means unlimited for every enforced limit, and `Organizations.Get`
+  reports tier defaults and per-limit status ([cloud#20025](https://github.com/unionai/cloud/pull/20025), [cloud#20026](https://github.com/unionai/cloud/pull/20026), [cloud#20027](https://github.com/unionai/cloud/pull/20027),
+  [cloud#19920](https://github.com/unionai/cloud/pull/19920), [cloud#20116](https://github.com/unionai/cloud/pull/20116)).
+- **Apps:** API-key callers are authorized as applications, not users ([cloud#20137](https://github.com/unionai/cloud/pull/20137)); the
+  operator deletes a KService whose app no longer exists ([cloud#20282](https://github.com/unionai/cloud/pull/20282)).
+- **Runs:** fork a run with per-action input and code overrides ([cloud#19498](https://github.com/unionai/cloud/pull/19498)).
+- **Identity:** cached lookups no longer fail when the cache write outlives the request
+  deadline, and cached not-found identities are scoped to the org ([cloud#19729](https://github.com/unionai/cloud/pull/19729), [cloud#20143](https://github.com/unionai/cloud/pull/20143)).
+- **Sign-in:** fixes a sign-in loop on a stale CSRF cookie ([cloud#19887](https://github.com/unionai/cloud/pull/19887)).
+- **Triggers:** trigger inputs are kept out of the expiring metadata bucket ([cloud#20089](https://github.com/unionai/cloud/pull/20089)).
+
+## 2026.11.10
+
+`version` and `appVersion` move `2026.11.7` → `2026.11.10`, picking up the new
+images. 2026.11.8 and 2026.11.9 were not released. No controlplane template or
+values changes; lockstep release with the `dataplane` chart.
+
+The images are 2026.11.7 plus two migration fixes for upgrades from 2026.7.x:
+
+- **cluster:** `cluster-migrate` no longer fails with `column "state" of relation
+  "queues" contains null values` when upgrading from 2026.7.2 or earlier with
+  existing queues.
+- **executions:** migrations no longer fail on PostgreSQL 14 with `syntax error at
+  or near "("`. On PostgreSQL 14 the CDC publication is not created, so
+  `notifications.source=cdc` is unavailable; the default `listen` is unaffected.
+
+A PostgreSQL 14 executions database left dirty by an earlier failed upgrade must
+be reset once before upgrading:
+
+- dirty at `20260921000000`: `UPDATE schema_migrations SET version = 20260910000000, dirty = false;`
+- dirty at `20261022170000`: `UPDATE schema_migrations SET version = 20261015130000, dirty = false;`
+
+## 2026.11.7
+
+`version` and `appVersion` move `2026.11.6` → `2026.11.7`, picking up the new
+images. Lockstep release with the `dataplane` chart.
+
+Notable image changes (unionai/cloud `release/2026.11.6..14d75bf0f4`, tagged
+`release/2026.11.7`):
+
+- **Image builder:** the `build-image-bootstrap` image pins `flyte==2.13.3`
+  instead of installing the latest release ([cloud#20073](https://github.com/unionai/cloud/pull/20073)).
+- **shared_service:** `migrate` creates a missing database instead of failing
+  with `SQLSTATE 3D000`, which blocked fresh self-managed installs once the chart
+  runs `cloudcacheservice migrate` ([cloud#19667](https://github.com/unionai/cloud/pull/19667)).
+- **console:** server-side connects get 2.5s per resolved address, fixing
+  intermittent "couldn't complete the login" errors ([cloud#20087](https://github.com/unionai/cloud/pull/20087)).
+- **flyte:** the secrets webhook copies the primary task container's
+  `securityContext` to the secrets init container ([cloud#20086](https://github.com/unionai/cloud/pull/20086)).
+- **dataproxy:** a session route and WebSocket-capable port forward reach servers
+  inside session microVMs ([cloud#20059](https://github.com/unionai/cloud/pull/20059)).
+
+### build-image is registered without CoPilot data loading ([#685](https://github.com/unionai/helm-charts/pull/685))
+
+The `imageBuilder.bootstrap` hook registers `build-image` with whatever `flyte`
+the bootstrap image installs. Since flyte-sdk 2.12.3 that sends a data loading
+config, so the backend added CoPilot containers to the build pod and the uploader
+failed with `file not found at path [/var/outputs/fully_qualified_image]`: the
+`imagebuild` binary writes its outputs to the remote prefix itself. The chart task
+now sets `ContainerTask(data_loading=False)`, which needs flyte >= 2.13.3; the
+`2026.11.7` bootstrap image pins it. A custom or mirrored bootstrap image must ship
+flyte >= 2.13.3.
+
+The hook registers with `--version <appVersion>` and `flyte deploy` skips a
+version that already exists, so the fix lands with this new appVersion.
+
+## 2026.11.6
+
+`version` moves `2026.11.5` → `2026.11.6` and `appVersion` moves `2026.11.4` →
+`2026.11.6`, picking up the new images. Lockstep release with the `dataplane`
+chart.
+
+Notable image changes (unionai/cloud `release/2026.11.4..fc8a27db50`, tagged
+`release/2026.11.6`):
+
+- **Union On-Demand:** shared queues, Modal GPU, per-org storage and managed
+  secrets. The operator proxy gains an `orgDepot` lookup: with
+  `imageBuilderConfig.orgDepot.enabled`, each org's images are looked up in its
+  own Depot project, read from the `depot-token` Secret in that org's task
+  namespace ([cloud#19890](https://github.com/unionai/cloud/pull/19890)).
+- **Image builder:** one registry lookup for ECR, Artifact Registry and ACR
+  (go-containerregistry), a new `basic` authentication type for registries that
+  speak docker basic auth (GHCR, Depot, private registries), and Depot tags
+  longer than 128 characters are shortened with a hash suffix so different
+  image specs no longer collide on one tag ([cloud#15338](https://github.com/unionai/cloud/pull/15338)). A failed build's error
+  leads with BuildKit's last lines ([cloud#19918](https://github.com/unionai/cloud/pull/19918)).
+- **leasor:** enforces org capability limits: max concurrent runs
+  ([cloud#19671](https://github.com/unionai/cloud/pull/19671)), max actions per run ([cloud#19704](https://github.com/unionai/cloud/pull/19704)), `max_queue_depth`
+  ([cloud#19961](https://github.com/unionai/cloud/pull/19961)) and `max_concurrent_actions` ([cloud#20021](https://github.com/unionai/cloud/pull/20021)). A lease is closed as
+  final when the actions service reports the action not found ([cloud#19931](https://github.com/unionai/cloud/pull/19931)),
+  and the actions service no longer enqueues an action the leasor already has
+  ([cloud#19993](https://github.com/unionai/cloud/pull/19993)).
+- **leaseworker:** inline leaseworker retries orchestrators the way flyte-sdk
+  retries tasks ([cloud#19928](https://github.com/unionai/cloud/pull/19928)).
+- **operator:** cluster health judges DaemonSet pods by their node's readiness
+  ([cloud#19965](https://github.com/unionai/cloud/pull/19965)); the operator reports secret names and checks the org's max
+  secrets before creating one ([cloud#19861](https://github.com/unionai/cloud/pull/19861)).
+- **dataproxy:** reads action data from the pool of the action's queue
+  ([cloud#19898](https://github.com/unionai/cloud/pull/19898)).
+- Go 1.27.4 ([cloud#20007](https://github.com/unionai/cloud/pull/20007)).
+
+### `global.UNION_PUBLIC_PORT` keeps a non-443 port on the OAuth callback ([#672](https://github.com/unionai/helm-charts/pull/672))
+
+flyteadmin builds the OAuth `redirect_uri` from the first `authorizedUris` entry
+whose hostname matches, ignoring the port. A control plane served on, say, `:8443`
+was redirected to `https://<host>/callback` and got a 404. Set
+`global.UNION_PUBLIC_PORT` and the chart's public `authorizedUris` entries (the host
+and the `*.apps.` wildcard) carry the port. Unset, rendering is unchanged.
+
+## 2026.11.5
+
+`version` moves `2026.11.4` → `2026.11.5`. `appVersion` stays `2026.11.4`: this is a
+chart-only lockstep release with the `dataplane` chart ([#679](https://github.com/unionai/helm-charts/pull/679)); no control-plane
+template, values or image changes.
+
+## 2026.11.4
+
+`version` moves `2026.11.3` → `2026.11.4` and `appVersion` moves `2026.11.2` →
+`2026.11.4`, picking up the new control-plane images. No control-plane template
+or values changes; lockstep release with the `dataplane` chart.
+
+Notable image changes (unionai/cloud `release/2026.11.2..release/2026.11.4`):
+
+- leaseworker stamps action identity labels on the finalize context, so pools
+  started by a cross-project launch scale down
+  ([cloud#19863](https://github.com/unionai/cloud/pull/19863)).
+- leasor looks up a queue created since its last sync instead of aborting its
+  actions ([cloud#19838](https://github.com/unionai/cloud/pull/19838)), and
+  backpressure throttles new runs rather than admitted ones
+  ([cloud#19876](https://github.com/unionai/cloud/pull/19876),
+  [cloud#19875](https://github.com/unionai/cloud/pull/19875)).
+- dataproxy reads `GetActionData` from the bucket in the action's URI
+  ([cloud#19832](https://github.com/unionai/cloud/pull/19832)).
+- List filters match `LIKE` wildcards literally
+  ([cloud#19840](https://github.com/unionai/cloud/pull/19840)).
+- node-bootstrap keeps the base CRI config in the containerd 1.x override
+  ([cloud#19847](https://github.com/unionai/cloud/pull/19847)).
+- GPU: MIG pools with partition labels and scale-from-zero, and unified fault
+  watching in the node agent
+  ([cloud#19105](https://github.com/unionai/cloud/pull/19105),
+  [cloud#19106](https://github.com/unionai/cloud/pull/19106),
+  [cloud#19099](https://github.com/unionai/cloud/pull/19099),
+  [cloud#18751](https://github.com/unionai/cloud/pull/18751)).
+
+## 2026.11.3
+
+`version` moves `2026.11.2` → `2026.11.3`. `appVersion` stays `2026.11.2`: this is a
+chart-only lockstep release with the `onebox` chart (#669); no control-plane template,
+values or image changes.
+
 ## 2026.11.2
 
 - Images no longer trust the root CAs behind the compromised eMudhra intermediates (`CVE-2026-114406`): OS CA bundles, certifi, Node, Envoy and `uv` are updated. `uv` in v2 customer image builds moves from 0.9.5 to 0.13.6, which can change how dependencies resolve

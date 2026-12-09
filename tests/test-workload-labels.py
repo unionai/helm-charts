@@ -67,6 +67,11 @@ ALLOWLIST = {
     "monitoring-operator",
     "monitoring-kube-state-metrics",
     "release-name-grafana",
+    "dataplane-nginx-controller",
+    "release-name-metrics-server",
+    "release-name-opencost",
+    # The inline leaseworker, beside the leaseworker; no Component value yet.
+    "inline-leaseworker",
 }
 
 

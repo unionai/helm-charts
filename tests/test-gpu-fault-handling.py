@@ -22,15 +22,15 @@ BASE_VALUES = {
         "AUTH_CLIENT_ID": "test-client-id",
     },
     "secrets": {"admin": {"create": False}},
-    # The watcher and quarantine need cluster permissions, which low_privilege (on by
+    # The watcher and quarantine need cluster permissions, which singleNamespace (on by
     # default) takes away. Tests of that mode set it back explicitly.
-    "low_privilege": False,
+    "singleNamespace": False,
 }
 WATCHER = {"gpuFaultWatcher": {"enabled": True}}
 # The first union release whose operator has the quarantine controller.
 QUARANTINE_RELEASE = "2026.12.3"
 QUARANTINE = {
-    "low_privilege": False,
+    "singleNamespace": False,
     "image": {"union": {"tag": QUARANTINE_RELEASE}},
     "config": {"gpuQuarantine": {"enabled": True}},
 }
@@ -309,7 +309,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
             }
         }
         for values in (
-            {"low_privilege": True},
+            {"singleNamespace": True},
             {"config": {"operator": {"disableClusterPermissions": True}}},
         ):
             for extra in ({}, monitoring):
@@ -317,8 +317,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
                     stderr = render({**WATCHER, **extra, **values}, success=False)
                     self.assertIn("gpuFaultWatcher.enabled needs cluster permissions", stderr)
 
-    def test_low_privilege_renders_no_watcher_objects(self):
-        docs = render({"low_privilege": True})
+    def test_single_namespace_renders_no_watcher_objects(self):
+        docs = render({"singleNamespace": True})
         self.assertEqual(watcher_docs(docs), [])
         for kind in ("DaemonSet", "ClusterRole", "ClusterRoleBinding"):
             self.assertIsNone(find(docs, kind, "union-gpufaultwatcher"))
@@ -370,10 +370,11 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
 class GpuQuarantineTest(unittest.TestCase):
     def test_off_by_default(self):
-        docs = render({"low_privilege": False})
+        docs = render({"singleNamespace": False})
         self.assertNotIn("gpuQuarantine", operator_config(docs))
-        self.assertNotIn("patch", rules_for(find(docs, "ClusterRole", "operator-system"), "nodes"))
-        self.assertEqual(rules_for(find(docs, "Role", "operator-system"), "leases"), set())
+        self.assertIsNone(find(docs, "ClusterRole", "union-operator-cluster-write"))
+        role = find(docs, "Role", "union-operator-comp-ns-write")
+        self.assertEqual(rules_for(role, "leases") if role else set(), set())
 
     def test_enabled_renders_the_section_in_dry_run(self):
         docs = render(QUARANTINE)
@@ -393,11 +394,15 @@ class GpuQuarantineTest(unittest.TestCase):
 
     def test_enabled_grants_node_patches_events_and_the_lease(self):
         docs = render(QUARANTINE)
-        cluster_role = find(docs, "ClusterRole", "operator-system")
-        self.assertIn("patch", rules_for(cluster_role, "nodes"))
+        self.assertTrue(
+            {"get", "list", "watch"}
+            <= rules_for(find(docs, "ClusterRole", "union-operator-cluster-read"), "nodes")
+        )
+        cluster_role = find(docs, "ClusterRole", "union-operator-cluster-write")
+        self.assertEqual(rules_for(cluster_role, "nodes"), {"patch"})
         self.assertEqual(rules_for(cluster_role, "nodes/status"), {"patch"})
         self.assertEqual(rules_for(cluster_role, "events"), {"create", "patch"})
-        role = find(docs, "Role", "operator-system")
+        role = find(docs, "Role", "union-operator-comp-ns-write")
         self.assertEqual(rules_for(role, "leases"), {"get", "create", "update"})
 
     def test_operator_knows_its_pod_for_the_lease(self):
@@ -410,8 +415,8 @@ class GpuQuarantineTest(unittest.TestCase):
 
     def test_without_cluster_permissions_fails(self):
         for values in (
-            {"low_privilege": True},
-            {"low_privilege": False, "config": {"operator": {"disableClusterPermissions": True}}},
+            {"singleNamespace": True},
+            {"singleNamespace": False, "config": {"operator": {"disableClusterPermissions": True}}},
         ):
             with self.subTest(values=values):
                 values = {
@@ -425,7 +430,7 @@ class GpuQuarantineTest(unittest.TestCase):
         byo = {**QUARANTINE, "operator": {"serviceAccount": {"create": False}}}
         self.assertIn("grants the operator no RBAC", install_notes(byo))
         self.assertNotIn("RBAC", install_notes(QUARANTINE))
-        without_quarantine = {"low_privilege": False, "operator": byo["operator"]}
+        without_quarantine = {"singleNamespace": False, "operator": byo["operator"]}
         self.assertNotIn("RBAC", install_notes(without_quarantine))
 
     def test_operator_release_without_the_controller_fails(self):
@@ -529,20 +534,22 @@ class GpuMonitoringTest(unittest.TestCase):
 
 class GpuNodesApiTest(unittest.TestCase):
     def test_proxy_lists_and_watches_nodes_and_pods(self):
-        role = find(render({"low_privilege": False}), "ClusterRole", "proxy-system")
-        self.assertTrue({"list", "watch"} <= rules_for(role, "nodes"))
-        self.assertTrue({"list", "watch"} <= rules_for(role, "pods"))
+        docs = render({"singleNamespace": False})
+        role = find(docs, "ClusterRole", "union-proxy-cluster-read")
+        self.assertEqual(rules_for(role, "nodes"), {"list", "watch"})
+        pods = find(docs, "ClusterRole", "union-proxy-work-ns-cluster-read")
+        self.assertTrue({"list", "watch"} <= rules_for(pods, "pods"))
 
     def test_proxy_node_rule_can_be_turned_off(self):
-        values = {"low_privilege": False, "proxy": {"gpuNodes": {"enabled": False}}}
-        role = find(render(values), "ClusterRole", "proxy-system")
-        self.assertEqual(rules_for(role, "nodes"), set())
-        self.assertTrue({"list", "watch"} <= rules_for(role, "pods"))
+        values = {"singleNamespace": False, "proxy": {"gpuNodes": {"enabled": False}}}
+        docs = render(values)
+        self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
+        pods = find(docs, "ClusterRole", "union-proxy-work-ns-cluster-read")
+        self.assertTrue({"list", "watch"} <= rules_for(pods, "pods"))
 
-    def test_low_privilege_proxy_gets_no_node_rule(self):
-        docs = render({"low_privilege": True})
-        self.assertIsNone(find(docs, "ClusterRole", "proxy-system"))
-        self.assertEqual(rules_for(find(docs, "Role", "proxy-system"), "nodes"), set())
+    def test_single_namespace_proxy_gets_no_node_rule(self):
+        docs = render({"singleNamespace": True})
+        self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
 
 
 def watcher_series(metric, node, values, gpu="0", kind="xid", instance="watcher-a"):
