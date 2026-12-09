@@ -340,8 +340,9 @@ config:
       enabled: true
 ```
 
-Turning it on adds `get`, `list` and `watch` on `karpenter.sh` nodepools and
-`karpenter.k8s.aws` ec2nodeclasses to the operator's cluster-read ClusterRole.
+Turning it on adds `get`, `list` and `watch` on `karpenter.sh` nodepools,
+`karpenter.k8s.aws` ec2nodeclasses and `nvidia.com` clusterpolicies (for the
+MIG partition strategy) to the operator's cluster-read ClusterRole.
 
 ### IAM
 

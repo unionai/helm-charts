@@ -2233,6 +2233,10 @@ for scope in "singleNamespace=true" "singleNamespace=false"; do
     union-operator-cluster-read "karpenter.sh nodepools get,list,watch -" --set "${scope}" "${NPS[@]}"
   expect-rule "${scope}: and ec2nodeclasses" present \
     union-operator-cluster-read "karpenter.k8s.aws ec2nodeclasses get,list,watch -" --set "${scope}" "${NPS[@]}"
+  expect-rule "${scope}: and the GPU Operator's clusterpolicies" present \
+    union-operator-cluster-read "nvidia.com clusterpolicies get,list,watch -" --set "${scope}" "${NPS[@]}"
+  expect-rule "${scope}: no clusterpolicies read without scraping" absent \
+    union-operator-cluster-read "nvidia.com clusterpolicies get,list,watch -" --set "${scope}"
   expect-rule "${scope}: also with cluster permissions disabled" present \
     union-operator-cluster-read "karpenter.sh nodepools get,list,watch -" \
     --set "${scope}" "${NPS[@]}" --set config.operator.disableClusterPermissions=true
@@ -2410,6 +2414,7 @@ union-operator-cluster-read read core nodes get
 union-operator-cluster-read read core pods get,list,watch
 union-operator-cluster-read read karpenter.sh nodepools get,list,watch
 union-operator-cluster-read read karpenter.k8s.aws ec2nodeclasses get,list,watch
+union-operator-cluster-read read nvidia.com clusterpolicies get,list,watch
 union-operator-cluster-read read - /metrics get
 
 union-nodeobserver-cluster-read read core nodes get
