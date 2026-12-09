@@ -13,10 +13,12 @@ Two environments, because the two reach the control plane through different code
 
 - an ordinary task pod. An explicit auth type wins over an injected key there, so this runs on any
   leg.
-- a reusable-container worker. Its executor hands the injected key straight to the controller when
-  the pod has one, and the token command is never used. That path (which once dialled a hard-coded
-  endpoint) is only exercised on a leg whose task pods get no key, so the scenario is skipped
-  unless the leg says so with FUNCTIONAL_PODS_WITHOUT_API_KEY=1.
+- a reusable-container worker. Its executor relays the injected key to the worker. A flyte SDK
+  with flyteorg/flyte-sdk#1915 weighs that key like an ordinary pod does, so the token command
+  wins; an older one uses the key and never runs the command. The scenario therefore runs when
+  the installed SDK has that change, or on a leg whose task pods get no key at all
+  (FUNCTIONAL_PODS_WITHOUT_API_KEY=1), and is skipped otherwise. Each driver checks that its pod
+  really ran the token command, so a worker that fell back to the key fails the scenario.
 """
 
 from __future__ import annotations
@@ -31,7 +33,23 @@ import flyte  # type: ignore
 _env_suffix = os.environ.get("ENV_SUFFIX") or os.environ.get("CLUSTER_NAME", "ci-dev")
 _CACHE_BUST = os.environ.get("FUNCTIONAL_IMAGE_CACHE_BUST", "")
 
-PODS_WITHOUT_API_KEY = os.environ.get("FUNCTIONAL_PODS_WITHOUT_API_KEY", "").lower() in ("1", "true", "yes")
+PODS_WITHOUT_API_KEY = os.environ.get("FUNCTIONAL_PODS_WITHOUT_API_KEY", "").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
+
+def _sdk_weighs_the_relayed_key() -> bool:
+    """Whether this flyte SDK (the one the task image is built with) lets a reusable worker's token
+    command win over the injected key (flyteorg/flyte-sdk#1915)."""
+    import flyte._initialize as initialize
+
+    return hasattr(initialize, "_winning_auth_source")
+
+
+# A reusable worker only runs its token command under one of these.
+REUSABLE_WORKER_RUNS_TOKEN_COMMAND = PODS_WITHOUT_API_KEY or _sdk_weighs_the_relayed_key()
 
 # Written by the built-in token command, so a driver can tell its pod really ran it.
 _MARKER = "/tmp/ci-token-minted"

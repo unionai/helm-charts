@@ -60,8 +60,8 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
-        "pods_without_api_key: needs a leg whose task pods get no api key "
-        "(FUNCTIONAL_PODS_WITHOUT_API_KEY=1)",
+        "reusable_token_command: needs a reusable worker that runs its token command "
+        "(a flyte SDK with flyte-sdk#1915, or FUNCTIONAL_PODS_WITHOUT_API_KEY=1)",
     )
 
 
@@ -89,9 +89,9 @@ def pytest_collection_modifyitems(config, items):
     skip_volume = pytest.mark.skip(
         reason="--skip-volume: mount broker not enabled on this topology"
     )
-    skip_keyless = pytest.mark.skip(
-        reason="FUNCTIONAL_PODS_WITHOUT_API_KEY is not set: this leg's task pods get an api key, "
-        "which a reusable worker uses in place of its token command"
+    skip_reusable_token = pytest.mark.skip(
+        reason="the installed flyte SDK predates flyte-sdk#1915 and this leg injects an api key, "
+        "so a reusable worker would use the key in place of its token command"
     )
     for item in items:
         if config.getoption("--skip-app") and "app" in item.keywords:
@@ -100,8 +100,11 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_logs)
         if config.getoption("--skip-volume") and "volume" in item.keywords:
             item.add_marker(skip_volume)
-        if not shortlived.PODS_WITHOUT_API_KEY and "pods_without_api_key" in item.keywords:
-            item.add_marker(skip_keyless)
+        if (
+            not shortlived.REUSABLE_WORKER_RUNS_TOKEN_COMMAND
+            and "reusable_token_command" in item.keywords
+        ):
+            item.add_marker(skip_reusable_token)
     items.sort(key=lambda it: _ORDER.get(it.name.split("[")[0], 3))
 
 

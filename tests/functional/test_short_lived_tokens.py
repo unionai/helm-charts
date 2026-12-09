@@ -23,17 +23,22 @@ def test_short_lived_tokens(flyte_ctx):
     asyncio.run(_run())
 
 
-@pytest.mark.pods_without_api_key
+@pytest.mark.reusable_token_command
 def test_short_lived_tokens_reusable(flyte_ctx):
     """A reusable-container worker with a token command reaches the control plane and awaits its
-    children. Only on a leg whose task pods get no api key: with one, the worker uses the key."""
+    children. The driver fails if its pod got there without running the command."""
 
     async def _run() -> None:
         from shortlived import token_reuse_driver
 
         n = 3  # fixed for reproducibility
-        print(f"[ci] verify_short_lived_tokens_reusable: submitting token_reuse_driver(n={n})", flush=True)
-        run = await flyte_ops.submit_with_retry(token_reuse_driver, "verify_short_lived_tokens_reusable", n=n)
+        print(
+            f"[ci] verify_short_lived_tokens_reusable: submitting token_reuse_driver(n={n})",
+            flush=True,
+        )
+        run = await flyte_ops.submit_with_retry(
+            token_reuse_driver, "verify_short_lived_tokens_reusable", n=n
+        )
         await flyte_ops.assert_succeeded(run, "verify_short_lived_tokens_reusable")
         print(f"[ci] verify_short_lived_tokens_reusable: PASSED (run={run.name})", flush=True)
 
