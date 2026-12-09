@@ -324,8 +324,12 @@ class GpuFaultWatcherTest(unittest.TestCase):
             self.assertIsNone(find(docs, kind, "union-gpufaultwatcher"))
         self.assertIsNone(find(docs, "PriorityClass", "gpu-test-gpufaultwatcher"))
         self.assertFalse(
-            [d for d in docs if d["kind"].startswith("ValidatingAdmissionPolicy")
-             and "gpufaultwatcher" in d["metadata"]["name"]]
+            [
+                d
+                for d in docs
+                if d["kind"].startswith("ValidatingAdmissionPolicy")
+                and "gpufaultwatcher" in d["metadata"]["name"]
+            ]
         )
 
     def test_global_pod_labels_reach_the_watcher_pods(self):
@@ -434,7 +438,14 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertNotIn("RBAC", install_notes(without_quarantine))
 
     def test_operator_release_without_the_controller_fails(self):
-        for tag in ("2026.9.7", "v2026.9.7", "2026.9.7-beta.1", "2026.10.0", "2026.11.2-2", "2026.12.2"):
+        for tag in (
+            "2026.9.7",
+            "v2026.9.7",
+            "2026.9.7-beta.1",
+            "2026.10.0",
+            "2026.11.2-2",
+            "2026.12.2",
+        ):
             with self.subTest(tag=tag):
                 values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
                 self.assertIn(
@@ -443,7 +454,13 @@ class GpuQuarantineTest(unittest.TestCase):
                 )
 
     def test_release_with_the_controller_or_build_tags_pass(self):
-        for tag in (QUARANTINE_RELEASE, f"{QUARANTINE_RELEASE}-beta.0", "v2026.12.3", "2026.12.4", "6caf8646"):
+        for tag in (
+            QUARANTINE_RELEASE,
+            f"{QUARANTINE_RELEASE}-beta.0",
+            "v2026.12.3",
+            "2026.12.4",
+            "6caf8646",
+        ):
             with self.subTest(tag=tag):
                 values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
                 self.assertIn("gpuQuarantine", operator_config(render(values)))
