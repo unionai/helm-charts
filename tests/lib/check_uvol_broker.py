@@ -7,9 +7,7 @@ import yaml
 
 
 def find(docs, kind, name):
-    matches = [
-        doc for doc in docs if doc["kind"] == kind and doc["metadata"]["name"] == name
-    ]
+    matches = [doc for doc in docs if doc["kind"] == kind and doc["metadata"]["name"] == name]
     assert len(matches) == 1, f"expected one {kind}/{name}, found {len(matches)}"
     return matches[0]
 
@@ -36,12 +34,14 @@ def main():
     role = find(docs, "Role", rbac_name)
     binding = find(docs, "RoleBinding", rbac_name)
     assert role["metadata"]["namespace"] == binding["metadata"]["namespace"] == namespace
-    assert role["rules"] == [{
-        "apiGroups": ["security.openshift.io"],
-        "resources": ["securitycontextconstraints"],
-        "resourceNames": [scc],
-        "verbs": ["use"],
-    }]
+    assert role["rules"] == [
+        {
+            "apiGroups": ["security.openshift.io"],
+            "resources": ["securitycontextconstraints"],
+            "resourceNames": [scc],
+            "verbs": ["use"],
+        }
+    ]
     assert binding["roleRef"] == {
         "apiGroup": "rbac.authorization.k8s.io",
         "kind": "Role",
