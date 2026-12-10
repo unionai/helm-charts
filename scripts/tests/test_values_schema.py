@@ -103,6 +103,16 @@ PROXY_LEAVES = {
 }
 
 
+UVOL_BROKER_LEAVES = {
+    "uvolMountBroker.openShift.enabled": "boolean",
+    "uvolMountBroker.openShift.securityContextConstraints.create": "boolean",
+    "uvolMountBroker.openShift.securityContextConstraints.existingName": "string",
+    "uvolMountBroker.openShift.securityContextConstraints.name": "string",
+    "uvolMountBroker.openShift.securityContextConstraints.pinRequiredSCC": "boolean",
+    "uvolMountBroker.serviceAccount.name": "string",
+}
+
+
 def leaves(schema: dict, prefix: tuple[str, ...] = ()) -> dict[str, str]:
     properties = schema.get("properties")
     if not properties:
@@ -290,9 +300,9 @@ def test_check_mode_exit_codes(tmp_path, capsys):
     assert values_schema.main(["--chart", str(tmp_path), "--check"]) == 2
 
 
-def test_real_dataplane_chart_declares_fleet_and_proxy_paths():
+def test_real_dataplane_chart_declares_expected_paths():
     schema = json.loads(values_schema.generate(REAL_CHART))
-    assert leaves(schema) == FLEET_LEAVES | PROXY_LEAVES
+    assert leaves(schema) == FLEET_LEAVES | PROXY_LEAVES | UVOL_BROKER_LEAVES
     assert "additionalProperties" not in json.dumps(schema)
     assert "enum" not in json.dumps(schema)
     assert values_schema.generate(REAL_CHART) == (REAL_CHART / "values.schema.json").read_text()

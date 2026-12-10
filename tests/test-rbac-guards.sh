@@ -586,6 +586,56 @@ expect-manifest "an empty list disables block mode" \
 expect-manifest "in either mode" \
   absent "blockAllow:" --set singleNamespace=false --set-json 'uvolMountBroker.block.allow=[]'
 
+echo "- the uvol broker uses its own tokenless ServiceAccount and scoped OpenShift RBAC"
+function expect-uvol-broker {
+  local desc=$1 mode=$2 account=$3 scc=$4 pin=$5; shift 5
+  local out="${WORK_DIR}/uvol-broker.yaml"
+  checks=$((checks + 1))
+  if render "$@" >"${out}" && (cd "${SCRIPT_DIR}/.." &&
+      uv run --quiet python tests/lib/check_uvol_broker.py "${mode}" "${NAMESPACE}" \
+        "${RELEASE}-uvol-broker" "${account}" "${scc}" "${pin}" <"${out}"); then
+    echo "  ok       ${desc}"
+  else
+    echo "  FAILED   ${desc}"
+    failures=$((failures + 1))
+  fi
+}
+
+uvol_openshift=(--values "${CHART}/values.aws.yaml" --values "${CHART}/values.openshift.yaml"
+  --set uvolMountBroker.enabled=true)
+uvol_service_account="${RELEASE}-uvol-broker"
+for single_namespace in true false; do
+  for common_account in true false; do
+    expect-uvol-broker "singleNamespace=${single_namespace}, commonServiceAccount=${common_account}" \
+      managed "${uvol_service_account}" "${uvol_service_account}" true \
+      "${uvol_openshift[@]}" --set "singleNamespace=${single_namespace}" \
+      --set "commonServiceAccount.enabled=${common_account}"
+  done
+done
+
+expect-uvol-broker "without OpenShift, the broker only gets a tokenless account" \
+  kubernetes "${uvol_service_account}" "" false
+expect-uvol-broker "custom names are used consistently and the chart pin wins over generic annotations" \
+  managed custom-uvol-account custom-uvol-scc true \
+  "${uvol_openshift[@]}" --set uvolMountBroker.serviceAccount.name=custom-uvol-account \
+  --set uvolMountBroker.openShift.securityContextConstraints.name=custom-uvol-scc \
+  --set-json 'uvolMountBroker.podAnnotations={"openshift.io/required-scc":"component-override"}' \
+  --set-json 'additionalPodAnnotations={"openshift.io/required-scc":"global-override"}'
+expect-uvol-broker "a shared existing SCC takes precedence and retains separate broker RBAC with pinning off" \
+  existing "${uvol_service_account}" shared-scc false \
+  "${uvol_openshift[@]}" --set imageBuilder.enabled=true \
+  --set imageBuilder.buildkit.openShift.securityContextConstraints.existingName=shared-scc \
+  --set uvolMountBroker.openShift.securityContextConstraints.existingName=shared-scc \
+  --set uvolMountBroker.openShift.securityContextConstraints.name=ignored-name \
+  --set uvolMountBroker.openShift.securityContextConstraints.pinRequiredSCC=false
+expect-refusal "a pre-created SCC needs an explicit existingName" 'existingName is required when create is false' \
+  "${uvol_openshift[@]}" --set uvolMountBroker.openShift.securityContextConstraints.create=false
+expect-refusal "the broker cannot use the namespace default account" 'must identify a dedicated broker ServiceAccount' \
+  --set uvolMountBroker.serviceAccount.name=default
+expect-refusal "the broker cannot use the active common account" 'must identify a dedicated broker ServiceAccount' \
+  --set commonServiceAccount.enabled=true --set commonServiceAccount.name=shared-account \
+  --set uvolMountBroker.serviceAccount.name=shared-account
+
 echo "- the leaseworker and flytepropeller PriorityClasses render in either scope mode"
 expect-manifest "a default install creates the leaseworker's" \
   present "name: union-leaseworker$"

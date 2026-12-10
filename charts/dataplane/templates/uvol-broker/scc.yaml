@@ -1,0 +1,31 @@
+{{- if (include "uvolBroker.openShiftEnabled" .) }}
+{{- $scc := .Values.uvolMountBroker.openShift.securityContextConstraints | default dict }}
+{{- if and (dig "create" true $scc) (not $scc.existingName) }}
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: {{ include "uvolBroker.openShiftSccName" . | toYaml }}
+  labels:
+    {{- include "uvolBroker.labels" . | nindent 4 }}
+allowHostDirVolumePlugin: true
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegeEscalation: true
+allowPrivilegedContainer: true
+allowedCapabilities: []
+runAsUser:
+  type: MustRunAs
+  uid: 0
+seLinuxContext:
+  type: RunAsAny
+fsGroup:
+  type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+volumes:
+  - configMap
+  - hostPath
+{{- end }}
+{{- end }}
