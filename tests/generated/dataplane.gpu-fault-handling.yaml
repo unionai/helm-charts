@@ -6525,7 +6525,7 @@ data:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_pod_status_ready|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"
@@ -13624,8 +13624,9 @@ spec:
 
         # A new GPU node counts as unavailable until its watcher is ready, so this fires
         # only when, for 30m, there were more unavailable watchers than GPU nodes created
-        # in the last 10m. A GPU node is one with a watcher pod scheduled to it, so new
-        # nodes in a CPU-only pool do not count. A fleet that keeps adding GPU nodes then
+        # in the last 10m whose watcher is not ready yet. Only a node with a watcher pod
+        # scheduled to it counts, so new nodes in a CPU-only pool do not, and neither does
+        # a new node whose watcher is already ready. A fleet that keeps adding GPU nodes then
         # does not page, and at least one watcher was missing for 30m on a node at least
         # 10m old. It also fires when
         # kube-state-metrics reports no watcher DaemonSet at all, as after the DaemonSet
@@ -13641,7 +13642,11 @@ spec:
                 count(
                   max by (node) (kube_node_created) > time() - 600
                   and on(node)
-                  max by (node) (kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"})
+                  max by (node) (
+                    kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"}
+                    and on(namespace, pod)
+                    (kube_pod_status_ready{namespace="union", condition="true"} == 0)
+                  )
                 )
                 or vector(0)
               )

@@ -730,8 +730,8 @@ config:
     # that includes the controller: the operator rejects config keys it does not know,
     # so an older image fails to start. The render fails when image.union.tag, or the
     # chart appVersion, is a release older than the controller. The controller patches
-    # any node, so with the chart's RBAC it also needs commonServiceAccount.enabled
-    # false, to keep that grant off the workloads that share union-system.
+    # any node, so it also needs commonServiceAccount.enabled false, to keep that grant
+    # off the workloads that share union-system.
     enabled: false
     # -- Report what would be quarantined, as node events and metrics, without
     # tainting or cordoning. On by default because nodes that latched GPUXidCritical
@@ -740,8 +740,9 @@ config:
     # -- Cordon a quarantined node as well as tainting it.
     cordon: true
     # -- Most nodes kept quarantined at once. Past it, a faulted node is reported and
-    # left schedulable, so a fleet-wide cause such as a driver rollout cannot take
-    # every GPU node out of scheduling. 0 means no cap.
+    # left schedulable. Set it above 0 and below your GPU node count, so a fleet-wide
+    # cause such as a driver rollout cannot take every GPU node out of scheduling: with
+    # 5 or fewer GPU nodes the default does not prevent that. 0 means no cap.
     maxQuarantinedNodes: 5
     # -- Node informer resync, which mainly brings back nodes the cap held back.
     resyncPeriod: 10m
@@ -2618,9 +2619,12 @@ prometheus:
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
   # on the subchart. With gpuFaultWatcher.enabled the kube-state-metrics job also keeps
   # the DaemonSet series the GPU faults dashboard's watcher availability panel reads,
-  # and kube_node_created for UnionDPGPUFaultWatcherUnavailable. With
+  # and kube_node_created and kube_pod_status_ready for UnionDPGPUFaultWatcherUnavailable. With
   # config.gpuQuarantine.enabled the union-services job labels the operator's GPU
   # quarantine metrics with their namespace, which the GPU faults dashboard filters on.
+  # These GPU additions read the values with default-empty lookups, since the Prometheus
+  # subchart renders this block in its own context when configMapOverrideName is
+  # cleared, and they render only through the chart's own ConfigMap.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -2639,7 +2643,7 @@ prometheus:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (.Values.gpuFaultWatcher | default dict).enabled }}|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created{{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (.Values.gpuFaultWatcher | default dict).enabled }}|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_pod_status_ready{{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"
@@ -2695,7 +2699,7 @@ prometheus:
         - source_labels: [__meta_kubernetes_endpoint_port_name]
           regex: debug
           action: keep
-      {{- if include "gpuQuarantine.enabled" . }}
+      {{- if (((.Values.config | default dict).gpuQuarantine | default dict).enabled) }}
       metric_relabel_configs:
         # GPU quarantine series without a namespace get the release namespace, the
         # only one this job discovers.

@@ -168,8 +168,9 @@ spec:
 
         # A new GPU node counts as unavailable until its watcher is ready, so this fires
         # only when, for 30m, there were more unavailable watchers than GPU nodes created
-        # in the last 10m. A GPU node is one with a watcher pod scheduled to it, so new
-        # nodes in a CPU-only pool do not count. A fleet that keeps adding GPU nodes then
+        # in the last 10m whose watcher is not ready yet. Only a node with a watcher pod
+        # scheduled to it counts, so new nodes in a CPU-only pool do not, and neither does
+        # a new node whose watcher is already ready. A fleet that keeps adding GPU nodes then
         # does not page, and at least one watcher was missing for 30m on a node at least
         # 10m old. It also fires when
         # kube-state-metrics reports no watcher DaemonSet at all, as after the DaemonSet
@@ -185,7 +186,11 @@ spec:
                 count(
                   max by (node) (kube_node_created) > time() - 600
                   and on(node)
-                  max by (node) (kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"})
+                  max by (node) (
+                    kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"}
+                    and on(namespace, pod)
+                    (kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"} == 0)
+                  )
                 )
                 or vector(0)
               )

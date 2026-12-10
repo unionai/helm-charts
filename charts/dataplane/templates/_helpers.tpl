@@ -473,6 +473,20 @@ string is templated and read as the operator reads a boolean.
 {{- end -}}
 
 {{/*
+"true" when either config.operator.disableClusterPermissions or
+config.configOverrides.operator.disableClusterPermissions (read after templating) is
+true. The GPU guards use it instead of operator.clusterPermissionsDisabled, whose
+precedence lets a false explicit value hide a true override the operator still reads.
+*/}}
+{{- define "gpu.clusterPermissionsDisabled" -}}
+{{- $rendered := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
+{{- $override := dig "operator" "disableClusterPermissions" false $rendered -}}
+{{- $fromOverrides := include "dataplane.parseBool" (dict "value" $override "ctx" . "key" "config.configOverrides.operator.disableClusterPermissions") -}}
+{{- $explicit := include "dataplane.parseBool" (dict "value" .Values.config.operator.disableClusterPermissions "ctx" . "key" "config.operator.disableClusterPermissions") -}}
+{{- if or $fromOverrides $explicit -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 "true" when the GPU fault watcher renders. The watcher is a privileged DaemonSet in the
 host PID namespace with a ClusterRole, which an install limited to its namespaces must
 not get, so the render fails with it in singleNamespace mode (low_privilege is the
@@ -487,7 +501,7 @@ from an older chart, reads as off.
 {{- fail (printf "gpuFaultWatcher.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than deploy the watcher." (toString $enabled)) -}}
 {{- end -}}
 {{- if $enabled -}}
-{{- if or (include "singleNamespace" .) (include "operator.clusterPermissionsDisabled" .) -}}
+{{- if or (include "singleNamespace" .) (include "gpu.clusterPermissionsDisabled" .) -}}
 {{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet with a ClusterRole. Set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave gpuFaultWatcher.enabled false" -}}
 {{- end -}}
 true
@@ -534,8 +548,8 @@ in config.configOverrides would skip these checks and the RBAC, so the render fa
 with it there, read after templating as the operator ConfigMap renders it. enabled
 must be a YAML boolean, since a quoted "false" is truthy, and a missing gpuQuarantine
 map, as after helm upgrade --reuse-values from an older chart, reads as off. The
-controller patches any node, so when the chart grants its RBAC the operator must run
-on its own service account: on the shared account the grant would reach every
+controller patches any node, so the operator must run on its own service account: on
+the shared account the grant, whether the chart or you make it, would reach every
 workload that runs on it.
 */}}
 {{- define "gpuQuarantine.enabled" -}}
@@ -547,11 +561,11 @@ workload that runs on it.
 {{- fail (printf "config.gpuQuarantine.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than turn quarantine on." (toString $enabled)) -}}
 {{- end -}}
 {{- if $enabled -}}
-{{- if or (include "singleNamespace" .) (include "operator.clusterPermissionsDisabled" .) -}}
+{{- if or (include "singleNamespace" .) (include "gpu.clusterPermissionsDisabled" .) -}}
 {{- fail "config.gpuQuarantine.enabled needs the operator's cluster permissions: set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator" -}}
 {{- end -}}
-{{- if and .Values.operator.serviceAccount.create (include "useCommonServiceAccount" .) -}}
-{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false (each account then needs its own cloud identity binding), or set operator.serviceAccount.create to false and grant the operator's account the rules in the chart README yourself." (include "common.serviceAccountName" .)) -}}
+{{- if include "useCommonServiceAccount" . -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
 {{- end -}}
 {{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}

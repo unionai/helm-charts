@@ -498,10 +498,9 @@ an older release tag. Both need the cluster permissions that `singleNamespace` (
 `config.operator.disableClusterPermissions` take away, so the render fails with either.
 Quarantine also needs the operator on its own service account, since the controller
 may patch any node and on the shared `union-system` account every workload that runs
-on it would get that grant. So the render fails with `commonServiceAccount.enabled`
-unless `operator.serviceAccount.create` is false. Splitting the accounts gives each
-component its own account, and each needs its own cloud identity binding first (see
-[docs/rbac/](docs/rbac/README.md)).
+on it would get that grant. So the render fails with `commonServiceAccount.enabled`.
+Splitting the accounts gives each component its own account, and each needs its own
+cloud identity binding first (see [docs/rbac/](docs/rbac/README.md)).
 
 ```yaml
 gpuFaultWatcher:
@@ -525,13 +524,17 @@ Start quarantine in dry run, the default. It then reports what it would do as
 `union_gpuquarantine_actions_total{result="dry_run"}`, without tainting or cordoning
 anything. Set `dryRun: false` once that looks right. Nodes that latched
 `GPUXidCritical` before then are quarantined as soon as it enforces.
-`maxQuarantinedNodes` (default 5) caps how many nodes are held at once, so a fleet-wide
-cause such as a driver rollout cannot take every GPU node out of scheduling.
+`maxQuarantinedNodes` (default 5) caps how many nodes are held at once. Before you set
+`dryRun: false`, set it above 0 and below your GPU node count, so a fleet-wide cause
+such as a driver rollout cannot take every GPU node out of scheduling. With 5 or fewer
+GPU nodes the default does not prevent that.
 
 With `operator.serviceAccount.create: false` the chart creates none of the operator's
-RBAC, and the install notes warn when quarantine is on. Grant the operator's service
-account these rules on top of its other permissions, or quarantine cannot take its
-lease or act on nodes:
+RBAC, and the install notes warn when quarantine is on. The operator still runs on its
+own account, `operator-system` unless `operator.serviceAccount.name` says otherwise,
+since `commonServiceAccount.enabled` must be false. Bind these rules to that account
+only, on top of its other permissions, or quarantine cannot take its lease or act on
+nodes:
 
 ```yaml
 # ClusterRole
@@ -597,14 +600,13 @@ whichever of the two features are on:
 | `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes. | Check the GPU. With quarantine enforcing, the node is already out of scheduling unless the cap was reached. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
-| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more watchers were unavailable than there are GPU nodes (nodes with a watcher pod) created in the last 10 minutes, so some GPU node at least 10 minutes old had no ready watcher and faults there go unreported, or kube-state-metrics reported no watcher DaemonSet. Nodes still coming up do not page. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=gpufaultwatcher`. |
+| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more watchers were unavailable than there are GPU nodes created in the last 10 minutes whose watcher is not ready yet, so some GPU node at least 10 minutes old had no ready watcher and faults there go unreported, or kube-state-metrics reported no watcher DaemonSet. Nodes still coming up do not page. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=gpufaultwatcher`. |
 
 The alerts read `kube_node_status_condition`, `kube_node_created`, `kube_node_info`,
-`kube_pod_info` and `kube_daemonset_status_number_unavailable` from kube-state-metrics,
-`union_gpufaultwatcher_last_fault_timestamp_seconds` from the watcher, and
-`union_gpuquarantine_node_quarantined` and `union_gpuquarantine_held_nodes` from the
-operator. With
-`monitoring.serviceMonitors.enabled`, the `union-gpufaultwatcher` ServiceMonitor
+`kube_pod_info`, `kube_pod_status_ready` and `kube_daemonset_status_number_unavailable`
+from kube-state-metrics, `union_gpufaultwatcher_last_fault_timestamp_seconds` from the
+watcher, and `union_gpuquarantine_node_quarantined` and `union_gpuquarantine_held_nodes`
+from the operator. With `monitoring.serviceMonitors.enabled`, the `union-gpufaultwatcher` ServiceMonitor
 scrapes the watcher and adds the node it runs on as `node`, and `union-service-monitor`
 already scrapes the operator. The embedded Prometheus (`prometheus.enabled`) gets a
 `gpufaultwatcher` scrape job with `gpuFaultWatcher.enabled`, but it does not load
@@ -653,10 +655,13 @@ off, release or replace every quarantined node (see above) while the controller 
 runs, then check that no node still carries the taint:
 
 ```bash
-kubectl get nodes -o custom-columns='NAME:.metadata.name,TAINTS:.spec.taints[*].key' | grep union.ai/gpu-quarantine
+if nodes=$(kubectl get nodes -o custom-columns='NAME:.metadata.name,TAINTS:.spec.taints[*].key'); then
+  echo "$nodes" | grep union.ai/gpu-quarantine || echo "No node carries the quarantine taint."
+fi
 ```
 
-No output means none is left. A release also uncordons the node when the controller
+Go on only once it prints that no node carries the taint. If `kubectl` fails it prints
+its error instead, which is no answer. A release also uncordons the node when the controller
 cordoned it. If the controller is already gone, release a node whose GPU was fixed by
 hand: remove the taint, uncordon the node only if it carries the
 `union.ai/gpu-quarantine-cordoned` annotation (otherwise someone else cordoned it), and
