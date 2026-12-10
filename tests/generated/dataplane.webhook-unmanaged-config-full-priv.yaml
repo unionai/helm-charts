@@ -6174,6 +6174,8 @@ data:
       scrape_protocols: [ PrometheusText0.0.4 ]
       kubernetes_sd_configs:
         - role: pod
+          # Apps run in the release namespace under singleNamespace; otherwise in each
+          # project-domain namespace, which templates/prometheus/rbac.yaml grants then.
       relabel_configs:
         - source_labels: [__meta_kubernetes_pod_annotation_union_ai_llm_metrics]
           regex: "true"
@@ -7661,6 +7663,13 @@ rules:
       - nodes/proxy
     verbs:
       - get
+  # app-llm-metrics discovers app pods in every project-domain namespace.
+  - apiGroups: [""]
+    resources:
+      - pods
+    verbs:
+      - list
+      - watch
   - nonResourceURLs: ["/metrics"]
     verbs:
       - get
