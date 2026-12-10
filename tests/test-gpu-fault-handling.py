@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -154,6 +155,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
         terms = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
         keys = {term["matchExpressions"][0]["key"] for term in terms["nodeSelectorTerms"]}
         self.assertIn("nvidia.com/gpu.present", keys)
+        # EKS Auto Mode labels its GPU nodes under its own prefix, not Karpenter's.
+        self.assertIn("eks.amazonaws.com/instance-gpu-manufacturer", keys)
         self.assertIn({"operator": "Exists", "effect": "NoSchedule"}, pod["tolerations"])
 
         priority_class = find(docs, "PriorityClass", pod["priorityClassName"])
@@ -311,11 +314,27 @@ class GpuFaultWatcherTest(unittest.TestCase):
         for values in (
             {"singleNamespace": True},
             {"config": {"operator": {"disableClusterPermissions": True}}},
+            {"config": {"configOverrides": {"operator": {"disableClusterPermissions": True}}}},
+            {"config": {"operator": {"disableClusterPermissions": '{{ print "true" }}'}}},
         ):
             for extra in ({}, monitoring):
                 with self.subTest(values=values, extra=extra):
                     stderr = render({**WATCHER, **extra, **values}, success=False)
                     self.assertIn("gpuFaultWatcher.enabled needs cluster permissions", stderr)
+
+    def test_disable_cluster_permissions_is_read_as_the_operator_reads_it(self):
+        # A string is templated and read as a boolean, as for the operator's own RBAC.
+        for value in ("false", '{{ print "false" }}'):
+            with self.subTest(value=value):
+                values = {**WATCHER, "config": {"operator": {"disableClusterPermissions": value}}}
+                self.assertIsNotNone(find(render(values), "DaemonSet", "union-gpufaultwatcher"))
+
+    def test_enabled_must_be_a_boolean(self):
+        # A quoted "false" is truthy, so it would deploy the privileged watcher.
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                stderr = render({"gpuFaultWatcher": {"enabled": value}}, success=False)
+                self.assertIn("gpuFaultWatcher.enabled must be a YAML boolean", stderr)
 
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
@@ -368,6 +387,14 @@ class GpuFaultWatcherTest(unittest.TestCase):
         validation = events["validations"][0]["expression"]
         for field in ("variables.instance", "variables.host"):
             self.assertIn(field, validation)
+        # A token that names no node is refused, not let through.
+        for name in names:
+            with self.subTest(name=name):
+                policy = find(docs, "ValidatingAdmissionPolicy", name)["spec"]
+                self.assertEqual(policy["variables"][0]["name"], "node")
+                self.assertTrue(
+                    policy["validations"][0]["expression"].startswith('variables.node != ""')
+                )
         role = find(docs, "ClusterRole", "union-gpufaultwatcher")
         self.assertEqual(rules_for(role, "events"), {"create", "patch"})
 
@@ -421,6 +448,10 @@ class GpuQuarantineTest(unittest.TestCase):
         for values in (
             {"singleNamespace": True},
             {"singleNamespace": False, "config": {"operator": {"disableClusterPermissions": True}}},
+            {
+                "singleNamespace": False,
+                "config": {"configOverrides": {"operator": {"disableClusterPermissions": True}}},
+            },
         ):
             with self.subTest(values=values):
                 values = {
@@ -429,6 +460,22 @@ class GpuQuarantineTest(unittest.TestCase):
                     "config": {**values.get("config", {}), **QUARANTINE["config"]},
                 }
                 self.assertIn("cluster permissions", render(values, success=False))
+
+    def test_enabled_must_be_a_boolean(self):
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                values = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": value}}}
+                stderr = render(values, success=False)
+                self.assertIn("config.gpuQuarantine.enabled must be a YAML boolean", stderr)
+
+    def test_section_in_config_overrides_fails(self):
+        # The operator also reads config.configOverrides, where the section would skip
+        # the version and permission checks and the controller's RBAC.
+        for gpu_quarantine in ({"enabled": True}, {"enabled": False}):
+            with self.subTest(gpu_quarantine=gpu_quarantine):
+                values = {"config": {"configOverrides": {"gpuQuarantine": gpu_quarantine}}}
+                stderr = render(values, success=False)
+                self.assertIn("config.configOverrides.gpuQuarantine is not supported", stderr)
 
     def test_notes_warn_when_the_chart_grants_the_operator_no_rbac(self):
         byo = {**QUARANTINE, "operator": {"serviceAccount": {"create": False}}}
@@ -527,6 +574,27 @@ class GpuMonitoringTest(unittest.TestCase):
         keep = job["relabel_configs"][0]
         self.assertEqual(keep["regex"], "gpufaultwatcher")
         self.assertIsNone(scrape_jobs({**WATCHER, "prometheus": {"enabled": False}}))
+
+    def test_embedded_prometheus_keeps_the_kube_state_metrics_the_dashboard_reads(self):
+        docs = render(WATCHER)
+        config = find(docs, "ConfigMap", "gpu-test-prometheus")
+        prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
+        job = next(j for j in prometheus["scrape_configs"] if j["job_name"] == "kube-state-metrics")
+        keep = next(
+            r
+            for r in job["metric_relabel_configs"]
+            if r["action"] == "keep" and r["source_labels"] == ["__name__"]
+        )
+        exprs = [
+            target["expr"]
+            for panel in dashboard(docs)["panels"]
+            for target in panel.get("targets", [])
+        ]
+        metrics = {m for expr in exprs for m in re.findall(r"\bkube_[a-z_]+", expr)}
+        self.assertIn("kube_daemonset_status_number_ready", metrics)
+        for metric in metrics:
+            with self.subTest(metric=metric):
+                self.assertRegex(metric, f"^(?:{keep['regex']})$")
 
     def test_operator_metrics_port_is_scraped_for_quarantine(self):
         docs = render(QUARANTINE)
@@ -692,6 +760,24 @@ PROMTOOL_CASES = [
         ],
         [("40m", "UnionDPGPUFaultWatcherUnavailable", [])],
     ),
+    # Prometheus starts with no history and a watcher already unavailable: the alert
+    # still waits the full 30 minutes.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "1x40",
+            },
+        ],
+        [
+            ("25m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "35m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
     # A fleet that keeps adding GPU nodes: a watcher is always coming up somewhere, but
     # never on a node older than 10 minutes, so nothing fires.
     (
@@ -714,7 +800,7 @@ PROMTOOL_CASES = [
             ("85m", "UnionDPGPUFaultWatcherUnavailable", []),
         ],
     ),
-    # Two watchers unavailable but only one node new in the last 40 minutes, so one is
+    # Two watchers unavailable but only one node new in the last 10 minutes, so one is
     # missing on an older node.
     (
         [
@@ -734,28 +820,64 @@ PROMTOOL_CASES = [
             ),
         ],
     ),
+    # Node a is held from 11m until its release at 51m, and node b from 42m. The
+    # namespace always has a held node after 11m, but neither node was held for an hour
+    # until b is at 102m.
     (
         [
             {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="a", reason="Xid79"}',
+                "values": "1x50 stale",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="a"}',
+                "values": "1x10 0x120",
+            },
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="b", reason="Xid79"}',
+                "values": "_x30 1x100",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="b"}',
+                "values": "_x30 1x11 0x89",
+            },
+            {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
-                "values": "0x10 1x80",
+                "values": "0x10 1x30 2x9 1x80",
             },
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="follower"}',
-                "values": "0x90",
+                "values": "0x130",
             },
         ],
         [
-            ("65m", "UnionDPGPUQuarantineHeld", []),
-            ("75m", "UnionDPGPUQuarantineHeld", [fired()]),
+            ("75m", "UnionDPGPUQuarantineHeld", []),
+            ("100m", "UnionDPGPUQuarantineHeld", []),
+            ("105m", "UnionDPGPUQuarantineHeld", [fired(node="b")]),
         ],
+    ),
+    # kube-state-metrics loses the condition of a quarantined node whose fault is still
+    # current, but the operator counts no held node, so nothing fires.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="c", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "0x90",
+            },
+        ],
+        [("75m", "UnionDPGPUQuarantineHeld", [])],
     ),
 ]
 
 
 # At 150m over a 1h range: a fault from long before, one on a node replaced within
 # the range, a new one, one more on an old series, Xid and SXid faults with the same
-# code, and a new series that never counted a fault.
+# code, a new series that never counted a fault, and a new series that counts five
+# faults, restarts in place and counts one more with the same labels.
 FAULT_TABLE_SERIES = [
     faults("old", "1x180"),
     faults("replaced", "_x100 1x10 stale"),
@@ -764,6 +886,7 @@ FAULT_TABLE_SERIES = [
     faults("both-kinds", "_x120 1x60"),
     faults("both-kinds", "_x120 1x60", kind="sxid"),
     faults("zero", "_x120 0x60"),
+    faults("restarted", "_x100 1+1x4 5x5 stale _x4 1x40"),
 ]
 FAULT_TABLE_ROWS = [
     ("replaced", "xid", 1),
@@ -772,6 +895,9 @@ FAULT_TABLE_ROWS = [
     ("bumped", "xid", 60 / 59),
     ("both-kinds", "xid", 1),
     ("both-kinds", "sxid", 1),
+    # The last count plus the five before the restart, which increase() extrapolates
+    # by half a scrape interval over the 50 minutes the series was sampled.
+    ("restarted", "xid", 1 + 5 * 91 / 90),
 ]
 
 

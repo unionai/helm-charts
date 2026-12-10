@@ -456,18 +456,53 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
+"true" when the operator runs without its cluster permissions: from
+config.operator.disableClusterPermissions or, when that is unset or false, from
+config.configOverrides.operator.disableClusterPermissions. A string is templated and
+read as the operator reads a boolean.
+*/}}
+{{- define "operator.clusterPermissionsDisabled" -}}
+{{- $overrides := dig "operator" dict (.Values.config.configOverrides | default dict) | default dict -}}
+{{- $value := dig "disableClusterPermissions" false $overrides -}}
+{{- if .Values.config.operator.disableClusterPermissions -}}
+{{- $value = .Values.config.operator.disableClusterPermissions -}}
+{{- end -}}
+{{- include "dataplane.parseBool" (dict "value" $value "ctx" . "key" "config.operator.disableClusterPermissions") -}}
+{{- end -}}
+
+{{/*
 "true" when the GPU fault watcher renders. The watcher is a privileged DaemonSet in the
 host PID namespace with a ClusterRole, which an install limited to its namespaces must
 not get, so the render fails with it in singleNamespace mode (low_privilege is the
-older name) or with config.operator.disableClusterPermissions.
+older name) or with disableClusterPermissions, set in config.operator or in
+config.configOverrides.operator. enabled must be a YAML boolean, since a quoted
+"false" is truthy.
 */}}
 {{- define "gpuFaultWatcher.enabled" -}}
-{{- if .Values.gpuFaultWatcher.enabled -}}
-{{- if or (include "singleNamespace" .) .Values.config.operator.disableClusterPermissions -}}
-{{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet with a ClusterRole. Set singleNamespace to false and leave config.operator.disableClusterPermissions false, or leave gpuFaultWatcher.enabled false" -}}
+{{- $enabled := .Values.gpuFaultWatcher.enabled -}}
+{{- if not (or (kindIs "invalid" $enabled) (kindIs "bool" $enabled)) -}}
+{{- fail (printf "gpuFaultWatcher.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than deploy the watcher." (toString $enabled)) -}}
+{{- end -}}
+{{- if $enabled -}}
+{{- if or (include "singleNamespace" .) (include "operator.clusterPermissionsDisabled" .) -}}
+{{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet with a ClusterRole. Set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave gpuFaultWatcher.enabled false" -}}
 {{- end -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+The admission policy variable "node": the node the request's service account token is
+bound to, or "" when the token names none. has() comes first, because a user with no
+extras has no extra field.
+*/}}
+{{- define "gpuFaultWatcher.tokenNodeVariable" -}}
+- name: node
+  expression: >-
+    has(request.userInfo.extra) &&
+    'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+    size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 ?
+    request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ""
 {{- end -}}
 
 {{/*
@@ -491,12 +526,21 @@ releases reject the gpuQuarantine config section.
 only with its cluster permissions and otherwise just logs a warning, so the render
 fails when they are missing. An older operator crashloops on the gpuQuarantine
 section, so the render also fails for a release tag below the minimum (pre-releases
-of the minimum pass). Other tags, such as a commit SHA, are not checked.
+of the minimum pass). Other tags, such as a commit SHA, are not checked. The section
+in config.configOverrides would skip these checks and the RBAC, so the render fails
+with it there. enabled must be a YAML boolean, since a quoted "false" is truthy.
 */}}
 {{- define "gpuQuarantine.enabled" -}}
-{{- if .Values.config.gpuQuarantine.enabled -}}
-{{- if or (include "singleNamespace" .) .Values.config.operator.disableClusterPermissions -}}
-{{- fail "config.gpuQuarantine.enabled needs the operator's cluster permissions: set singleNamespace to false and leave config.operator.disableClusterPermissions false" -}}
+{{- if hasKey (.Values.config.configOverrides | default dict) "gpuQuarantine" -}}
+{{- fail "config.configOverrides.gpuQuarantine is not supported: set GPU quarantine in config.gpuQuarantine, so the chart checks the operator version and cluster permissions and grants the controller its RBAC" -}}
+{{- end -}}
+{{- $enabled := .Values.config.gpuQuarantine.enabled -}}
+{{- if not (or (kindIs "invalid" $enabled) (kindIs "bool" $enabled)) -}}
+{{- fail (printf "config.gpuQuarantine.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than turn quarantine on." (toString $enabled)) -}}
+{{- end -}}
+{{- if $enabled -}}
+{{- if or (include "singleNamespace" .) (include "operator.clusterPermissionsDisabled" .) -}}
+{{- fail "config.gpuQuarantine.enabled needs the operator's cluster permissions: set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator" -}}
 {{- end -}}
 {{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}

@@ -1,12 +1,18 @@
 {{- /*
 RBAC cannot scope nodes/status or events to one node, so a watcher token taken from any
-GPU node could rewrite every node's conditions or forge GPU fault events on pods
-elsewhere. These policies hold the watcher to the node its token is bound to.
+GPU node could rewrite every node's conditions or record events that claim to come from
+another node. These policies hold the watcher to the node its token is bound to: it may
+write the status of that node only, and record only events whose reporter is that node.
+The event check reads the reporter fields, not the event's target, since admission
+cannot look up the node of the pod an event is about. A token from one node can still
+record an event about a pod on another node, reported from its own node.
 ValidatingAdmissionPolicy is GA from Kubernetes 1.30, above the chart's 1.28 floor, so
 older clusters go without them, as do clusters that do not serve the API. helm template
 reports no cluster APIs beyond its built-in defaults, so an offline render needs
---api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy. Tokens that
-carry no node name are let through.
+--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy. A token that
+carries no node name is refused. Pod-bound service account tokens carry it from
+Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature turned
+off needs restrictNodeWrites false.
 */}}
 {{- if and (include "gpuFaultWatcher.enabled" $) .Values.gpuFaultWatcher.restrictNodeWrites (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
 {{- $serviceAccount := printf "system:serviceaccount:%s:union-gpufaultwatcher" .Release.Namespace }}
@@ -29,18 +35,16 @@ spec:
   matchConditions:
   - name: gpufaultwatcher-service-account
     expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
+  variables:
+  {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
   validations:
-  # has() first, because a user with no extras has no extra field.
-  - expression: >-
-      !has(request.userInfo.extra) ||
-      !('authentication.kubernetes.io/node-name' in request.userInfo.extra) ||
-      (size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 &&
-      request.userInfo.extra['authentication.kubernetes.io/node-name'][0] == object.metadata.name)
+  - expression: 'variables.node != "" && variables.node == object.metadata.name'
     message: the GPU fault watcher may only write the status of the node it runs on
     messageExpression: >-
+      variables.node == "" ?
+      "the GPU fault watcher's token names no node, so it may not write node status" :
       "the GPU fault watcher may only write the status of the node it runs on, " +
-      request.userInfo.extra['authentication.kubernetes.io/node-name'].join(",") +
-      ", not " + object.metadata.name
+      variables.node + ", not " + object.metadata.name
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -79,22 +83,22 @@ spec:
   - name: gpufaultwatcher-service-account
     expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
   variables:
+  {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
   - name: instance
     expression: 'has(object.reportingInstance) ? object.reportingInstance : ""'
   - name: host
     expression: 'has(object.source) && has(object.source.host) ? object.source.host : ""'
   validations:
   - expression: >-
-      !has(request.userInfo.extra) ||
-      !('authentication.kubernetes.io/node-name' in request.userInfo.extra) ||
-      (size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 &&
+      variables.node != "" &&
       (variables.instance != "" || variables.host != "") &&
-      variables.instance in ["", request.userInfo.extra['authentication.kubernetes.io/node-name'][0]] &&
-      variables.host in ["", request.userInfo.extra['authentication.kubernetes.io/node-name'][0]])
+      variables.instance in ["", variables.node] &&
+      variables.host in ["", variables.node]
     message: the GPU fault watcher may only record events reported from the node it runs on
     messageExpression: >-
-      "the GPU fault watcher on " +
-      request.userInfo.extra['authentication.kubernetes.io/node-name'].join(",") +
+      variables.node == "" ?
+      "the GPU fault watcher's token names no node, so it may not record events" :
+      "the GPU fault watcher on " + variables.node +
       " may only record events reported from that node, not from reporting instance " +
       (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
       (variables.host != "" ? variables.host : "(none)")

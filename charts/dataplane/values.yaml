@@ -2319,9 +2319,11 @@ gpuFaultWatcher:
     # once room frees up. A PriorityClass value cannot change, so changing this after
     # install fails the upgrade until the class is deleted.
     value: 1000000
-  # -- On Kubernetes 1.30 and later, install a ValidatingAdmissionPolicy that lets each
-  # watcher write the status of its own node only. RBAC alone lets a watcher token
-  # rewrite any node's conditions.
+  # -- On Kubernetes 1.30 and later, install ValidatingAdmissionPolicies that let each
+  # watcher write the status of its own node only, and record only events reported
+  # from that node. RBAC alone lets a watcher token rewrite any node's conditions.
+  # A watcher whose token names no node is refused, so set this false on a cluster
+  # with ServiceAccountTokenPodNodeInfo turned off.
   restrictNodeWrites: true
   # -- Additional pod annotations.
   podAnnotations: {}
@@ -2346,6 +2348,10 @@ gpuFaultWatcher:
         nodeSelectorTerms:
           - matchExpressions:
               - key: karpenter.k8s.aws/instance-gpu-manufacturer
+                operator: In
+                values: ["nvidia"]
+          - matchExpressions:
+              - key: eks.amazonaws.com/instance-gpu-manufacturer
                 operator: In
                 values: ["nvidia"]
           - matchExpressions:
@@ -2606,7 +2612,8 @@ prometheus:
   # no grant: Helm can't parse the job to work out what it needs, so grant its
   # discovery reads yourself, in that namespace. To filter kube-state-metrics
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
-  # on the subchart.
+  # on the subchart. With gpuFaultWatcher.enabled the kube-state-metrics job also keeps
+  # the DaemonSet series the GPU faults dashboard's watcher availability panel reads.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -2625,7 +2632,7 @@ prometheus:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (.Values.gpuFaultWatcher | default dict).enabled }}|kube_daemonset_status_(desired_number_scheduled|number_ready){{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"

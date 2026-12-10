@@ -5822,7 +5822,7 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Critical faults the watcher counted in the selected time range, by node, GPU, kind and code. Each fault counts once however many pods shared the GPU. A series appears with its first fault already counted, which increase() misses, so a series that is new in the range counts in full, including one whose node was replaced before the range ended. The GPU columns stay empty on watcher images that do not label faults by GPU.",
+          "description": "Critical faults the watcher counted in the selected time range, by node, GPU, kind and code. Each fault counts once however many pods shared the GPU. A series appears with its first fault already counted, which increase() misses, so a series that is new in the range counts in full, including one whose node was replaced before the range ended. For a new series that resets, as when the watcher restarts in place, increase() minus delta() adds back the faults counted before the reset. The GPU columns stay empty on watcher images that do not label faults by GPU.",
           "gridPos": {
             "h": 8,
             "w": 12,
@@ -5839,7 +5839,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "sum by (node, gpu, UUID, kind, code) (\n  (last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) unless union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"} offset $__range)\n  or\n  (increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) > 0)\n) > 0",
+              "expr": "sum by (node, gpu, UUID, kind, code) (\n  ((last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) + clamp_min(increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - delta(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]), 0)) unless union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"} offset $__range)\n  or\n  (increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) > 0)\n) > 0",
               "refId": "A",
               "instant": true,
               "range": false,
@@ -6379,7 +6379,7 @@ data:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"
@@ -9774,6 +9774,11 @@ spec:
             nodeSelectorTerms:
             - matchExpressions:
               - key: karpenter.k8s.aws/instance-gpu-manufacturer
+                operator: In
+                values:
+                - nvidia
+            - matchExpressions:
+              - key: eks.amazonaws.com/instance-gpu-manufacturer
                 operator: In
                 values:
                 - nvidia
@@ -13462,18 +13467,18 @@ spec:
               or replace it. Without the taint the annotation is ignored, so replace the node.
 
         # A new GPU node counts as unavailable until its watcher is ready, so this fires
-        # only when every sample for 30m had more unavailable watchers than there are
-        # nodes created in the last 40m. A fleet that keeps adding GPU nodes then does
-        # not page, and at least one watcher was missing for 30m on a node at least 10m
-        # old. Every node counts toward that, not only GPU nodes, which errs quiet.
+        # only when, for 30m, there were more unavailable watchers than nodes created in
+        # the last 10m. A fleet that keeps adding GPU nodes then does not page, and at
+        # least one watcher was missing for 30m on a node at least 10m old. Every node
+        # counts toward that, not only GPU nodes, which errs quiet.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             max by (namespace, daemonset) (
-              min_over_time(kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}[25m])
+              kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}
             )
             > on() group_left()
-            (count(max by (node) (kube_node_created) > time() - 2400) or vector(0))
-          for: 5m
+            (count(max by (node) (kube_node_created) > time() - 600) or vector(0))
+          for: 30m
           labels:
             severity: warning
           annotations:
@@ -13485,21 +13490,31 @@ spec:
               Pending, or a crash loop. Find the node with kubectl get pods -n
               union -o wide -l app.kubernetes.io/name=gpufaultwatcher.
 
+        # A held node carries the quarantine taint without a true GPUXidCritical
+        # condition. Each node is timed on its own, so nodes held one after another do
+        # not add up to an hour. The operator's held count must agree, so a gap in
+        # kube-state-metrics does not make every quarantined node look held.
         - alert: UnionDPGPUQuarantineHeld
           expr: |
-            max by (namespace) (union_gpuquarantine_held_nodes) > 0
+            (
+              max by (namespace, node) (union_gpuquarantine_node_quarantined)
+              unless on(node)
+              max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} == 1)
+            )
+            and on(namespace)
+            (max by (namespace) (union_gpuquarantine_held_nodes) > 0)
           for: 1h
           labels:
             severity: warning
           annotations:
-            summary: "{{ $value }} GPU node(s) held in quarantine for 1h"
+            summary: "GPU node {{ $labels.node }} held in quarantine for 1h"
             description: >-
-              These nodes carry the union.ai/gpu-quarantine taint, but their GPUXidCritical
-              condition was cleared without the union.ai/gpu-quarantine-release annotation,
-              so the operator keeps them out of scheduling. They are idle capacity and count
-              against config.gpuQuarantine.maxQuarantinedNodes. Find them through their
-              GPUQuarantineReleaseRequired events, check each GPU, then release the node
-              with the union.ai/gpu-quarantine-release annotation, or replace it.
+              Node {{ $labels.node }} carries the union.ai/gpu-quarantine taint, but its
+              GPUXidCritical condition was cleared without the union.ai/gpu-quarantine-release
+              annotation, so the operator keeps it out of scheduling. It is idle capacity and
+              counts against config.gpuQuarantine.maxQuarantinedNodes. Check the GPU, then
+              release the node with the union.ai/gpu-quarantine-release annotation, or
+              replace it.
 
 ---
 # Source: dataplane/templates/monitoring/servicemonitor.yaml
@@ -13602,18 +13617,21 @@ spec:
   matchConditions:
   - name: gpufaultwatcher-service-account
     expression: 'request.userInfo.username == "system:serviceaccount:union:union-gpufaultwatcher"'
+  variables:
+  - name: node
+    expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+      size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 ?
+      request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ""
   validations:
-  # has() first, because a user with no extras has no extra field.
-  - expression: >-
-      !has(request.userInfo.extra) ||
-      !('authentication.kubernetes.io/node-name' in request.userInfo.extra) ||
-      (size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 &&
-      request.userInfo.extra['authentication.kubernetes.io/node-name'][0] == object.metadata.name)
+  - expression: 'variables.node != "" && variables.node == object.metadata.name'
     message: the GPU fault watcher may only write the status of the node it runs on
     messageExpression: >-
+      variables.node == "" ?
+      "the GPU fault watcher's token names no node, so it may not write node status" :
       "the GPU fault watcher may only write the status of the node it runs on, " +
-      request.userInfo.extra['authentication.kubernetes.io/node-name'].join(",") +
-      ", not " + object.metadata.name
+      variables.node + ", not " + object.metadata.name
     reason: Forbidden
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml
@@ -13646,22 +13664,27 @@ spec:
   - name: gpufaultwatcher-service-account
     expression: 'request.userInfo.username == "system:serviceaccount:union:union-gpufaultwatcher"'
   variables:
+  - name: node
+    expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+      size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 ?
+      request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ""
   - name: instance
     expression: 'has(object.reportingInstance) ? object.reportingInstance : ""'
   - name: host
     expression: 'has(object.source) && has(object.source.host) ? object.source.host : ""'
   validations:
   - expression: >-
-      !has(request.userInfo.extra) ||
-      !('authentication.kubernetes.io/node-name' in request.userInfo.extra) ||
-      (size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 &&
+      variables.node != "" &&
       (variables.instance != "" || variables.host != "") &&
-      variables.instance in ["", request.userInfo.extra['authentication.kubernetes.io/node-name'][0]] &&
-      variables.host in ["", request.userInfo.extra['authentication.kubernetes.io/node-name'][0]])
+      variables.instance in ["", variables.node] &&
+      variables.host in ["", variables.node]
     message: the GPU fault watcher may only record events reported from the node it runs on
     messageExpression: >-
-      "the GPU fault watcher on " +
-      request.userInfo.extra['authentication.kubernetes.io/node-name'].join(",") +
+      variables.node == "" ?
+      "the GPU fault watcher's token names no node, so it may not record events" :
+      "the GPU fault watcher on " + variables.node +
       " may only record events reported from that node, not from reporting instance " +
       (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
       (variables.host != "" ? variables.host : "(none)")
