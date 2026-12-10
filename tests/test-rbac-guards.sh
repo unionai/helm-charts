@@ -632,6 +632,8 @@ expect-refusal "a pre-created SCC needs an explicit existingName" 'existingName 
   "${uvol_openshift[@]}" --set uvolMountBroker.openShift.securityContextConstraints.create=false
 expect-refusal "the broker cannot use the namespace default account" 'must identify a dedicated broker ServiceAccount' \
   --set uvolMountBroker.serviceAccount.name=default
+expect-refusal "the broker cannot use the task account in single-namespace mode" 'must identify a dedicated broker ServiceAccount' \
+  "${uvol_openshift[@]}" --set singleNamespace=true --set uvolMountBroker.serviceAccount.name=union
 expect-refusal "the broker cannot use the active common account" 'must identify a dedicated broker ServiceAccount' \
   --set commonServiceAccount.enabled=true --set commonServiceAccount.name=shared-account \
   --set uvolMountBroker.serviceAccount.name=shared-account
