@@ -137,6 +137,8 @@ EXCLUDE = {
     "action",
     "subsystem",
     "name",
+    "created_by_kind",
+    "created_by_name",
     # Grafana template variables / constants
     "__rate_interval",
     "__name__",

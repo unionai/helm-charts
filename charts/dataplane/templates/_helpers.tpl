@@ -458,11 +458,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/*
 "true" when the operator runs without its cluster permissions: from
 config.operator.disableClusterPermissions or, when that is unset or false, from
-config.configOverrides.operator.disableClusterPermissions. A string is templated and
-read as the operator reads a boolean.
+config.configOverrides.operator.disableClusterPermissions. The overrides are read after
+templating, as the operator ConfigMap renders them, so a templated key counts too. A
+string is templated and read as the operator reads a boolean.
 */}}
 {{- define "operator.clusterPermissionsDisabled" -}}
-{{- $overrides := dig "operator" dict (.Values.config.configOverrides | default dict) | default dict -}}
+{{- $rendered := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
+{{- $overrides := dig "operator" dict $rendered | default dict -}}
 {{- $value := dig "disableClusterPermissions" false $overrides -}}
 {{- if .Values.config.operator.disableClusterPermissions -}}
 {{- $value = .Values.config.operator.disableClusterPermissions -}}
@@ -476,10 +478,11 @@ host PID namespace with a ClusterRole, which an install limited to its namespace
 not get, so the render fails with it in singleNamespace mode (low_privilege is the
 older name) or with disableClusterPermissions, set in config.operator or in
 config.configOverrides.operator. enabled must be a YAML boolean, since a quoted
-"false" is truthy.
+"false" is truthy. A missing gpuFaultWatcher map, as after helm upgrade --reuse-values
+from an older chart, reads as off.
 */}}
 {{- define "gpuFaultWatcher.enabled" -}}
-{{- $enabled := .Values.gpuFaultWatcher.enabled -}}
+{{- $enabled := (.Values.gpuFaultWatcher | default dict).enabled -}}
 {{- if not (or (kindIs "invalid" $enabled) (kindIs "bool" $enabled)) -}}
 {{- fail (printf "gpuFaultWatcher.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than deploy the watcher." (toString $enabled)) -}}
 {{- end -}}
@@ -528,19 +531,27 @@ fails when they are missing. An older operator crashloops on the gpuQuarantine
 section, so the render also fails for a release tag below the minimum (pre-releases
 of the minimum pass). Other tags, such as a commit SHA, are not checked. The section
 in config.configOverrides would skip these checks and the RBAC, so the render fails
-with it there, read after templating as the operator ConfigMap renders it. enabled must be a YAML boolean, since a quoted "false" is truthy.
+with it there, read after templating as the operator ConfigMap renders it. enabled
+must be a YAML boolean, since a quoted "false" is truthy, and a missing gpuQuarantine
+map, as after helm upgrade --reuse-values from an older chart, reads as off. The
+controller patches any node, so when the chart grants its RBAC the operator must run
+on its own service account: on the shared account the grant would reach every
+workload that runs on it.
 */}}
 {{- define "gpuQuarantine.enabled" -}}
 {{- if hasKey (fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .)) "gpuQuarantine" -}}
 {{- fail "config.configOverrides.gpuQuarantine is not supported: set GPU quarantine in config.gpuQuarantine, so the chart checks the operator version and cluster permissions and grants the controller its RBAC" -}}
 {{- end -}}
-{{- $enabled := .Values.config.gpuQuarantine.enabled -}}
+{{- $enabled := (.Values.config.gpuQuarantine | default dict).enabled -}}
 {{- if not (or (kindIs "invalid" $enabled) (kindIs "bool" $enabled)) -}}
 {{- fail (printf "config.gpuQuarantine.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than turn quarantine on." (toString $enabled)) -}}
 {{- end -}}
 {{- if $enabled -}}
 {{- if or (include "singleNamespace" .) (include "operator.clusterPermissionsDisabled" .) -}}
 {{- fail "config.gpuQuarantine.enabled needs the operator's cluster permissions: set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator" -}}
+{{- end -}}
+{{- if and .Values.operator.serviceAccount.create (include "useCommonServiceAccount" .) -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false (each account then needs its own cloud identity binding), or set operator.serviceAccount.create to false and grant the operator's account the rules in the chart README yourself." (include "common.serviceAccountName" .)) -}}
 {{- end -}}
 {{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}

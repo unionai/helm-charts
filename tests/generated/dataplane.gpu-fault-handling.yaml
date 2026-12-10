@@ -76,15 +76,114 @@ metadata:
     {}
 
 ---
-# Source: dataplane/templates/common/system-serviceaccount.yaml
+# Source: dataplane/templates/dataproxy/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dataproxy-system
+  labels:
+    app.kubernetes.io/name: union-dataproxy
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+
+---
+# Source: dataplane/templates/fluent-bit/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: union-system
   namespace: union
+  labels:
+    app.kubernetes.io/name: union-operator
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
   annotations:
     
 
+---
+# Source: dataplane/templates/flyteconnector/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flyteconnector
+  namespace: union
+  labels: 
+    app.kubernetes.io/name: flyteconnector
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: dataplane/templates/gateway/serviceaccounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: knative-controller
+  namespace: union
+  labels:
+    helm.sh/chart: dataplane-2026.12.3
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/name: knative-serving
+    app.kubernetes.io/version: "1.23.0"
+    app.kubernetes.io/component: controller
+---
+# Source: dataplane/templates/gateway/serviceaccounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: knative-webhook
+  namespace: union
+  labels:
+    helm.sh/chart: dataplane-2026.12.3
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/name: knative-serving
+    app.kubernetes.io/version: "1.23.0"
+    app.kubernetes.io/component: webhook
+---
+# Source: dataplane/templates/gateway/serviceaccounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: knative-autoscaler
+  namespace: union
+  labels:
+    helm.sh/chart: dataplane-2026.12.3
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/name: knative-serving
+    app.kubernetes.io/version: "1.23.0"
+    app.kubernetes.io/component: autoscaler
+---
+# Source: dataplane/templates/gateway/serviceaccounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: knative-activator
+  namespace: union
+  labels:
+    helm.sh/chart: dataplane-2026.12.3
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/name: knative-serving
+    app.kubernetes.io/version: "1.23.0"
+    app.kubernetes.io/component: activator
+---
+# Source: dataplane/templates/gateway/serviceaccounts.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: net-kourier
+  namespace: union
+  labels:
+    helm.sh/chart: dataplane-2026.12.3
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/name: knative-serving
+    app.kubernetes.io/version: "1.23.0"
+    networking.knative.dev/ingress-provider: kourier
+    app.kubernetes.io/component: net-kourier
 ---
 # Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
 apiVersion: v1
@@ -97,6 +196,53 @@ metadata:
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
+---
+# Source: dataplane/templates/imagebuilder/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: union-imagebuilder
+  annotations:
+    
+
+---
+# Source: dataplane/templates/leaseworker/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: leaseworker
+  namespace: union
+  labels:
+    app: leaseworker
+---
+# Source: dataplane/templates/operator/serviceaccount-proxy.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: proxy-system
+  labels:
+    app.kubernetes.io/name: operator-proxy
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: dataplane/templates/operator/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: operator-system
+  labels:
+    app.kubernetes.io/name: union-operator
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: dataplane/templates/webhook/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: union-webhook-system
+  namespace: union
 ---
 # Source: dataplane/templates/common/cluster-secret.yaml
 apiVersion: v1
@@ -6435,8 +6581,13 @@ data:
         - source_labels: [__meta_kubernetes_endpoint_port_name]
           regex: debug
           action: keep
-        - source_labels: [__meta_kubernetes_namespace]
+      metric_relabel_configs:
+        # GPU quarantine series without a namespace get the release namespace, the
+        # only one this job discovers.
+        - source_labels: [__name__, namespace]
+          regex: "union_gpuquarantine_.+;"
           target_label: namespace
+          replacement: union
     # API server metrics, as the managed dataplanes scrape them: object counts and
     # request rates for the resources Union drives. Discovers each API server endpoint
     # behind the default/kubernetes Service, so counters from different API servers
@@ -8109,7 +8260,7 @@ roleRef:
   name: union-leaseworker-work-ns-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: leaseworker
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8123,7 +8274,7 @@ roleRef:
   name: union-operator-work-ns-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: operator-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8137,7 +8288,7 @@ roleRef:
   name: union-proxy-work-ns-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: proxy-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8151,7 +8302,7 @@ roleRef:
   name: union-webhook-work-ns-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: union-webhook-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8165,7 +8316,7 @@ roleRef:
   name: union-operator-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: operator-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8179,7 +8330,7 @@ roleRef:
   name: union-proxy-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: proxy-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8193,7 +8344,7 @@ roleRef:
   name: union-knative-controller-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-controller
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8207,7 +8358,7 @@ roleRef:
   name: union-knative-webhook-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-webhook
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8221,7 +8372,7 @@ roleRef:
   name: union-knative-autoscaler-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-autoscaler
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8235,7 +8386,7 @@ roleRef:
   name: union-knative-activator-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-activator
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8249,7 +8400,7 @@ roleRef:
   name: union-knative-kourier-cluster-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: net-kourier
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8263,7 +8414,7 @@ roleRef:
   name: union-operator-cluster-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: operator-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8277,7 +8428,7 @@ roleRef:
   name: union-knative-webhook-cluster-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-webhook
     namespace: union
 ---
 # Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
@@ -8671,7 +8822,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: union-system-secret
+  name: proxy-system-secret
   namespace: union
   labels:
     app.kubernetes.io/name: operator-proxy
@@ -8801,7 +8952,7 @@ roleRef:
   name: union-leaseworker-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: leaseworker
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8816,7 +8967,7 @@ roleRef:
   name: union-operator-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: operator-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8831,7 +8982,7 @@ roleRef:
   name: union-proxy-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: proxy-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8846,7 +8997,7 @@ roleRef:
   name: union-knative-controller-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-controller
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8861,7 +9012,7 @@ roleRef:
   name: union-knative-webhook-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-webhook
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8876,7 +9027,7 @@ roleRef:
   name: union-knative-autoscaler-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-autoscaler
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8891,7 +9042,7 @@ roleRef:
   name: union-knative-activator-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-activator
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8906,7 +9057,7 @@ roleRef:
   name: union-knative-kourier-comp-ns-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: net-kourier
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8921,7 +9072,7 @@ roleRef:
   name: union-operator-comp-ns-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: operator-system
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8936,7 +9087,7 @@ roleRef:
   name: union-knative-controller-comp-ns-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-controller
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8951,7 +9102,7 @@ roleRef:
   name: union-knative-webhook-comp-ns-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-webhook
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8966,7 +9117,7 @@ roleRef:
   name: union-knative-autoscaler-comp-ns-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: knative-autoscaler
     namespace: union
 ---
 # Source: dataplane/templates/common/rbac.yaml
@@ -8981,14 +9132,14 @@ roleRef:
   name: union-knative-kourier-comp-ns-write
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: net-kourier
     namespace: union
 ---
 # Source: dataplane/templates/operator/serviceaccount-proxy-secret.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: union-system-secret
+  name: proxy-system-secret
   namespace: union
   labels:
     app.kubernetes.io/name: operator-proxy
@@ -8998,10 +9149,10 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: union-system-secret
+  name: proxy-system-secret
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: proxy-system
     namespace: union
 ---
 # Source: dataplane/templates/operator/serviceaccount-proxy-secret.yaml
@@ -9016,7 +9167,10 @@ roleRef:
   name: union-secret-read
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: union-webhook-system
+    namespace: union
+  - kind: ServiceAccount
+    name: leaseworker
     namespace: union
 
 ---
@@ -10290,7 +10444,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         platform.union.ai/component: dataproxy
     spec:
-      serviceAccountName: union-system
+      serviceAccountName: dataproxy-system
       securityContext:
         {}
       volumes:
@@ -10433,7 +10587,7 @@ spec:
               cpu: 100m
               ephemeral-storage: 100Mi
               memory: 384Mi
-      serviceAccountName: union-system
+      serviceAccountName: flyteconnector
 
 ---
 # Source: dataplane/templates/gateway/activator.yaml
@@ -10492,7 +10646,7 @@ spec:
                   - activator
               topologyKey: topology.kubernetes.io/zone
             weight: 100
-      serviceAccountName: union-system
+      serviceAccountName: knative-activator
       containers:
         - name: activator
           # This is the Go import path for the binary that is containerized
@@ -10625,7 +10779,7 @@ spec:
                   - autoscaler-hpa
               topologyKey: topology.kubernetes.io/zone
             weight: 100
-      serviceAccountName: union-system
+      serviceAccountName: knative-autoscaler
       containers:
         - name: autoscaler-hpa
           image: gcr.io/knative-releases/knative.dev/serving/cmd/autoscaler-hpa@sha256:e2494132a71c23587ac8dd25bc5288f70261e592285487e1d19f8dea1f896133
@@ -10736,7 +10890,7 @@ spec:
                   - autoscaler
               topologyKey: topology.kubernetes.io/zone
             weight: 100
-      serviceAccountName: union-system
+      serviceAccountName: knative-autoscaler
       containers:
         - name: autoscaler
           # This is the Go import path for the binary that is containerized
@@ -10849,7 +11003,7 @@ spec:
                   - controller
               topologyKey: topology.kubernetes.io/zone
             weight: 100
-      serviceAccountName: union-system
+      serviceAccountName: knative-controller
       containers:
         - name: controller
           # This is the Go import path for the binary that is containerized
@@ -11163,7 +11317,7 @@ spec:
               cpu: 500m
               memory: 1Gi
       restartPolicy: Always
-      serviceAccountName: union-system
+      serviceAccountName: net-kourier
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -11232,7 +11386,7 @@ spec:
                   - webhook
               topologyKey: topology.kubernetes.io/zone
             weight: 100
-      serviceAccountName: union-system
+      serviceAccountName: knative-webhook
       containers:
         - name: webhook
           # This is the Go import path for the binary that is containerized
@@ -11326,7 +11480,7 @@ spec:
         app.kubernetes.io/instance: release-name
         platform.union.ai/component: image-builder
     spec:
-      serviceAccountName: "union-system"
+      serviceAccountName: "union-imagebuilder"
       containers:
         - name: "buildkit"
           image: "docker.io/moby/buildkit:buildx-stable-1"
@@ -11441,7 +11595,7 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-      serviceAccountName: union-system
+      serviceAccountName: leaseworker
       priorityClassName: union-leaseworker
       terminationGracePeriodSeconds: 30
       volumes:
@@ -11545,7 +11699,7 @@ spec:
     spec:
       securityContext:
         fsGroup: 1337
-      serviceAccountName: union-system
+      serviceAccountName: leaseworker
       priorityClassName: union-leaseworker
       terminationGracePeriodSeconds: 75
       volumes:
@@ -11661,7 +11815,7 @@ spec:
         - name: secret-volume
           secret:
             secretName: union-secret-auth
-      serviceAccountName: union-system
+      serviceAccountName: proxy-system
       securityContext:
         {}
       containers:
@@ -11792,7 +11946,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         platform.union.ai/component: operator
     spec:
-      serviceAccountName: union-system
+      serviceAccountName: operator-system
       securityContext:
         {}
       volumes:
@@ -11931,7 +12085,7 @@ spec:
         fsGroupChangePolicy: Always
         runAsNonRoot: true
         runAsUser: 1001
-      serviceAccountName: union-system
+      serviceAccountName: union-webhook-system
       containers:
         - name: webhook
           image: "public.ecr.aws/unionai/unionoperator:2026.12.3"
@@ -13469,10 +13623,11 @@ spec:
               or replace it. Without the taint the annotation is ignored, so replace the node.
 
         # A new GPU node counts as unavailable until its watcher is ready, so this fires
-        # only when, for 30m, there were more unavailable watchers than nodes created in
-        # the last 10m. A fleet that keeps adding GPU nodes then does not page, and at
-        # least one watcher was missing for 30m on a node at least 10m old. Every node
-        # counts toward that, not only GPU nodes, which errs quiet. It also fires when
+        # only when, for 30m, there were more unavailable watchers than GPU nodes created
+        # in the last 10m. A GPU node is one with a watcher pod scheduled to it, so new
+        # nodes in a CPU-only pool do not count. A fleet that keeps adding GPU nodes then
+        # does not page, and at least one watcher was missing for 30m on a node at least
+        # 10m old. It also fires when
         # kube-state-metrics reports no watcher DaemonSet at all, as after the DaemonSet
         # was deleted; one with no GPU nodes to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
@@ -13482,7 +13637,14 @@ spec:
                 kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}
               )
               > on() group_left()
-              (count(max by (node) (kube_node_created) > time() - 600) or vector(0))
+              (
+                count(
+                  max by (node) (kube_node_created) > time() - 600
+                  and on(node)
+                  max by (node) (kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"})
+                )
+                or vector(0)
+              )
             )
             or
             absent(kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"})
@@ -13750,6 +13912,17 @@ spec:
   validationActions: [Deny]
 ---
 # Source: dataplane/templates/webhook/pre-upgrade-cleanup.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flyte-webhook-cleanup
+  namespace: union
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+    helm.sh/hook-weight: "-5"
+---
+# Source: dataplane/templates/webhook/pre-upgrade-cleanup.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -13780,7 +13953,7 @@ roleRef:
   name: flyte-webhook-cleanup-union
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: flyte-webhook-cleanup
     namespace: union
 ---
 # Source: dataplane/templates/webhook/pre-upgrade-cleanup.yaml
@@ -13822,7 +13995,7 @@ roleRef:
   name: flyte-webhook-cleanup-union
 subjects:
   - kind: ServiceAccount
-    name: union-system
+    name: flyte-webhook-cleanup
     namespace: union
 ---
 # Source: dataplane/charts/fluentbit/templates/tests/test-connection.yaml
@@ -13862,7 +14035,7 @@ spec:
   template:
     spec:
       restartPolicy: OnFailure
-      serviceAccountName: union-system
+      serviceAccountName: flyte-webhook-cleanup
       containers:
         - name: cleanup
           image: "docker.io/alpine/k8s:1.32.3"

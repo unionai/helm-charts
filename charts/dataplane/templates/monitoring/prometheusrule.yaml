@@ -167,10 +167,11 @@ spec:
               {{- end }}
 
         # A new GPU node counts as unavailable until its watcher is ready, so this fires
-        # only when, for 30m, there were more unavailable watchers than nodes created in
-        # the last 10m. A fleet that keeps adding GPU nodes then does not page, and at
-        # least one watcher was missing for 30m on a node at least 10m old. Every node
-        # counts toward that, not only GPU nodes, which errs quiet. It also fires when
+        # only when, for 30m, there were more unavailable watchers than GPU nodes created
+        # in the last 10m. A GPU node is one with a watcher pod scheduled to it, so new
+        # nodes in a CPU-only pool do not count. A fleet that keeps adding GPU nodes then
+        # does not page, and at least one watcher was missing for 30m on a node at least
+        # 10m old. It also fires when
         # kube-state-metrics reports no watcher DaemonSet at all, as after the DaemonSet
         # was deleted; one with no GPU nodes to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
@@ -180,7 +181,14 @@ spec:
                 kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-gpufaultwatcher"}
               )
               > on() group_left()
-              (count(max by (node) (kube_node_created) > time() - 600) or vector(0))
+              (
+                count(
+                  max by (node) (kube_node_created) > time() - 600
+                  and on(node)
+                  max by (node) (kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"})
+                )
+                or vector(0)
+              )
             )
             or
             absent(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-gpufaultwatcher"})

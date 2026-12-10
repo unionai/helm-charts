@@ -32,6 +32,8 @@ WATCHER = {"gpuFaultWatcher": {"enabled": True}}
 QUARANTINE_RELEASE = "2026.12.3"
 QUARANTINE = {
     "singleNamespace": False,
+    # The controller patches nodes, so the operator needs its own service account.
+    "commonServiceAccount": {"enabled": False},
     "image": {"union": {"tag": QUARANTINE_RELEASE}},
     "config": {"gpuQuarantine": {"enabled": True}},
 }
@@ -243,6 +245,16 @@ class GpuFaultWatcherTest(unittest.TestCase):
                     default, checksum({"gpuFaultWatcher": {"enabled": True, **override}})
                 )
 
+    def test_watcher_account_carries_the_shared_pull_secrets(self):
+        # The watcher runs the operator image, which the shared account pulls with these.
+        secrets = [{"name": "mirror"}]
+        shared = {**WATCHER, "commonServiceAccount": {"imagePullSecrets": secrets}}
+        account = find(render(shared), "ServiceAccount", "union-gpufaultwatcher")
+        self.assertEqual(account["imagePullSecrets"], secrets)
+        split = {**WATCHER, "commonServiceAccount": {"enabled": False, "imagePullSecrets": secrets}}
+        account = find(render(split), "ServiceAccount", "union-gpufaultwatcher")
+        self.assertNotIn("imagePullSecrets", account)
+
     def test_existing_priority_class_is_used_and_not_created(self):
         docs = render({"gpuFaultWatcher": {"enabled": True, "priorityClassName": "node-low"}})
         pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
@@ -316,11 +328,28 @@ class GpuFaultWatcherTest(unittest.TestCase):
             {"config": {"operator": {"disableClusterPermissions": True}}},
             {"config": {"configOverrides": {"operator": {"disableClusterPermissions": True}}}},
             {"config": {"operator": {"disableClusterPermissions": '{{ print "true" }}'}}},
+            # The operator reads the overrides after templating, keys included.
+            {
+                "config": {
+                    "configOverrides": {
+                        "operator": {'{{ print "disableClusterPermissions" }}': True}
+                    }
+                }
+            },
         ):
             for extra in ({}, monitoring):
                 with self.subTest(values=values, extra=extra):
                     stderr = render({**WATCHER, **extra, **values}, success=False)
                     self.assertIn("gpuFaultWatcher.enabled needs cluster permissions", stderr)
+
+    def test_values_from_a_chart_without_the_features_render(self):
+        # helm upgrade --reuse-values from an older chart keeps values without these maps.
+        values = {"gpuFaultWatcher": None, "config": {"gpuQuarantine": None}}
+        for extra in ({}, {"singleNamespace": False, "proxy": {"gpuNodes": None}}):
+            with self.subTest(extra=extra):
+                docs = render({**values, **extra})
+                self.assertIsNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+                self.assertNotIn("gpuQuarantine", operator_config(docs))
 
     def test_disable_cluster_permissions_is_read_as_the_operator_reads_it(self):
         # A string is templated and read as a boolean, as for the operator's own RBAC.
@@ -472,6 +501,27 @@ class GpuQuarantineTest(unittest.TestCase):
                 stderr = render(values, success=False)
                 self.assertIn("config.gpuQuarantine.enabled must be a YAML boolean", stderr)
 
+    def test_shared_service_account_fails_and_the_writes_bind_to_the_operator(self):
+        shared = {**QUARANTINE, "commonServiceAccount": {"enabled": True}}
+        self.assertIn(
+            "needs the operator on its own service account", render(shared, success=False)
+        )
+        # Without chart RBAC the operator's account is granted by hand, so it renders.
+        byo = {**shared, "operator": {"serviceAccount": {"create": False}}}
+        self.assertIn("gpuQuarantine", operator_config(render(byo)))
+        docs = render(QUARANTINE)
+        bindings = [
+            d
+            for d in docs
+            if d["kind"] == "ClusterRoleBinding"
+            and d["roleRef"]["name"] == "union-operator-cluster-write"
+        ]
+        self.assertEqual(len(bindings), 1)
+        self.assertEqual(
+            bindings[0]["subjects"],
+            [{"kind": "ServiceAccount", "name": "operator-system", "namespace": "union"}],
+        )
+
     def test_section_in_config_overrides_fails(self):
         # The operator also reads config.configOverrides, where the section would skip
         # the version and permission checks and the controller's RBAC.
@@ -614,9 +664,16 @@ class GpuMonitoringTest(unittest.TestCase):
                 j for j in prometheus["scrape_configs"] if j["job_name"] == "union-services"
             )
 
-        label = {"source_labels": ["__meta_kubernetes_namespace"], "target_label": "namespace"}
-        self.assertIn(label, union_services(QUARANTINE)["relabel_configs"])
-        self.assertNotIn(label, union_services(WATCHER)["relabel_configs"])
+        # Only GPU quarantine series that lack a namespace get one, so the operator's
+        # other series keep their labels.
+        relabel = {
+            "source_labels": ["__name__", "namespace"],
+            "regex": "union_gpuquarantine_.+;",
+            "target_label": "namespace",
+            "replacement": "union",
+        }
+        self.assertIn(relabel, union_services(QUARANTINE)["metric_relabel_configs"])
+        self.assertNotIn("metric_relabel_configs", union_services(WATCHER))
 
     def test_operator_metrics_port_is_scraped_for_quarantine(self):
         docs = render(QUARANTINE)
@@ -681,6 +738,16 @@ def last_fault(node, values, **labels):
     return watcher_series(
         "union_gpufaultwatcher_last_fault_timestamp_seconds", node, values, **labels
     )
+
+
+def watcher_pod(node, values):
+    return {
+        "series": (
+            f'kube_pod_info{{namespace="union", pod="union-gpufaultwatcher-{node}", node="{node}", '
+            'created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"}'
+        ),
+        "values": values,
+    }
 
 
 def fired(**labels):
@@ -828,16 +895,46 @@ PROMTOOL_CASES = [
             },
             {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
             *(
+                series
+                for m in range(11, 90, 8)
+                for series in (
+                    {
+                        "series": f'kube_node_created{{node="new-{m}"}}',
+                        "values": f"_x{m} {m * 60}x{90 - m}",
+                    },
+                    watcher_pod(f"new-{m}", f"_x{m} 1x{90 - m}"),
+                )
+            ),
+        ],
+        [
+            ("45m", "UnionDPGPUFaultWatcherUnavailable", []),
+            ("85m", "UnionDPGPUFaultWatcherUnavailable", []),
+        ],
+    ),
+    # A CPU-only pool keeps adding nodes while one GPU watcher stays down. The CPU nodes
+    # run no watcher, so they give no grace and the alert fires.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 1x80",
+            },
+            {"series": 'kube_node_created{node="gpu"}', "values": f"{-DAY}x90"},
+            *(
                 {
-                    "series": f'kube_node_created{{node="new-{m}"}}',
+                    "series": f'kube_node_created{{node="cpu-{m}"}}',
                     "values": f"_x{m} {m * 60}x{90 - m}",
                 }
                 for m in range(11, 90, 8)
             ),
         ],
         [
-            ("45m", "UnionDPGPUFaultWatcherUnavailable", []),
-            ("85m", "UnionDPGPUFaultWatcherUnavailable", []),
+            ("38m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "45m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
         ],
     ),
     # Two watchers unavailable but only one node new in the last 10 minutes, so one is
@@ -850,6 +947,7 @@ PROMTOOL_CASES = [
             },
             {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x60"},
             {"series": 'kube_node_created{node="new"}', "values": "_x30 1800x30"},
+            watcher_pod("new", "_x30 1x30"),
         ],
         [
             ("38m", "UnionDPGPUFaultWatcherUnavailable", []),

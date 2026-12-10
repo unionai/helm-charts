@@ -496,12 +496,21 @@ The watcher runs on union 2026.9.7 and later. Quarantine needs union 2026.12.3 o
 later, the first release whose operator has the controller, and the render fails for
 an older release tag. Both need the cluster permissions that `singleNamespace` (the default) and
 `config.operator.disableClusterPermissions` take away, so the render fails with either.
+Quarantine also needs the operator on its own service account, since the controller
+may patch any node and on the shared `union-system` account every workload that runs
+on it would get that grant. So the render fails with `commonServiceAccount.enabled`
+unless `operator.serviceAccount.create` is false. Splitting the accounts gives each
+component its own account, and each needs its own cloud identity binding first (see
+[docs/rbac/](docs/rbac/README.md)).
 
 ```yaml
 gpuFaultWatcher:
   enabled: true
 # The watcher and quarantine need cluster permissions.
 singleNamespace: false
+# Quarantine needs the operator on its own service account.
+commonServiceAccount:
+  enabled: false
 config:
   gpuQuarantine:
     enabled: true
@@ -588,10 +597,10 @@ whichever of the two features are on:
 | `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes. | Check the GPU. With quarantine enforcing, the node is already out of scheduling unless the cap was reached. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
-| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more watchers were unavailable than there are nodes created in the last 10 minutes, so some GPU node at least 10 minutes old had no ready watcher and faults there go unreported, or kube-state-metrics reported no watcher DaemonSet. Nodes still coming up do not page. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=gpufaultwatcher`. |
+| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more watchers were unavailable than there are GPU nodes (nodes with a watcher pod) created in the last 10 minutes, so some GPU node at least 10 minutes old had no ready watcher and faults there go unreported, or kube-state-metrics reported no watcher DaemonSet. Nodes still coming up do not page. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=gpufaultwatcher`. |
 
-The alerts read `kube_node_status_condition`, `kube_node_created`, `kube_node_info` and
-`kube_daemonset_status_number_unavailable` from kube-state-metrics,
+The alerts read `kube_node_status_condition`, `kube_node_created`, `kube_node_info`,
+`kube_pod_info` and `kube_daemonset_status_number_unavailable` from kube-state-metrics,
 `union_gpufaultwatcher_last_fault_timestamp_seconds` from the watcher, and
 `union_gpuquarantine_node_quarantined` and `union_gpuquarantine_held_nodes` from the
 operator. With

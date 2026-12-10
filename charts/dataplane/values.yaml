@@ -729,7 +729,9 @@ config:
     # permissions, so this needs singleNamespace false. It also needs an operator image
     # that includes the controller: the operator rejects config keys it does not know,
     # so an older image fails to start. The render fails when image.union.tag, or the
-    # chart appVersion, is a release older than the controller.
+    # chart appVersion, is a release older than the controller. The controller patches
+    # any node, so with the chart's RBAC it also needs commonServiceAccount.enabled
+    # false, to keep that grant off the workloads that share union-system.
     enabled: false
     # -- Report what would be quarantined, as node events and metrics, without
     # tainting or cordoning. On by default because nodes that latched GPUXidCritical
@@ -2312,7 +2314,9 @@ gpuFaultWatcher:
   maxUnavailable: 25%
   # -- Existing PriorityClass to run the watcher at. Empty runs it at a class the chart
   # creates with preemptionPolicy Never, so on a full node it waits rather than
-  # evicting a task.
+  # evicting a task. A class of your own should also set preemptionPolicy Never:
+  # one that may preempt lets the watcher evict a task from a GPU node that is out of
+  # room or pod slots.
   priorityClassName: ""
   priorityClass:
     # -- Value of the chart's class. It schedules the watcher ahead of ordinary pods
@@ -2615,8 +2619,8 @@ prometheus:
   # on the subchart. With gpuFaultWatcher.enabled the kube-state-metrics job also keeps
   # the DaemonSet series the GPU faults dashboard's watcher availability panel reads,
   # and kube_node_created for UnionDPGPUFaultWatcherUnavailable. With
-  # config.gpuQuarantine.enabled the union-services job labels the operator's metrics
-  # with their namespace, which the GPU faults dashboard filters on.
+  # config.gpuQuarantine.enabled the union-services job labels the operator's GPU
+  # quarantine metrics with their namespace, which the GPU faults dashboard filters on.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -2691,10 +2695,15 @@ prometheus:
         - source_labels: [__meta_kubernetes_endpoint_port_name]
           regex: debug
           action: keep
-        {{- if include "gpuQuarantine.enabled" . }}
-        - source_labels: [__meta_kubernetes_namespace]
+      {{- if include "gpuQuarantine.enabled" . }}
+      metric_relabel_configs:
+        # GPU quarantine series without a namespace get the release namespace, the
+        # only one this job discovers.
+        - source_labels: [__name__, namespace]
+          regex: "union_gpuquarantine_.+;"
           target_label: namespace
-        {{- end }}
+          replacement: {{ .Release.Namespace }}
+      {{- end }}
     # API server metrics, as the managed dataplanes scrape them: object counts and
     # request rates for the resources Union drives. Discovers each API server endpoint
     # behind the default/kubernetes Service, so counters from different API servers
