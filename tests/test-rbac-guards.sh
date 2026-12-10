@@ -708,6 +708,54 @@ expect-refusal "an account declaration after an inline YAML document marker is c
   "ServiceAccount \"extra-account\" in namespace \"${NAMESPACE}\" conflicts with ServiceAccount \"extra-account\"" \
   --values "${extra_accounts}" --set uvolMountBroker.serviceAccount.name=extra-account
 
+typed_accounts="${WORK_DIR}/uvol-broker-typed-accounts.yaml"
+cat >"${typed_accounts}" <<'YAML'
+extraObjects:
+  - apiVersion: v1
+    kind: List
+    items:
+      - apiVersion: v1
+        kind: ServiceAccountList
+        items:
+          - metadata:
+              name: typed-list-account
+          - metadata:
+              name: typed-list-other-namespace
+              namespace: elsewhere
+  - apiVersion: v1
+    kind: PodList
+    items:
+      - metadata:
+          name: typed-list-pod
+        spec:
+          serviceAccountName: typed-list-pod-account
+          containers:
+            - name: test
+              image: docker.io/library/busybox
+  - apiVersion: serving.knative.dev/v1
+    kind: ServiceList
+    items:
+      - metadata:
+          name: typed-list-service
+        spec:
+          template:
+            spec:
+              serviceAccountName: typed-list-service-account
+              containers:
+                - image: docker.io/library/busybox
+YAML
+expect-refusal "a ServiceAccountList entry inherits its kind and uses the release namespace by default" \
+  "ServiceAccount \"typed-list-account\" in namespace \"${NAMESPACE}\" conflicts with ServiceAccount \"typed-list-account\"" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-account
+expect-refusal "a PodList entry can use a pre-created account" \
+  "ServiceAccount \"typed-list-pod-account\" in namespace \"${NAMESPACE}\" conflicts with Pod \"typed-list-pod\"" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-pod-account
+expect-refusal "a Knative ServiceList entry inherits its API version" \
+  "ServiceAccount \"typed-list-service-account\" in namespace \"${NAMESPACE}\" conflicts with Service \"typed-list-service\"" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-service-account
+expect-render "the same account name in a typed list is allowed in another namespace" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-other-namespace
+
 bad_extra="${WORK_DIR}/uvol-broker-bad-extra.yaml"
 cat >"${bad_extra}" <<'YAML'
 extraObjects:
@@ -743,6 +791,7 @@ function expect-broker-inventory {
 
 expect-broker-inventory "Prometheus and optional dependencies" \
   "prometheus,prometheus/alertmanager,prometheus/kube-state-metrics,prometheus/prometheus-node-exporter,prometheus/prometheus-pushgateway,fluentbit,knative-operator,ingress-nginx,metrics-server,dcgm-exporter,opencost" \
+  --values "${typed_accounts}" \
   --set commonServiceAccount.enabled=false,nodeobserver.enabled=true \
   --set prometheus.alertmanager.enabled=true,prometheus.prometheus-node-exporter.enabled=true,prometheus.prometheus-pushgateway.enabled=true \
   --set knative-operator.enabled=true,ingress-nginx.enabled=true,ingress-nginx.defaultBackend.enabled=true \

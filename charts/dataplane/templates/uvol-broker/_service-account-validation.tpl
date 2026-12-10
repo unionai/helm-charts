@@ -5,14 +5,18 @@
 {{- define "uvolBroker.checkServiceAccountManifest" -}}
 {{- $object := .object -}}
 {{- if and (kindIs "map" $object) $object.kind -}}
-  {{- if eq $object.kind "List" -}}
-    {{- range $object.items -}}
-      {{- include "uvolBroker.checkServiceAccountManifest" (dict "object" . "namespace" $.namespace "account" $.account) -}}
+  {{- $kind := $object.kind -}}
+  {{- if and (hasSuffix "List" $kind) (kindIs "slice" $object.items) -}}
+    {{- range $item := $object.items -}}
+      {{/* Kubernetes leaves type metadata out of typed list items. */}}
+      {{- if and (ne $kind "List") (kindIs "map" $item) (not $item.kind) (not $item.apiVersion) -}}
+        {{- $item = merge (dict "kind" (trimSuffix "List" $kind) "apiVersion" $object.apiVersion) $item -}}
+      {{- end -}}
+      {{- include "uvolBroker.checkServiceAccountManifest" (dict "object" $item "namespace" $.namespace "account" $.account) -}}
     {{- end -}}
   {{- else -}}
     {{- $metadata := $object.metadata | default dict -}}
     {{- if eq ($metadata.namespace | default .namespace) .namespace -}}
-      {{- $kind := $object.kind -}}
       {{- $podSpec := dict -}}
       {{- if has $kind (list "Pod" "Prometheus" "PrometheusAgent" "Alertmanager" "ThanosRuler") -}}
         {{- $podSpec = $object.spec | default dict -}}

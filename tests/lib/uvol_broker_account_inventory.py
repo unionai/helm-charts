@@ -11,8 +11,14 @@ def objects(docs):
     for doc in docs:
         if not doc:
             continue
-        if doc["kind"] == "List":
-            yield from objects(doc["items"])
+        kind = doc["kind"]
+        items = doc.get("items")
+        if kind.endswith("List") and isinstance(items, list):
+            inferred = {"kind": kind.removesuffix("List"), "apiVersion": doc["apiVersion"]}
+            for item in items:
+                if kind != "List" and not (item.get("kind") or item.get("apiVersion")):
+                    item = item | inferred
+                yield from objects([item])
         else:
             yield doc
 
