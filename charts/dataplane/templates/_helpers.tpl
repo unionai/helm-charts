@@ -408,7 +408,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "uvolBroker.serviceAccountName" -}}
 {{- $serviceAccount := .Values.uvolMountBroker.serviceAccount | default dict -}}
 {{- $name := $serviceAccount.name | default (include "uvolBroker.defaultName" .) -}}
-{{- if or (eq $name "default") (and (include "useCommonServiceAccount" .) (eq $name (include "common.serviceAccountName" .))) -}}
+{{- if or
+  (eq $name "default")
+  (and (include "singleNamespace" .) (eq $name "union"))
+  (and (include "useCommonServiceAccount" .) (eq $name (include "common.serviceAccountName" .))) -}}
 {{- fail "uvolMountBroker.serviceAccount.name must identify a dedicated broker ServiceAccount" -}}
 {{- end -}}
 {{- $name -}}
