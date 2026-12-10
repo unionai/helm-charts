@@ -2613,7 +2613,10 @@ prometheus:
   # discovery reads yourself, in that namespace. To filter kube-state-metrics
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
   # on the subchart. With gpuFaultWatcher.enabled the kube-state-metrics job also keeps
-  # the DaemonSet series the GPU faults dashboard's watcher availability panel reads.
+  # the DaemonSet series the GPU faults dashboard's watcher availability panel reads,
+  # and kube_node_created for UnionDPGPUFaultWatcherUnavailable. With
+  # config.gpuQuarantine.enabled the union-services job labels the operator's metrics
+  # with their namespace, which the GPU faults dashboard filters on.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -2632,7 +2635,7 @@ prometheus:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (.Values.gpuFaultWatcher | default dict).enabled }}|kube_daemonset_status_(desired_number_scheduled|number_ready){{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (.Values.gpuFaultWatcher | default dict).enabled }}|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created{{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"
@@ -2688,6 +2691,10 @@ prometheus:
         - source_labels: [__meta_kubernetes_endpoint_port_name]
           regex: debug
           action: keep
+        {{- if include "gpuQuarantine.enabled" . }}
+        - source_labels: [__meta_kubernetes_namespace]
+          target_label: namespace
+        {{- end }}
     # API server metrics, as the managed dataplanes scrape them: object counts and
     # request rates for the resources Union drives. Discovers each API server endpoint
     # behind the default/kubernetes Service, so counters from different API servers

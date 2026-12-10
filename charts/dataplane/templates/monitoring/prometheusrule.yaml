@@ -170,21 +170,29 @@ spec:
         # only when, for 30m, there were more unavailable watchers than nodes created in
         # the last 10m. A fleet that keeps adding GPU nodes then does not page, and at
         # least one watcher was missing for 30m on a node at least 10m old. Every node
-        # counts toward that, not only GPU nodes, which errs quiet.
+        # counts toward that, not only GPU nodes, which errs quiet. It also fires when
+        # kube-state-metrics reports no watcher DaemonSet at all, as after the DaemonSet
+        # was deleted; one with no GPU nodes to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
-            max by (namespace, daemonset) (
-              kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-gpufaultwatcher"}
+            (
+              max by (namespace, daemonset) (
+                kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-gpufaultwatcher"}
+              )
+              > on() group_left()
+              (count(max by (node) (kube_node_created) > time() - 600) or vector(0))
             )
-            > on() group_left()
-            (count(max by (node) (kube_node_created) > time() - 600) or vector(0))
+            or
+            absent(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-gpufaultwatcher"})
           for: 30m
           labels:
             severity: warning
           annotations:
-            summary: "{{ "{{" }} $value {{ "}}" }} GPU node(s) without a ready GPU fault watcher for 30m"
+            summary: "GPU nodes without a ready GPU fault watcher for 30m"
             description: >-
-              GPU faults on these nodes are not reported and do not set GPUXidCritical.
+              For 30 minutes some GPU node at least 10 minutes old had no ready GPU fault
+              watcher, or kube-state-metrics reported no union-gpufaultwatcher DaemonSet.
+              GPU faults on those nodes are not reported and do not set GPUXidCritical.
               The watcher requests no resources and never preempts, so the usual causes are
               eviction under memory pressure, a node at its pod limit leaving the pod
               Pending, or a crash loop. Find the node with kubectl get pods -n
@@ -194,8 +202,9 @@ spec:
 
         # A held node carries the quarantine taint without a true GPUXidCritical
         # condition. Each node is timed on its own, so nodes held one after another do
-        # not add up to an hour. The operator's held count must agree, so a gap in
-        # kube-state-metrics does not make every quarantined node look held.
+        # not add up to an hour. kube-state-metrics must still report the node, which it
+        # does with all of the node's conditions, so a node it stops reporting does not
+        # look held, and the operator's held count must agree.
         - alert: UnionDPGPUQuarantineHeld
           expr: |
             (
@@ -203,6 +212,8 @@ spec:
               unless on(node)
               max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} == 1)
             )
+            and on(node)
+            max by (node) (kube_node_info)
             and on(namespace)
             (max by (namespace) (union_gpuquarantine_held_nodes) > 0)
           for: 1h

@@ -2,7 +2,8 @@
 RBAC cannot scope nodes/status or events to one node, so a watcher token taken from any
 GPU node could rewrite every node's conditions or record events that claim to come from
 another node. These policies hold the watcher to the node its token is bound to: it may
-write the status of that node only, and record only events whose reporter is that node.
+write the status of that node only, and create or update only events whose reporter is
+that node, before and after the update.
 The event check reads the reporter fields, not the event's target, since admission
 cannot look up the node of the pod an event is about. A token from one node can still
 record an event about a pod on another node, reported from its own node.
@@ -88,6 +89,12 @@ spec:
     expression: 'has(object.reportingInstance) ? object.reportingInstance : ""'
   - name: host
     expression: 'has(object.source) && has(object.source.host) ? object.source.host : ""'
+  # On an UPDATE the event's reporter can change, so the stored event must also have
+  # been reported from the token's node. oldObject is null on a CREATE.
+  - name: oldInstance
+    expression: 'oldObject != null && has(oldObject.reportingInstance) ? oldObject.reportingInstance : ""'
+  - name: oldHost
+    expression: 'oldObject != null && has(oldObject.source) && has(oldObject.source.host) ? oldObject.source.host : ""'
   validations:
   - expression: >-
       variables.node != "" &&
@@ -102,6 +109,18 @@ spec:
       " may only record events reported from that node, not from reporting instance " +
       (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
       (variables.host != "" ? variables.host : "(none)")
+    reason: Forbidden
+  - expression: >-
+      request.operation != "UPDATE" ||
+      ((variables.oldInstance != "" || variables.oldHost != "") &&
+      variables.oldInstance in ["", variables.node] &&
+      variables.oldHost in ["", variables.node])
+    message: the GPU fault watcher may only update events reported from the node it runs on
+    messageExpression: >-
+      "the GPU fault watcher on " + (variables.node != "" ? variables.node : "(no node)") +
+      " may only update events reported from that node, not one from reporting instance " +
+      (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
+      (variables.oldHost != "" ? variables.oldHost : "(none)")
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

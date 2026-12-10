@@ -528,10 +528,10 @@ fails when they are missing. An older operator crashloops on the gpuQuarantine
 section, so the render also fails for a release tag below the minimum (pre-releases
 of the minimum pass). Other tags, such as a commit SHA, are not checked. The section
 in config.configOverrides would skip these checks and the RBAC, so the render fails
-with it there. enabled must be a YAML boolean, since a quoted "false" is truthy.
+with it there, read after templating as the operator ConfigMap renders it. enabled must be a YAML boolean, since a quoted "false" is truthy.
 */}}
 {{- define "gpuQuarantine.enabled" -}}
-{{- if hasKey (.Values.config.configOverrides | default dict) "gpuQuarantine" -}}
+{{- if hasKey (fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .)) "gpuQuarantine" -}}
 {{- fail "config.configOverrides.gpuQuarantine is not supported: set GPU quarantine in config.gpuQuarantine, so the chart checks the operator version and cluster permissions and grants the controller its RBAC" -}}
 {{- end -}}
 {{- $enabled := .Values.config.gpuQuarantine.enabled -}}

@@ -387,6 +387,10 @@ class GpuFaultWatcherTest(unittest.TestCase):
         validation = events["validations"][0]["expression"]
         for field in ("variables.instance", "variables.host"):
             self.assertIn(field, validation)
+        # An update must also leave alone events reported from another node.
+        update = events["validations"][1]["expression"]
+        for field in ("variables.oldInstance", "variables.oldHost"):
+            self.assertIn(field, update)
         # A token that names no node is refused, not let through.
         for name in names:
             with self.subTest(name=name):
@@ -476,6 +480,10 @@ class GpuQuarantineTest(unittest.TestCase):
                 values = {"config": {"configOverrides": {"gpuQuarantine": gpu_quarantine}}}
                 stderr = render(values, success=False)
                 self.assertIn("config.configOverrides.gpuQuarantine is not supported", stderr)
+        # The ConfigMap templates the overrides, so a key that templating produces counts.
+        templated = {"config": {"configOverrides": {'{{ print "gpuQuarantine" }}': {}}}}
+        stderr = render(templated, success=False)
+        self.assertIn("config.configOverrides.gpuQuarantine is not supported", stderr)
 
     def test_notes_warn_when_the_chart_grants_the_operator_no_rbac(self):
         byo = {**QUARANTINE, "operator": {"serviceAccount": {"create": False}}}
@@ -575,8 +583,8 @@ class GpuMonitoringTest(unittest.TestCase):
         self.assertEqual(keep["regex"], "gpufaultwatcher")
         self.assertIsNone(scrape_jobs({**WATCHER, "prometheus": {"enabled": False}}))
 
-    def test_embedded_prometheus_keeps_the_kube_state_metrics_the_dashboard_reads(self):
-        docs = render(WATCHER)
+    def test_embedded_prometheus_keeps_the_kube_state_metrics_the_dashboard_and_alerts_read(self):
+        docs = render({**WATCHER, **ALERTING})
         config = find(docs, "ConfigMap", "gpu-test-prometheus")
         prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
         job = next(j for j in prometheus["scrape_configs"] if j["job_name"] == "kube-state-metrics")
@@ -590,11 +598,25 @@ class GpuMonitoringTest(unittest.TestCase):
             for panel in dashboard(docs)["panels"]
             for target in panel.get("targets", [])
         ]
+        exprs += [rule["expr"] for rule in gpu_alerts(docs).values()]
         metrics = {m for expr in exprs for m in re.findall(r"\bkube_[a-z_]+", expr)}
-        self.assertIn("kube_daemonset_status_number_ready", metrics)
+        self.assertTrue({"kube_daemonset_status_number_ready", "kube_node_created"} <= metrics)
         for metric in metrics:
             with self.subTest(metric=metric):
                 self.assertRegex(metric, f"^(?:{keep['regex']})$")
+
+    def test_embedded_prometheus_labels_operator_metrics_with_the_namespace_for_quarantine(self):
+        # The dashboard's quarantine panels filter on namespace.
+        def union_services(values):
+            config = find(render(values), "ConfigMap", "gpu-test-prometheus")
+            prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
+            return next(
+                j for j in prometheus["scrape_configs"] if j["job_name"] == "union-services"
+            )
+
+        label = {"source_labels": ["__meta_kubernetes_namespace"], "target_label": "namespace"}
+        self.assertIn(label, union_services(QUARANTINE)["relabel_configs"])
+        self.assertNotIn(label, union_services(WATCHER)["relabel_configs"])
 
     def test_operator_metrics_port_is_scraped_for_quarantine(self):
         docs = render(QUARANTINE)
@@ -631,6 +653,12 @@ class GpuNodesApiTest(unittest.TestCase):
         self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
         pods = find(docs, "ClusterRole", "union-proxy-work-ns-cluster-read")
         self.assertTrue({"list", "watch"} <= rules_for(pods, "pods"))
+
+    def test_proxy_node_rule_flag_must_be_a_boolean(self):
+        values = {"singleNamespace": False, "proxy": {"gpuNodes": {"enabled": "false"}}}
+        self.assertIn(
+            "proxy.gpuNodes.enabled must be a YAML boolean", render(values, success=False)
+        )
 
     def test_single_namespace_proxy_gets_no_node_rule(self):
         docs = render({"singleNamespace": True})
@@ -760,6 +788,18 @@ PROMTOOL_CASES = [
         ],
         [("40m", "UnionDPGPUFaultWatcherUnavailable", [])],
     ),
+    # kube-state-metrics reports no watcher DaemonSet, as after it was deleted.
+    (
+        [{"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x40"}],
+        [
+            ("25m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "35m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
     # Prometheus starts with no history and a watcher already unavailable: the alert
     # still waits the full 30 minutes.
     (
@@ -841,6 +881,8 @@ PROMTOOL_CASES = [
                 "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="b"}',
                 "values": "_x30 1x11 0x89",
             },
+            {"series": 'kube_node_info{node="a"}', "values": "1x130"},
+            {"series": 'kube_node_info{node="b"}', "values": "_x30 1x100"},
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
                 "values": "0x10 1x30 2x9 1x80",
@@ -856,14 +898,39 @@ PROMTOOL_CASES = [
             ("105m", "UnionDPGPUQuarantineHeld", [fired(node="b")]),
         ],
     ),
-    # kube-state-metrics loses the condition of a quarantined node whose fault is still
-    # current, but the operator counts no held node, so nothing fires.
+    # kube-state-metrics stops reporting node c, whose fault is still current, while
+    # node d is held. Only d fires: c's missing condition is no evidence it cleared.
     (
         [
             {
                 "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="c", reason="Xid79"}',
                 "values": "1x90",
             },
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="d", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="d"}',
+                "values": "0x90",
+            },
+            {"series": 'kube_node_info{node="d"}', "values": "1x90"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "1x90",
+            },
+        ],
+        [("75m", "UnionDPGPUQuarantineHeld", [fired(node="d")])],
+    ),
+    # The operator counts no held node, so a node kube-state-metrics reports without a
+    # true condition does not fire either.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="e", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {"series": 'kube_node_info{node="e"}', "values": "1x90"},
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
                 "values": "0x90",
@@ -876,8 +943,9 @@ PROMTOOL_CASES = [
 
 # At 150m over a 1h range: a fault from long before, one on a node replaced within
 # the range, a new one, one more on an old series, Xid and SXid faults with the same
-# code, a new series that never counted a fault, and a new series that counts five
-# faults, restarts in place and counts one more with the same labels.
+# code, a new series that never counted a fault, a new series that counts five
+# faults, restarts in place and counts one more with the same labels, and a new series
+# scraped once before its node went.
 FAULT_TABLE_SERIES = [
     faults("old", "1x180"),
     faults("replaced", "_x100 1x10 stale"),
@@ -887,6 +955,7 @@ FAULT_TABLE_SERIES = [
     faults("both-kinds", "_x120 1x60", kind="sxid"),
     faults("zero", "_x120 0x60"),
     faults("restarted", "_x100 1+1x4 5x5 stale _x4 1x40"),
+    faults("single-scrape", "_x140 1 stale"),
 ]
 FAULT_TABLE_ROWS = [
     ("replaced", "xid", 1),
@@ -898,6 +967,7 @@ FAULT_TABLE_ROWS = [
     # The last count plus the five before the restart, which increase() extrapolates
     # by half a scrape interval over the 50 minutes the series was sampled.
     ("restarted", "xid", 1 + 5 * 91 / 90),
+    ("single-scrape", "xid", 1),
 ]
 
 
