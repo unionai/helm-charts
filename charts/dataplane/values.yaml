@@ -2041,11 +2041,8 @@ imagePrewarm:
     repository: public.ecr.aws/aws-cli/aws-cli
     tag: 2.36.49
 
-# -- nodeobserver contains the configuration information for the node observer service.
+# -- CSI node driver for Union Volumes.
 uvolMountBroker:
-  openShift:
-    # -- Create a dedicated ServiceAccount and SCC for the standalone broker.
-    enabled: false
   # -- Enable the uvol mount broker DaemonSet: a CSI node driver that premounts
   # FUSE channels and hands the fds to unprivileged in-pod clients, so task pods
   # mount versioned Volumes with no CAP_SYS_ADMIN, no /dev/fuse and no hostPath.
@@ -2055,6 +2052,37 @@ uvolMountBroker:
   # privileged (host root, CAP_SYS_ADMIN, /dev/fuse) — set false to leave it
   # off a cluster that will not use Volumes.
   enabled: true
+  # @schema
+  # type: object
+  # properties:
+  #   name: {type: string}
+  # @schema
+  serviceAccount:
+    # -- Dedicated broker ServiceAccount. Leave empty for <release>-uvol-broker.
+    name: ""
+  # @schema
+  # type: object
+  # properties:
+  #   enabled: {type: boolean}
+  #   securityContextConstraints:
+  #     type: object
+  #     properties:
+  #       create: {type: boolean}
+  #       name: {type: string}
+  #       existingName: {type: string}
+  #       pinRequiredSCC: {type: boolean}
+  # @schema
+  openShift:
+    # -- Render the broker's OpenShift SCC admission wiring.
+    enabled: false
+    securityContextConstraints:
+      create: true
+      # -- Name of the chart-managed SCC. Leave empty for <release>-uvol-broker.
+      name: ""
+      # -- Pre-created SCC to use. Takes precedence over create and name.
+      existingName: ""
+      # -- Require the selected SCC on broker pods.
+      pinRequiredSCC: true
   # -- CSI driver name. Task pods reference this exact string, so changing it
   # requires the same change on the client side — leave it alone unless you know
   # you need to.

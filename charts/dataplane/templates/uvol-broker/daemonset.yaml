@@ -16,9 +16,16 @@ Its own DaemonSet rather than a container in union-nodeobserver, because:
     be listed in nodeobserver.config.criticalDaemonSets, so the node stays
     tainted until /readyz reports kubelet has actually registered the driver.
 
-Opt-in: disabled by default; enable per cluster with uvolMountBroker.enabled.
+The OpenShift overlay disables the broker. Set uvolMountBroker.enabled to opt in.
 */}}
 {{- if .Values.uvolMountBroker.enabled }}
+{{- $annotations := mergeOverwrite (dict) (.Values.uvolMountBroker.podAnnotations | default dict) (.Values.additionalPodAnnotations | default dict) }}
+{{- if (include "uvolBroker.openShiftEnabled" .) }}
+  {{- $scc := .Values.uvolMountBroker.openShift.securityContextConstraints | default dict }}
+  {{- if (dig "pinRequiredSCC" true $scc) }}
+    {{- $_ := set $annotations "openshift.io/required-scc" (include "uvolBroker.openShiftSccName" .) }}
+  {{- end }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -42,23 +49,17 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.uvolMountBroker.profilerPort | quote }}
         prometheus.io/path: /metrics
-        {{- with .Values.uvolMountBroker.podAnnotations }}
+        {{- with $annotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
-        {{- include "global.podAnnotations" . | nindent 8 }}
-        {{- if .Values.uvolMountBroker.openShift.enabled }}
-        openshift.io/required-scc: {{ include "uvolBroker.openShiftName" . | quote }}
         {{- end }}
       labels:
         platform.union.ai/zone: "dataplane"
         {{- include "uvolBroker.selectorLabels" . | nindent 8 }}
         {{- include "dataplane.componentLabel" "uvol-broker" | nindent 8 }}
     spec:
-      # The broker never calls the Kubernetes API.
+      # The account identifies the broker to admission. The broker never calls the Kubernetes API.
+      serviceAccountName: {{ include "uvolBroker.serviceAccountName" . | toYaml }}
       automountServiceAccountToken: false
-      {{- if .Values.uvolMountBroker.openShift.enabled }}
-      serviceAccountName: {{ include "uvolBroker.openShiftName" . }}
-      {{- end }}
       {{- $priorityClassName := include "uvolBroker.priorityClassName" . }}
       {{- if $priorityClassName }}
       priorityClassName: {{ $priorityClassName }}
@@ -147,9 +148,8 @@ spec:
           # Deliberately NOT global.podEnvVars: that block injects control-plane
           # service URLs and a cluster-name secretKeyRef. The broker never talks
           # to the control plane or the Kubernetes API, and giving a privileged
-          # container credentials it cannot use is exactly the confused-deputy
-          # surface the no-ServiceAccount design above exists to avoid. It also
-          # would make this DaemonSet fail to start on a secret it never reads.
+          # container credentials it cannot use also makes startup depend on
+          # a Secret it never reads.
           env:
             - name: KUBE_NODE_NAME
               valueFrom:
