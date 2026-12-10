@@ -114,11 +114,12 @@ spec:
         # restarts with empty storage, and a repeat fault alerts after the watcher restarts.
         # The newest fault per group counts, so an old fault on another GPU cannot hide it.
         # The watcher keeps the gauge in memory, so the 15m lookback holds a recent fault
-        # after the watcher restarts and drops the series.
+        # after the watcher restarts and drops the series. Only this release's watchers
+        # count, so a second dataplane on the same Prometheus routes its own faults.
         - alert: UnionDPGPUFaultDetected
           expr: |
             time() - max by (node, kind, code) (
-              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{severity="critical"}[15m])
+              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[15m])
             ) < 600
           labels:
             severity: warning
@@ -217,11 +218,13 @@ spec:
         # condition. Each node is timed on its own, so nodes held one after another do
         # not add up to an hour. kube-state-metrics must still report the node, which it
         # does with all of the node's conditions, so a node it stops reporting does not
-        # look held, and the operator's held count must agree.
+        # look held, and the operator's held count must agree. The quarantine series come
+        # from this release's namespace only, so a second dataplane on the same Prometheus
+        # cannot raise this release's alert.
         - alert: UnionDPGPUQuarantineHeld
           expr: |
             (
-              max by (namespace, node) (union_gpuquarantine_node_quarantined)
+              max by (namespace, node) (union_gpuquarantine_node_quarantined{namespace="{{ .Release.Namespace }}"})
               unless on(node)
               max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} == 1)
             )

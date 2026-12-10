@@ -42,7 +42,7 @@ PROMTOOL = os.environ.get("PROMTOOL_BIN", "promtool")
 ADMISSION_POLICY_API = "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy"
 
 
-def helm(command, values, *flags):
+def helm(command, values, *flags, chart=CHART):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory) / "base.yaml"
         base.write_text(yaml.safe_dump(BASE_VALUES))
@@ -53,7 +53,7 @@ def helm(command, values, *flags):
                 HELM,
                 command,
                 "gpu-test",
-                str(CHART),
+                str(chart),
                 "--namespace",
                 "union",
                 "-f",
@@ -75,11 +75,13 @@ def install_notes(values):
     return result.stdout.partition("NOTES:")[2]
 
 
-def render(values=None, kube_version="1.32.0", success=True, admission_policy_api=True):
+def render(
+    values=None, kube_version="1.32.0", success=True, admission_policy_api=True, chart=CHART
+):
     flags = ["--kube-version", kube_version, "--api-versions", "monitoring.coreos.com/v1"]
     if admission_policy_api:
         flags += ["--api-versions", ADMISSION_POLICY_API]
-    result = helm("template", values, *flags)
+    result = helm("template", values, *flags, chart=chart)
     if not success:
         assert result.returncode != 0, "Invalid configuration unexpectedly rendered"
         return result.stderr
@@ -438,6 +440,37 @@ class GpuFaultWatcherTest(unittest.TestCase):
         role = find(docs, "ClusterRole", "union-gpufaultwatcher")
         self.assertEqual(rules_for(role, "events"), {"create", "patch"})
 
+    def test_restrict_node_writes_is_on_unless_set_to_false(self):
+        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        # A release upgraded with --reuse-values from a chart without the key has no
+        # value at all, and a null removes the default.
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "dataplane"
+            shutil.copytree(CHART, chart)
+            defaults = chart / "values.yaml"
+            text = defaults.read_text()
+            self.assertEqual(text.count("  restrictNodeWrites: true\n"), 1)
+            defaults.write_text(text.replace("  restrictNodeWrites: true\n", ""))
+            missing = render(WATCHER, "1.30.0", chart=chart)
+        null = render({"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": None}}, "1.30.0")
+        opted_out = render(
+            {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False}}, "1.30.0"
+        )
+        for name in names:
+            with self.subTest(name=name):
+                for docs in (missing, null):
+                    self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+                    self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicyBinding", name))
+                self.assertIsNone(find(opted_out, "ValidatingAdmissionPolicy", name))
+
+    def test_restrict_node_writes_must_be_a_boolean(self):
+        # A quoted "false" is truthy, so it would keep the policies it means to remove.
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                values = {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": value}}
+                stderr = render(values, "1.30.0", success=False)
+                self.assertIn("gpuFaultWatcher.restrictNodeWrites must be a YAML boolean", stderr)
+
 
 class GpuQuarantineTest(unittest.TestCase):
     def test_off_by_default(self):
@@ -736,10 +769,12 @@ class GpuNodesApiTest(unittest.TestCase):
         self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
 
 
-def watcher_series(metric, node, values, gpu="0", kind="xid", instance="watcher-a"):
+def watcher_series(
+    metric, node, values, gpu="0", kind="xid", instance="watcher-a", namespace="union"
+):
     labels = (
         f'severity="critical", node="{node}", kind="{kind}", code="79", gpu="{gpu}", '
-        f'namespace="union", instance="{instance}"'
+        f'namespace="{namespace}", instance="{instance}"'
     )
     return {"series": f"{metric}{{{labels}}}", "values": values}
 
@@ -807,6 +842,12 @@ PROMTOOL_CASES = [
             ),
             ("45m", "UnionDPGPUFaultDetected", []),
         ],
+    ),
+    # A second dataplane on the same Prometheus reports a new fault from its own
+    # namespace. This release does not alert on it.
+    (
+        [last_fault("other-release", "_x10 600x30", namespace="other")],
+        [("15m", "UnionDPGPUFaultDetected", [])],
     ),
     # Prometheus restarted with empty storage while the watcher kept a fault from
     # yesterday: the counter looks new, the gauge has not moved, and nothing fires.
@@ -1082,6 +1123,26 @@ PROMTOOL_CASES = [
                 "values": "1x90",
             },
             {"series": 'kube_node_info{node="e"}', "values": "1x90"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "0x90",
+            },
+        ],
+        [("75m", "UnionDPGPUQuarantineHeld", [])],
+    ),
+    # A second dataplane on the same Prometheus holds node f, and its operator counts
+    # it. This release holds no node, so its alert stays quiet.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="other", pod="leader", node="f", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {"series": 'kube_node_info{node="f"}', "values": "1x90"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="other", pod="leader"}',
+                "values": "1x90",
+            },
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
                 "values": "0x90",
