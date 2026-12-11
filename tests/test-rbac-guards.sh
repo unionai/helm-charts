@@ -593,7 +593,7 @@ function expect-uvol-broker {
   checks=$((checks + 1))
   if render "$@" >"${out}" && (cd "${SCRIPT_DIR}/.." &&
       uv run --quiet python tests/lib/check_uvol_broker.py "${mode}" "${NAMESPACE}" \
-        "${RELEASE}-uvol-broker" "${account}" "${scc}" "${pin}" <"${out}"); then
+        "${RELEASE}" "${account}" "${scc}" "${pin}" <"${out}"); then
     echo "  ok       ${desc}"
   else
     echo "  FAILED   ${desc}"
@@ -628,6 +628,12 @@ expect-uvol-broker "a shared existing SCC takes precedence and retains separate 
   --set uvolMountBroker.openShift.securityContextConstraints.existingName=shared-scc \
   --set uvolMountBroker.openShift.securityContextConstraints.name=ignored-name \
   --set uvolMountBroker.openShift.securityContextConstraints.pinRequiredSCC=false
+expect-uvol-broker "the broker, BuildKit and Kourier have distinct RBAC when sharing the broker's default SCC name" \
+  shared "${uvol_service_account}" "${uvol_service_account}" true \
+  "${uvol_openshift[@]}" --set imageBuilder.enabled=true \
+  --set "imageBuilder.buildkit.openShift.securityContextConstraints.existingName=${uvol_service_account}" \
+  --set "uvolMountBroker.openShift.securityContextConstraints.existingName=${uvol_service_account}" \
+  --set "serving.openShift.kourierGatewayScc.create=false,serving.openShift.kourierGatewayScc.name=${uvol_service_account}"
 expect-refusal "a pre-created SCC needs an explicit existingName" 'existingName is required when create is false' \
   "${uvol_openshift[@]}" --set uvolMountBroker.openShift.securityContextConstraints.create=false
 expect-refusal "the broker cannot use the namespace default account" 'must identify a dedicated broker ServiceAccount' \
