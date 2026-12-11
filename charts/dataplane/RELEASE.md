@@ -1,5 +1,31 @@
 # dataplane — Release Notes
 
+## Unreleased
+
+### DCGM exporter: driver and CUDA version labels, GKE settings
+
+- `dcgm-exporter.customMetrics` adds `DCGM_FI_DRIVER_VERSION` and
+  `DCGM_FI_CUDA_DRIVER_VERSION` as labels. Every series from the exporter now
+  carries the node's driver version and the highest CUDA version that driver
+  supports. The operator proxy reads them for a GPU node that has no GPU
+  Feature Discovery labels.
+- `dcgm-exporter.priorityClassQuota.create` (default true) and `.pods` control the
+  ResourceQuota `union-dcgm-exporter-critical`. Set `create: false` if the
+  namespace already has such a quota or the deployer cannot create ResourceQuotas.
+- The exporter pods get the annotation `union.ai/custom-metrics-revision`.
+  The exporter reads its counters only at start, so the chart increases this
+  value with each counters change, and an upgrade restarts the pods.
+- `values.gcp.yaml` adds the settings the exporter needs on GKE: GPU node
+  affinity, the `nvidia.com/gpu` toleration, the driver mount from
+  `/home/kubernetes/bin/nvidia`, `DCGM_EXPORTER_KUBERNETES_GPU_ID_TYPE=device-name`
+  and `securityContext.privileged`. The exporter stays off by default.
+- With `dcgm-exporter.enabled`, the chart adds the ResourceQuota
+  `union-dcgm-exporter-critical`, scoped to the exporter's priority class
+  (`system-node-critical` by default). GKE rejects pods at a
+  `system-*-critical` class outside `kube-system` without one. Elsewhere the
+  quota never binds.
+- `values.schema.json` declares `dcgm-exporter.securityContext.privileged`.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
