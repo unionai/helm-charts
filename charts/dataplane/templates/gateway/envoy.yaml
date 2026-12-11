@@ -190,6 +190,11 @@ spec:
               mountPath: /etc/apps-tls
               readOnly: true
             {{- end }}
+            {{- if and (include "gateway.lbDataplaneIngress" .) (dig "dataplaneIngress" "tlsSecretName" "" .Values.gateway.publicLoadBalancer) }}
+            - name: dataplane-tls
+              mountPath: /etc/dataplane-tls
+              readOnly: true
+            {{- end }}
       {{- with (merge (dict) ($comp.nodeSelector | default dict) (($.Values.scheduling | default dict).nodeSelector | default dict)) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -219,6 +224,15 @@ spec:
         - name: apps-tls
           secret:
             secretName: {{ .Values.gateway.publicLoadBalancer.tlsSecretName }}
+        {{- end }}
+        {{- if include "gateway.lbDataplaneIngress" . }}
+        {{- with dig "dataplaneIngress" "tlsSecretName" "" .Values.gateway.publicLoadBalancer }}
+        # Certificate for the dataplane hostname (<cluster>.dp.<tenant>), served by
+        # the SNI-matched chain of apps_https:8443. Not created by the chart.
+        - name: dataplane-tls
+          secret:
+            secretName: {{ . }}
+        {{- end }}
         {{- end }}
 ---
 apiVersion: v1

@@ -132,3 +132,37 @@ To add a new backend, add a conditional include block here.
 {{- include "dataproxy.envoyHttpCluster" . }}
 {{- end }}
 {{- end -}}
+
+{{/*
+gateway.lbDataplaneIngress reports (as "true"/"") whether the gateway's load
+balancer also serves the dataplane hostname (<cluster>.dp.<tenant>), next to
+apps. It needs the load balancer itself and the zero_trust dataplane routes.
+*/}}
+{{- define "gateway.lbDataplaneIngress" -}}
+{{- $lb := .Values.gateway.publicLoadBalancer -}}
+{{- if and .Values.zero_trust.enabled (not (dig "enable" true .Values.tunnelService.dataplane)) (not (dig "dataplaneIngress" "enabled" false $lb)) -}}
+{{- fail "tunnelService.dataplane.enable=false takes the dataplane hostname off the tunnel, so it has to be served on the gateway load balancer: set gateway.publicLoadBalancer.dataplaneIngress.enabled=true" -}}
+{{- end -}}
+{{- if dig "dataplaneIngress" "enabled" false $lb -}}
+{{- if not $lb.enabled -}}
+{{- fail "gateway.publicLoadBalancer.dataplaneIngress.enabled requires gateway.publicLoadBalancer.enabled" -}}
+{{- end -}}
+{{- if not .Values.zero_trust.enabled -}}
+{{- fail "gateway.publicLoadBalancer.dataplaneIngress.enabled requires zero_trust.enabled: the dataplane routes only exist in that mode" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Directory the dataplane-hostname certificate is mounted at: its own secret when
+gateway.publicLoadBalancer.dataplaneIngress.tlsSecretName is set, otherwise the
+apps certificate, which then has to cover the dataplane hostname too.
+*/}}
+{{- define "gateway.lbDataplaneIngress.certDir" -}}
+{{- if dig "dataplaneIngress" "tlsSecretName" "" .Values.gateway.publicLoadBalancer -}}
+/etc/dataplane-tls
+{{- else -}}
+/etc/apps-tls
+{{- end -}}
+{{- end }}
