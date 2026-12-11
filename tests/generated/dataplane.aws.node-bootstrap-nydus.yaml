@@ -26,6 +26,27 @@ globalDefault: false
 description: "Priority for the Union uvol mount broker (a node-critical CSI DaemonSet on the task Volume-mount path) so it schedules ahead of task pods and a node's broker is not evicted out from under pods that depend on it to mount Volumes. Uses a custom class rather than a reserved system class (e.g. system-node-critical), which GKE restricts to kube-system."
 
 ---
+# Source: dataplane/templates/dcgm-exporter/resourcequota.yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: union-dcgm-exporter-critical
+  namespace: union
+  labels:
+    app.kubernetes.io/name: dcgm-exporter
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/managed-by: Helm
+spec:
+  hard:
+    pods: "5000"
+  scopeSelector:
+    matchExpressions:
+      - operator: In
+        scopeName: PriorityClass
+        values:
+          - system-node-critical
+
+---
 # Source: dataplane/templates/node-bootstrap/resourcequota.yaml
 apiVersion: v1
 kind: ResourceQuota
@@ -294,6 +315,12 @@ data:
     DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for uncorrectable errors
     DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS,   counter, Number of remapped rows for correctable errors
     DCGM_FI_DEV_ROW_REMAP_FAILURE,           gauge,   Whether remapping of rows has failed
+    
+    # Static configuration. Each one is a label on the other metrics, not a series.
+    # The operator proxy reads them for a GPU node that has no GPU Feature
+    # Discovery labels.
+    DCGM_FI_DRIVER_VERSION,      label, Driver version
+    DCGM_FI_CUDA_DRIVER_VERSION, label, Highest CUDA version the driver supports
     
     # DCP metrics
     DCGM_FI_PROF_GR_ENGINE_ACTIVE,   gauge, Ratio of time the graphics engine is active.

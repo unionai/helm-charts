@@ -1,0 +1,30 @@
+{{- /*
+The dcgm-exporter subchart runs its DaemonSet at system-node-critical unless
+dcgm-exporter.priorityClassName names another class. GKE admits pods at
+system-node-critical (or system-cluster-critical) outside kube-system only when
+the namespace holds a ResourceQuota scoped to that class; without one the
+exporter's pods are rejected at admission. Elsewhere it is inert: the pod limit
+is far above any node count, so it never binds.
+*/}}
+{{- $dcgm := index .Values "dcgm-exporter" }}
+{{- $pc := $dcgm.priorityClassName | default "system-node-critical" }}
+{{- if and $dcgm.enabled (has $pc (list "system-node-critical" "system-cluster-critical")) }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: union-dcgm-exporter-critical
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: dcgm-exporter
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  hard:
+    pods: "5000"
+  scopeSelector:
+    matchExpressions:
+      - operator: In
+        scopeName: PriorityClass
+        values:
+          - {{ $pc }}
+{{- end }}

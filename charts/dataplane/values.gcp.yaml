@@ -259,3 +259,49 @@ flytepropeller:
 #     so no node-capacity dashboard ships — accept "No data" for capacity panels.
 #   - etcd storage saturation is managed by GKE and not exposed to the dataplane.
 
+
+# ----------------------------------------------------------------------------
+# Task-level monitoring: DCGM exporter (GPU) on GKE
+# ----------------------------------------------------------------------------
+# Whether the exporter is enabled is a base values.yaml default. These are the
+# settings it needs on GKE when it is enabled. GKE installs the NVIDIA driver on
+# the host under /home/kubernetes/bin/nvidia and does not put the NVIDIA
+# container runtime on the node, so the exporter mounts the driver itself and
+# runs privileged to reach the GPU devices. The lists replace the base defaults,
+# so they repeat what the base keeps.
+dcgm-exporter:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: cloud.google.com/gke-accelerator
+                operator: Exists
+  # GKE taints the nodes of a GPU node pool with nvidia.com/gpu=present.
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+  extraHostVolumes:
+    - name: nvidia-install-dir-host
+      hostPath: /home/kubernetes/bin/nvidia
+  extraVolumeMounts:
+    # The counters list (customMetrics), as the subchart mounts it by default.
+    - name: exporter-metrics-volume
+      mountPath: /etc/dcgm-exporter/default-counters.csv
+      subPath: default-counters.csv
+    - name: nvidia-install-dir-host
+      mountPath: /usr/local/nvidia
+  extraEnv:
+    - name: LD_LIBRARY_PATH
+      value: /usr/local/nvidia/lib64
+    # GKE's device plugin names GPUs by device name (nvidia0), not by UUID, so the
+    # exporter maps GPUs to pods by device name.
+    # Ref: https://github.com/NVIDIA/dcgm-exporter/issues/27#issuecomment-978027181
+    - name: DCGM_EXPORTER_KUBERNETES_GPU_ID_TYPE
+      value: "device-name"
+    - name: NVIDIA_MIG_MONITOR_DEVICES
+      value: "all"
+  securityContext:
+    allowPrivilegeEscalation: true
+    privileged: true
