@@ -5616,6 +5616,8 @@ data:
                 sum by (namespace, pod) (kube_pod_container_resource_requests{namespace="{{.Namespace}}",pod=~"{{.PodName}}",resource="memory"})
               ) *
               on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{namespace="{{.Namespace}}",pod=~"{{.PodName}}",phase=~"Pending|Running"} == 1)
+            EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+              sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
             EXECUTION_METRIC_APP_REPLICA_COUNT: |
               sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{.Namespace}}", pod=~"{{.AppName}}.*"} == 1) or vector(0)
             EXECUTION_METRIC_APP_REQUESTS: |
@@ -5654,6 +5656,22 @@ data:
                   name=~"{{.AppName}}",
                   name!=""}
               )[5m:])) by (project, domain, name, le))
+            EXECUTION_METRIC_APP_TPOT_AVG: |
+              sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P50: |
+              histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P90: |
+              histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P95: |
+              histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_AVG: |
+              sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P50: |
+              histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P90: |
+              histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P95: |
+              histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
             EXECUTION_METRIC_CPU_UTILIZATION: |
               (sum by (namespace, pod) (irate(container_cpu_usage_seconds_total{namespace="{{.Namespace}}",pod=~"{{.PodName}}",image!=""}[5m])) /
                 sum by (namespace, pod) (kube_pod_container_resource_requests{namespace="{{.Namespace}}",pod=~"{{.PodName}}",resource="cpu"})) *
@@ -6025,6 +6043,40 @@ data:
         - source_labels: [__meta_kubernetes_pod_name]
           action: replace
           target_label: pod
+    # vLLM/SGLang serving metrics for the app Metrics tab (TTFT, TPOT, tokens/s).
+    # No-op when no app pod carries the union.ai/llm-metrics annotation, which the
+    # operator sets on vLLM/SGLang apps.
+    - job_name: 'app-llm-metrics'
+      scrape_interval: 30s
+      # OpenMetrics lets SGLang escape `sglang:` to `sglang_`, which the allowlist below drops.
+      scrape_protocols: [ PrometheusText0.0.4 ]
+      kubernetes_sd_configs:
+        - role: pod
+          # Cluster-wide only when kube-state-metrics collects every namespace (the
+          # full-privilege overlay), which templates/prometheus/rbac.yaml grants then.
+          namespaces:
+            own_namespace: true
+      relabel_configs:
+        - source_labels: [__meta_kubernetes_pod_annotation_union_ai_llm_metrics]
+          regex: "true"
+          action: keep
+        - source_labels: [__meta_kubernetes_pod_container_name]
+          regex: "queue-proxy"
+          action: drop
+        - source_labels: [__meta_kubernetes_pod_annotation_union_ai_llm_metrics_port, __meta_kubernetes_pod_ip]
+          regex: (\d+);(.+)
+          target_label: __address__
+          replacement: ${2}:${1}
+        - source_labels: [__meta_kubernetes_namespace]
+          target_label: namespace
+        - source_labels: [__meta_kubernetes_pod_name]
+          target_label: pod
+      metrics_path: /metrics
+      metric_relabel_configs:
+        # Only the families the app Metrics tab charts; vLLM exposes ~350 series per model otherwise.
+        - source_labels: [__name__]
+          regex: "(vllm|sglang):(time_to_first_token_seconds|inter_token_latency_seconds|e2e_request_latency_seconds)_(bucket|sum|count)|(vllm|sglang):generation_tokens_total"
+          action: keep
     # DCGM GPU metrics.
     # No-op when dcgm-exporter is not deployed (no pods match the label selector).
     # Only finds dcgm-exporter in the release namespace, where the subchart deploys it;
@@ -9226,7 +9278,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "2d5329bb9925abab60f1416fecda69ce50c6dd245caba2adc22ae961fdc21be5"
+        configChecksum: "9b055e0fb6b6a24cb59742cbe80da88a812fa784ff75c63987031dee857b6120"
         
       labels:
         
@@ -10591,7 +10643,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "2d5329bb9925abab60f1416fecda69ce50c6dd245caba2adc22ae961fdc21be5"
+        configChecksum: "9b055e0fb6b6a24cb59742cbe80da88a812fa784ff75c63987031dee857b6120"
         
       labels:
         
@@ -10731,7 +10783,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "2d5329bb9925abab60f1416fecda69ce50c6dd245caba2adc22ae961fdc21be5"
+        configChecksum: "9b055e0fb6b6a24cb59742cbe80da88a812fa784ff75c63987031dee857b6120"
         
       labels:
         
