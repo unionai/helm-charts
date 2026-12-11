@@ -24,6 +24,9 @@ the stow based options to provide additional configuration flexibility.
       disable_ssl: {{ .Values.storage.disableSSL }}
       endpoint: {{ .Values.storage.endpoint }}
       region: {{ .Values.storage.region }}
+      {{- if eq (toString .Values.storage.s3ForcePathStyle) "false" }}
+      disable_force_path_style: "true"
+      {{- end }}
 {{- with .Values.storage.fastRegistrationURL }}
   signedURL:
     stowConfigOverride:

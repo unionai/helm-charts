@@ -113,6 +113,10 @@ workload identity), which is the leaseworker's service account. GCS needs nothin
 - name: FLYTE_AWS_ENDPOINT
   value: {{ . | quote }}
 {{- end }}
+{{- if eq (toString $storage.s3ForcePathStyle) "false" }}
+- name: FLYTE_AWS_S3_ADDRESSING_STYLE
+  value: "virtual"
+{{- end }}
 {{- end }}
 {{- if or (ne $storage.provider "aws") (eq ($storage.authType | default "") "accesskey") }}
 {{- include "inline-leaseworker.s3KeyEnv" (dict "root" . "accessKey" $storage.accessKey "secretKey" $storage.secretKey) }}

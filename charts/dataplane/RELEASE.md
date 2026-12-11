@@ -1,5 +1,17 @@
 # dataplane — Release Notes
 
+## Unreleased
+
+### Virtual-hosted requests for S3-compatible stores
+
+`storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.
+Before, no template read it, so every Go service sent path-style requests
+whenever `storage.endpoint` was set. With `storage.s3ForcePathStyle: false`, the
+stow config carries `disable_force_path_style: "true"`, and task pods and the
+inline leaseworker get `FLYTE_AWS_S3_ADDRESSING_STYLE=virtual`. This is for
+stores that refuse path-style requests, such as CoreWeave AI Object Storage. The
+default stays `true`, so existing installs render the same.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
