@@ -2989,10 +2989,21 @@ storage:
     projectId: ""
 
 # -- Tunnel-service ingress config consumed by the union-operator's tunnel sidecar.
-# The dataplane ingress is gated by `zero_trust.enabled` (templates evaluate
-# that flag directly); only the origin URL override is configurable here.
+# The dataplane ingress needs `zero_trust.enabled` (templates evaluate that flag
+# directly) and can be kept off the tunnel with `dataplane.enableIngress`.
 tunnelService:
   dataplane:
+    # -- Publish this cluster's dataplane hostname (`<cluster>.dp.<tenant>`)
+    # through the tunnel. Only matters when `zero_trust.enabled` is true. When
+    # false the tunnel stays up for the control plane's calls into the cluster,
+    # but the control plane stops advertising the cluster as directly reachable:
+    # clients fall back to the control-plane host for data access. The
+    # per-cluster apps hostname (`*.apps.<cluster>.dp.<tenant>`) rides on this
+    # ingress and goes away with it. Turning this off does not remove DNS
+    # records created earlier.
+    enableIngress: true
+    # -- Override the in-cluster origin the tunnel forwards dataplane ingress
+    # traffic to.
     originURL: ""
   apps:
     # -- Serve this cluster's apps through the tunnel at all. Covers both the

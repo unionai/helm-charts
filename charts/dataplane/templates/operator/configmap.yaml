@@ -71,13 +71,15 @@ data:
         appIngressOriginURL: "http://kourier-internal"
         {{- end }}
         {{- end }}
-        {{- if .Values.zero_trust.enabled }}
+        {{- if and .Values.zero_trust.enabled (dig "enableIngress" true .Values.tunnelService.dataplane) }}
         enableDataplaneIngress: true
         {{- with .Values.tunnelService.dataplane.originURL }}
         dataplaneIngressOriginURL: {{ . | quote }}
         {{- else }}
         dataplaneIngressOriginURL: "http://{{ include "gateway.fullname" . }}:{{ .Values.gateway.service.httpStaticPort }}"
         {{- end }}
+        {{- else if .Values.zero_trust.enabled }}
+        enableDataplaneIngress: false
         {{- end }}
       {{- if .Values.config.operator.limitNamespace }}
       limitNamespace: {{ tpl (toYaml .Values.config.operator.limitNamespace) $ }}
