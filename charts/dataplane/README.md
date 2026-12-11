@@ -303,6 +303,10 @@ helm upgrade --install unionai-dataplane unionai/dataplane \
 
 This preset enables OpenShift-specific SCC/RBAC for buildkit and Kourier, runs buildkit rootless with a dedicated service account, moves Fluent Bit tail state onto an `emptyDir`, and sets task pods to use `/tmp` as their working directory.
 
+The BuildKit and Kourier SCC Roles and RoleBindings are named `<release>-buildkit-scc` and
+`<release>-kourier-scc`, respectively. When upgrading from a chart that used SCC names for these
+objects, update any external references to the old Role or RoleBinding names.
+
 Namespace-specific OpenShift UID, GID, and SELinux category values are not included in the preset. Set those in the environment-specific values file only when your cluster requires them.
 
 After deployment, validate the BuildKit security context, SCC access, service endpoint, and worker readiness:

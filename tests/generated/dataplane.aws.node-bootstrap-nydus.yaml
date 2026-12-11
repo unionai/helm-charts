@@ -143,6 +143,20 @@ metadata:
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 ---
+# Source: dataplane/templates/uvol-broker/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: release-name-uvol-broker
+  namespace: union
+  labels:
+    app.kubernetes.io/name: uvol-broker
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
 # Source: dataplane/templates/common/auth-secret.yaml
 apiVersion: v1
 kind: Secret
@@ -9572,16 +9586,14 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "10254"
         prometheus.io/path: /metrics
-        
       labels:
         platform.union.ai/zone: "dataplane"
         app.kubernetes.io/name: uvol-broker
         app.kubernetes.io/instance: release-name
         platform.union.ai/component: uvol-broker
     spec:
-      # No ServiceAccount and no token: the broker never calls the Kubernetes
-      # API. A privileged (host root + CAP_SYS_ADMIN) container with no API
-      # credential cannot be turned into a confused deputy for the cluster.
+      # The account identifies the broker to admission. The broker never calls the Kubernetes API.
+      serviceAccountName: release-name-uvol-broker
       automountServiceAccountToken: false
       priorityClassName: release-name-uvol-broker
       tolerations:
@@ -9655,9 +9667,8 @@ spec:
           # Deliberately NOT global.podEnvVars: that block injects control-plane
           # service URLs and a cluster-name secretKeyRef. The broker never talks
           # to the control plane or the Kubernetes API, and giving a privileged
-          # container credentials it cannot use is exactly the confused-deputy
-          # surface the no-ServiceAccount design above exists to avoid. It also
-          # would make this DaemonSet fail to start on a secret it never reads.
+          # container credentials it cannot use also makes startup depend on
+          # a Secret it never reads.
           env:
             - name: KUBE_NODE_NAME
               valueFrom:

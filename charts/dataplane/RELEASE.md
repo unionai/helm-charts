@@ -1,5 +1,21 @@
 # dataplane — Release Notes
 
+## Unreleased
+
+### Dedicated Volume broker identity and OpenShift admission (FAB-539)
+
+The broker now uses a dedicated ServiceAccount with token automount disabled.
+If the broker previously pulled images with credentials inherited from the
+namespace's default ServiceAccount, set the pull secrets in
+`operator.imagePullSecrets` before upgrading.
+
+To opt in on OpenShift, layer `values.openshift.yaml` and set
+`uvolMountBroker.enabled: true`. This profile enables SCC admission wiring
+and disables block mode and shared node cache. Set
+`uvolMountBroker.openShift.securityContextConstraints.existingName` to use a
+pre-created SCC. The chart grants SCC use to the broker account in the release
+namespace and pins broker pods to the selected SCC by default.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new

@@ -586,6 +586,234 @@ expect-manifest "an empty list disables block mode" \
 expect-manifest "in either mode" \
   absent "blockAllow:" --set singleNamespace=false --set-json 'uvolMountBroker.block.allow=[]'
 
+echo "- the uvol broker uses its own tokenless ServiceAccount and scoped OpenShift RBAC"
+function expect-uvol-broker {
+  local desc=$1 mode=$2 account=$3 scc=$4 pin=$5; shift 5
+  local out="${WORK_DIR}/uvol-broker.yaml"
+  checks=$((checks + 1))
+  if render "$@" >"${out}" && (cd "${SCRIPT_DIR}/.." &&
+      uv run --quiet python tests/lib/check_uvol_broker.py "${mode}" "${NAMESPACE}" \
+        "${RELEASE}" "${account}" "${scc}" "${pin}" <"${out}"); then
+    echo "  ok       ${desc}"
+  else
+    echo "  FAILED   ${desc}"
+    failures=$((failures + 1))
+  fi
+}
+
+uvol_openshift=(--values "${CHART}/values.aws.yaml" --values "${CHART}/values.openshift.yaml"
+  --set uvolMountBroker.enabled=true)
+uvol_service_account="${RELEASE}-uvol-broker"
+for single_namespace in true false; do
+  for common_account in true false; do
+    expect-uvol-broker "singleNamespace=${single_namespace}, commonServiceAccount=${common_account}" \
+      managed "${uvol_service_account}" "${uvol_service_account}" true \
+      "${uvol_openshift[@]}" --set "singleNamespace=${single_namespace}" \
+      --set "commonServiceAccount.enabled=${common_account}"
+  done
+done
+
+expect-uvol-broker "without OpenShift, the broker only gets a tokenless account" \
+  kubernetes "${uvol_service_account}" "" false
+expect-uvol-broker "custom names are used consistently and the chart pin wins over generic annotations" \
+  managed custom-uvol-account custom-uvol-scc true \
+  "${uvol_openshift[@]}" --set uvolMountBroker.serviceAccount.name=custom-uvol-account \
+  --set uvolMountBroker.openShift.securityContextConstraints.name=custom-uvol-scc \
+  --set-json 'uvolMountBroker.podAnnotations={"openshift.io/required-scc":"component-override"}' \
+  --set-json 'additionalPodAnnotations={"openshift.io/required-scc":"global-override"}'
+expect-uvol-broker "a shared existing SCC takes precedence and retains separate broker RBAC with pinning off" \
+  existing "${uvol_service_account}" shared-scc false \
+  "${uvol_openshift[@]}" --set imageBuilder.enabled=true \
+  --set imageBuilder.buildkit.openShift.securityContextConstraints.existingName=shared-scc \
+  --set uvolMountBroker.openShift.securityContextConstraints.existingName=shared-scc \
+  --set uvolMountBroker.openShift.securityContextConstraints.name=ignored-name \
+  --set uvolMountBroker.openShift.securityContextConstraints.pinRequiredSCC=false
+expect-uvol-broker "the broker, BuildKit and Kourier have distinct RBAC when sharing the broker's default SCC name" \
+  shared "${uvol_service_account}" "${uvol_service_account}" true \
+  "${uvol_openshift[@]}" --set imageBuilder.enabled=true \
+  --set "imageBuilder.buildkit.openShift.securityContextConstraints.existingName=${uvol_service_account}" \
+  --set "uvolMountBroker.openShift.securityContextConstraints.existingName=${uvol_service_account}" \
+  --set "serving.openShift.kourierGatewayScc.create=false,serving.openShift.kourierGatewayScc.name=${uvol_service_account}"
+expect-refusal "a pre-created SCC needs an explicit existingName" 'existingName is required when create is false' \
+  "${uvol_openshift[@]}" --set uvolMountBroker.openShift.securityContextConstraints.create=false
+expect-refusal "the broker cannot use the namespace default account" 'must identify a dedicated broker ServiceAccount' \
+  --set uvolMountBroker.serviceAccount.name=default
+expect-refusal "the broker cannot use the task account in single-namespace mode" 'must identify a dedicated broker ServiceAccount' \
+  "${uvol_openshift[@]}" --set singleNamespace=true --set uvolMountBroker.serviceAccount.name=union
+expect-refusal "the broker cannot use the active common account" 'must identify a dedicated broker ServiceAccount' \
+  --set commonServiceAccount.enabled=true --set commonServiceAccount.name=shared-account \
+  --set uvolMountBroker.serviceAccount.name=shared-account
+
+echo "- broker ServiceAccount collision checks cover workloads across the Helm release"
+for single_namespace in true false; do
+  for common_account in true false; do
+    expect-refusal "nodeobserver account collision with singleNamespace=${single_namespace}, commonServiceAccount=${common_account}" \
+      "ServiceAccount \"nodeobserver-system\" in namespace \"${NAMESPACE}\" conflicts with DaemonSet \"union-nodeobserver\"" \
+      "${uvol_openshift[@]}" --set "singleNamespace=${single_namespace}" \
+      --set "commonServiceAccount.enabled=${common_account}" \
+      --set nodeobserver.enabled=true,uvolMountBroker.serviceAccount.name=nodeobserver-system
+  done
+done
+expect-refusal "the generated broker account can also collide" \
+  "ServiceAccount \"${uvol_service_account}\" in namespace \"${NAMESPACE}\" conflicts with DaemonSet \"union-nodeobserver\"" \
+  --set "nodeobserver.enabled=true,nodeobserver.serviceAccount.name=${uvol_service_account}"
+expect-refusal "operator account collision without OpenShift" \
+  "ServiceAccount \"operator-system\" in namespace \"${NAMESPACE}\" conflicts with Deployment \"union-operator\"" \
+  --set commonServiceAccount.enabled=false,uvolMountBroker.serviceAccount.name=operator-system
+expect-refusal "BuildKit account collision without OpenShift" \
+  "ServiceAccount \"union-imagebuilder\" in namespace \"${NAMESPACE}\" conflicts with Deployment \"union-operator-buildkit\"" \
+  --set commonServiceAccount.enabled=false,uvolMountBroker.serviceAccount.name=union-imagebuilder
+precreated_prometheus=(--set prometheus.serviceAccounts.server.create=false
+  --set prometheus.serviceAccounts.server.name=precreated-prometheus
+  --set uvolMountBroker.serviceAccount.name=precreated-prometheus)
+expect-refusal "a workload can reuse a pre-created account without rendering its own" \
+  "ServiceAccount \"precreated-prometheus\" in namespace \"${NAMESPACE}\" conflicts with Deployment \"union-operator-prometheus\"" \
+  "${precreated_prometheus[@]}"
+expect-render "the name is available when that dependency is disabled" \
+  "${precreated_prometheus[@]}" --set prometheus.enabled=false
+
+extra_accounts="${WORK_DIR}/uvol-broker-extra-accounts.yaml"
+cat >"${extra_accounts}" <<'YAML'
+extraObjects:
+  - |
+    apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: account-in-another-namespace
+      namespace: elsewhere
+    --- # Objects in a list also participate in the release.
+    apiVersion: v1
+    kind: List
+    items:
+      - apiVersion: v1
+        kind: List
+        items:
+          - apiVersion: batch/v1
+            kind: CronJob
+            metadata:
+              name: account-check-job
+            spec:
+              schedule: "0 0 * * *"
+              jobTemplate:
+                spec:
+                  template:
+                    spec:
+                      serviceAccountName: existing-job-account
+                      restartPolicy: Never
+                      containers:
+                        - name: job
+                          image: docker.io/library/busybox
+    --- {apiVersion: v1, kind: ServiceAccount, metadata: {name: extra-account}}
+YAML
+expect-render "the same account name is available in the release namespace" \
+  --values "${extra_accounts}" --set uvolMountBroker.serviceAccount.name=account-in-another-namespace
+expect-refusal "a CronJob in nested Lists uses the release namespace by default" \
+  "ServiceAccount \"existing-job-account\" in namespace \"${NAMESPACE}\" conflicts with CronJob \"account-check-job\"" \
+  --values "${extra_accounts}" --set uvolMountBroker.serviceAccount.name=existing-job-account
+expect-refusal "an account declaration after an inline YAML document marker is checked" \
+  "ServiceAccount \"extra-account\" in namespace \"${NAMESPACE}\" conflicts with ServiceAccount \"extra-account\"" \
+  --values "${extra_accounts}" --set uvolMountBroker.serviceAccount.name=extra-account
+
+typed_accounts="${WORK_DIR}/uvol-broker-typed-accounts.yaml"
+cat >"${typed_accounts}" <<'YAML'
+extraObjects:
+  - apiVersion: v1
+    kind: List
+    items:
+      - apiVersion: v1
+        kind: ServiceAccountList
+        items:
+          - metadata:
+              name: typed-list-account
+          - metadata:
+              name: typed-list-other-namespace
+              namespace: elsewhere
+  - apiVersion: v1
+    kind: PodList
+    items:
+      - metadata:
+          name: typed-list-pod
+        spec:
+          serviceAccountName: typed-list-pod-account
+          containers:
+            - name: test
+              image: docker.io/library/busybox
+  - apiVersion: serving.knative.dev/v1
+    kind: ServiceList
+    items:
+      - metadata:
+          name: typed-list-service
+        spec:
+          template:
+            spec:
+              serviceAccountName: typed-list-service-account
+              containers:
+                - image: docker.io/library/busybox
+YAML
+expect-refusal "a ServiceAccountList entry inherits its kind and uses the release namespace by default" \
+  "ServiceAccount \"typed-list-account\" in namespace \"${NAMESPACE}\" conflicts with ServiceAccount \"typed-list-account\"" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-account
+expect-refusal "a PodList entry can use a pre-created account" \
+  "ServiceAccount \"typed-list-pod-account\" in namespace \"${NAMESPACE}\" conflicts with Pod \"typed-list-pod\"" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-pod-account
+expect-refusal "a Knative ServiceList entry inherits its API version" \
+  "ServiceAccount \"typed-list-service-account\" in namespace \"${NAMESPACE}\" conflicts with Service \"typed-list-service\"" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-service-account
+expect-render "the same account name in a typed list is allowed in another namespace" \
+  --values "${typed_accounts}" --set uvolMountBroker.serviceAccount.name=typed-list-other-namespace
+
+bad_extra="${WORK_DIR}/uvol-broker-bad-extra.yaml"
+cat >"${bad_extra}" <<'YAML'
+extraObjects:
+  - 'apiVersion: v1, kind: Secret, data: {private-marker'
+YAML
+checks=$((checks + 1))
+if bad_extra_error=$(render --values "${bad_extra}" 2>&1 >/dev/null) ||
+    [[ "${bad_extra_error}" != *'cannot decode manifest from dataplane/templates/common/extra-manifests.yaml'* ||
+       "${bad_extra_error}" == *private-marker* ]]; then
+  echo "  FAILED   a decode error should name the template without including its contents"
+  failures=$((failures + 1))
+else
+  echo "  ok       a decode error names the template without including its contents"
+fi
+
+function expect-broker-inventory {
+  local desc=$1 charts=$2; shift 2
+  local out="${WORK_DIR}/uvol-broker-inventory.yaml"
+  local accounts account
+  if ! render "$@" --set uvolMountBroker.enabled=false >"${out}" ||
+      ! accounts=$(uv run --quiet python "${SCRIPT_DIR}/lib/uvol_broker_account_inventory.py" \
+        "${NAMESPACE}" "${charts}" <"${out}"); then
+    echo "  FAILED   ${desc} inventory render"
+    failures=$((failures + 1))
+    return
+  fi
+  while IFS= read -r account; do
+    expect-refusal "${desc} protects ${account}" \
+      "ServiceAccount \"${account}\" in namespace \"${NAMESPACE}\" conflicts with" \
+      "$@" --set "uvolMountBroker.enabled=true,uvolMountBroker.serviceAccount.name=${account}"
+  done <<<"${accounts}"
+}
+
+expect-broker-inventory "Prometheus and optional dependencies" \
+  "prometheus,prometheus/alertmanager,prometheus/kube-state-metrics,prometheus/prometheus-node-exporter,prometheus/prometheus-pushgateway,fluentbit,knative-operator,ingress-nginx,metrics-server,dcgm-exporter,opencost" \
+  --values "${typed_accounts}" \
+  --set commonServiceAccount.enabled=false,nodeobserver.enabled=true \
+  --set prometheus.alertmanager.enabled=true,prometheus.prometheus-node-exporter.enabled=true,prometheus.prometheus-pushgateway.enabled=true \
+  --set knative-operator.enabled=true,ingress-nginx.enabled=true,ingress-nginx.defaultBackend.enabled=true \
+  --set metrics-server.enabled=true,dcgm-exporter.enabled=true,opencost.enabled=true
+expect-broker-inventory "kube-prometheus-stack and its nested charts" \
+  "monitoring,monitoring/crds,monitoring/grafana,monitoring/kube-state-metrics,monitoring/prometheus-node-exporter,monitoring/prometheus-windows-exporter" \
+  --set prometheus.enabled=false,monitoring.enabled=true,monitoring.crds.enabled=true,monitoring.crds.upgradeJob.enabled=true \
+  --set monitoring.alertmanager.enabled=true \
+  --set monitoring.prometheus.serviceAccount.create=false,monitoring.prometheus.serviceAccount.name=precreated-monitoring-prometheus \
+  --set monitoring.windowsMonitoring.enabled=true,monitoring.thanosRuler.enabled=true \
+  --set monitoring.grafana.imageRenderer.enabled=true,monitoring.prometheusOperator.admissionWebhooks.deployment.enabled=true
+expect-refusal "a dependency extra manifest can claim a pre-created account" \
+  "ServiceAccount \"extra-account\" in namespace \"${NAMESPACE}\" conflicts with Pod \"prometheus-extra\"" \
+  --set-json 'prometheus.extraManifests=["apiVersion: v1\nkind: Pod\nmetadata:\n  name: prometheus-extra\nspec:\n  serviceAccountName: extra-account\n  containers:\n    - name: test\n      image: docker.io/library/busybox"]' \
+  --set uvolMountBroker.serviceAccount.name=extra-account
+
 echo "- the leaseworker and flytepropeller PriorityClasses render in either scope mode"
 expect-manifest "a default install creates the leaseworker's" \
   present "name: union-leaseworker$"
