@@ -3616,6 +3616,18 @@ gateway:
     # Certificate, a corporate CA, ACM sync, …). The default matches the name our
     # terraform renders via the letsencrypt DNS-01 issuer; override for a BYO cert.
     tlsSecretName: dataplane-apps-letsencrypt-tls
+    # Also serve the dataplane hostname (`<cluster>.dp.<tenant>`) on this load
+    # balancer, for clients that reach it directly instead of through the tunnel
+    # (e.g. over a VPN with private DNS for that hostname). Requests are matched
+    # by SNI on the same 443 port and get the same auth, CORS and routes as the
+    # tunnel path. Requires `zero_trust.enabled`. The chart creates no DNS record.
+    dataplaneIngress:
+      # -- Serve the dataplane hostname on the gateway load balancer.
+      enabled: false
+      # -- Secret holding the certificate (tls.crt/tls.key) for the dataplane
+      # hostname. Empty reuses `tlsSecretName`, whose certificate must then also
+      # cover `<cluster>.dp.<tenant>`; the apps wildcard alone does not.
+      tlsSecretName: ""
 
   # -- Union auth integration for the kourier gateway. The gateway Envoy calls the
   # control plane to authenticate app requests (/me) and authorize them. All

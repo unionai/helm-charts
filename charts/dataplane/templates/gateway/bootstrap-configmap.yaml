@@ -173,7 +173,58 @@ data:
             socket_address:
               address: 0.0.0.0
               port_value: 8443
+          {{- if include "gateway.lbDataplaneIngress" . }}
+          # The dataplane chain below is picked by SNI, so the listener has to
+          # read the ClientHello before choosing a chain.
+          listener_filters:
+            - name: envoy.filters.listener.tls_inspector
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector
+          {{- end }}
           filter_chains:
+            {{- if include "gateway.lbDataplaneIngress" . }}
+            # Dataplane ingress over the load balancer. Clients that reach the
+            # load balancer directly (e.g. over a VPN, with private DNS for the
+            # dataplane hostname) land here by SNI. TLS ends here and the request
+            # is handed to dataplane_listener on localhost, so CORS, union-authn
+            # and the dataplane routes are the same ones the tunnel path gets.
+            - filter_chain_match:
+                server_names:
+                  - "{{ include "getClusterName" . }}.dp.{{ include "gateway.host" . }}"
+              transport_socket:
+                name: envoy.transport_sockets.tls
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                  common_tls_context:
+                    # gRPC and Connect streaming clients need HTTP/2.
+                    alpn_protocols: ["h2", "http/1.1"]
+                    tls_certificates:
+                      - certificate_chain:
+                          filename: {{ include "gateway.lbDataplaneIngress.certDir" . }}/tls.crt
+                        private_key:
+                          filename: {{ include "gateway.lbDataplaneIngress.certDir" . }}/tls.key
+              filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: dataplane_https
+                    upgrade_configs:
+                      - upgrade_type: websocket
+                    route_config:
+                      virtual_hosts:
+                        - name: dataplane
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                prefix: "/"
+                              route:
+                                cluster: dataplane_local
+                                timeout: 0s
+                    http_filters:
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+            {{- end }}
             - transport_socket:
                 name: envoy.transport_sockets.tls
                 typed_config:
@@ -257,6 +308,28 @@ data:
                         socket_address:
                           address: kourier-internal
                           port_value: 80
+        {{- end }}
+        {{- if include "gateway.lbDataplaneIngress" . }}
+        # Upstream for the dataplane chain of apps_https: this Envoy's own
+        # dataplane_listener. Speaks whatever the client spoke, so HTTP/2
+        # clients stay on HTTP/2 (cleartext) for the local hop.
+        - name: dataplane_local
+          connect_timeout: 1s
+          type: STATIC
+          load_assignment:
+            cluster_name: dataplane_local
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: 127.0.0.1
+                          port_value: 8888
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              use_downstream_protocol_config:
+                http2_protocol_options: {}
         {{- end }}
         {{- include "gateway.extraClusters" . | nindent 8 }}
     stats_config:
