@@ -1,5 +1,16 @@
 # dataplane — Release Notes
 
+## Unreleased
+
+### GPUs tab read access when the DCGM exporter is on
+
+- With `dcgm-exporter.enabled: true`, the operator proxy's service account gets
+  `list` and `watch` on nodes and on pods in all namespaces (ClusterRole
+  `<namespace>-proxy-cluster-read`). The GPUs tab reads these to show GPU
+  allocation next to the exporter's metrics. Before, a single-namespace dataplane
+  gave this access only by chance, through other components that share the
+  service account. With `dcgm-exporter.enabled: false`, nothing changes.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
