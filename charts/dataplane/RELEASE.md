@@ -9,6 +9,9 @@
   carries the node's driver version and the highest CUDA version that driver
   supports. The operator proxy reads them for a GPU node that has no GPU
   Feature Discovery labels.
+- The exporter pods get the annotation `union.ai/custom-metrics-revision`.
+  The exporter reads its counters only at start, so the chart increases this
+  value with each counters change, and an upgrade restarts the pods.
 - `values.gcp.yaml` adds the settings the exporter needs on GKE: GPU node
   affinity, the `nvidia.com/gpu` toleration, the driver mount from
   `/home/kubernetes/bin/nvidia`, `DCGM_EXPORTER_KUBERNETES_GPU_ID_TYPE=device-name`
