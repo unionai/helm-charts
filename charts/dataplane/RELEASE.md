@@ -9,6 +9,9 @@
   carries the node's driver version and the highest CUDA version that driver
   supports. The operator proxy reads them for a GPU node that has no GPU
   Feature Discovery labels.
+- `dcgm-exporter.priorityClassQuota.create` (default true) and `.pods` control the
+  ResourceQuota `union-dcgm-exporter-critical`. Set `create: false` if the
+  namespace already has such a quota or the deployer cannot create ResourceQuotas.
 - The exporter pods get the annotation `union.ai/custom-metrics-revision`.
   The exporter reads its counters only at start, so the chart increases this
   value with each counters change, and an upgrade restarts the pods.
