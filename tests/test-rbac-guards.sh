@@ -2399,6 +2399,10 @@ union-operator-cluster-read read core nodes list,watch
 union-operator-cluster-read read core nodes get
 union-operator-cluster-read read core pods get,list,watch
 union-operator-cluster-read read - /metrics get
+# The GPUs tab, only with dcgm-exporter.enabled: the operator proxy's node and pod
+# informers are cluster-wide (operator/dataproxy/gpu_node_cache.go).
+union-proxy-cluster-read read core nodes get,list,watch
+union-proxy-cluster-read read core pods get,list,watch
 
 union-nodeobserver-cluster-read read core nodes get
 union-nodeobserver-cluster-read read core pods list
