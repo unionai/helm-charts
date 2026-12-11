@@ -16,6 +16,8 @@ failures=0
 checks=0
 
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/helm-charts-rbac-guards.XXXXXX")
+NULL_DCGM_VALUES="${WORK_DIR}/null-dcgm-exporter.yaml"
+printf 'dcgm-exporter: null\n' > "${NULL_DCGM_VALUES}"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
 function ksm-namespaces-file {
@@ -668,6 +670,19 @@ expect-binding-subject "a per-component cluster role binds the per-component ide
 expect-binding-subject "and the shared identity reaches it by default" \
   ClusterRoleBinding union-operator-work-ns-cluster-read union-system \
   --set singleNamespace=false
+
+# The GPUs tab's node and pod read follows the DCGM exporter switch.
+expect-manifest "the proxy gets no cluster-wide node and pod read with the DCGM exporter off" \
+  absent "name: union-proxy-cluster-read" \
+  --set dcgm-exporter.enabled=false
+expect-binding-subject "with the exporter on, the shared identity gets it" \
+  ClusterRoleBinding union-proxy-cluster-read union-system \
+  --set dcgm-exporter.enabled=true
+expect-binding-subject "and the proxy's own identity gets it without the shared one" \
+  ClusterRoleBinding union-proxy-cluster-read proxy-system \
+  --set dcgm-exporter.enabled=true --set commonServiceAccount.enabled=false
+expect-render "a values overlay that sets dcgm-exporter to null still renders" \
+  --values "${NULL_DCGM_VALUES}"
 
 expect-manifest "buildkit moves to its own identity with the rest" \
   present 'serviceAccountName: "union-imagebuilder"' \
@@ -2401,8 +2416,8 @@ union-operator-cluster-read read core pods get,list,watch
 union-operator-cluster-read read - /metrics get
 # The GPUs tab, only with dcgm-exporter.enabled: the operator proxy's node and pod
 # informers are cluster-wide (operator/dataproxy/gpu_node_cache.go).
-union-proxy-cluster-read read core nodes get,list,watch
-union-proxy-cluster-read read core pods get,list,watch
+union-proxy-cluster-read read core nodes list,watch
+union-proxy-cluster-read read core pods list,watch
 
 union-nodeobserver-cluster-read read core nodes get
 union-nodeobserver-cluster-read read core pods list

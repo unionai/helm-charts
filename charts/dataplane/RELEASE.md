@@ -5,7 +5,7 @@
 ### GPUs tab read access when the DCGM exporter is on
 
 - With `dcgm-exporter.enabled: true`, the operator proxy's service account gets
-  `get`, `list` and `watch` on nodes and on pods in all namespaces (ClusterRole
+  `list` and `watch` on nodes and on pods in all namespaces (ClusterRole
   `<namespace>-proxy-cluster-read`). The GPUs tab reads these to show GPU
   allocation next to the exporter's metrics. Before, a single-namespace dataplane
   gave this access only by chance, through other components that share the
