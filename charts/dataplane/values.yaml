@@ -2989,10 +2989,29 @@ storage:
     projectId: ""
 
 # -- Tunnel-service ingress config consumed by the union-operator's tunnel sidecar.
-# The dataplane ingress is gated by `zero_trust.enabled` (templates evaluate
-# that flag directly); only the origin URL override is configurable here.
+# The dataplane ingress needs `zero_trust.enabled` (templates evaluate that flag
+# directly); `dataplane.enable` decides whether it goes through the tunnel.
 tunnelService:
   dataplane:
+    # -- Serve this cluster's dataplane hostname (`<cluster>.dp.<tenant>`)
+    # through the tunnel. Only matters when `zero_trust.enabled` is true. When
+    # false the control plane still sends clients to the hostname but publishes
+    # no DNS record or tunnel route for it, so it is reachable only where you
+    # serve it yourself: enable `gateway.publicLoadBalancer.dataplaneIngress`
+    # with your cloud's internal load balancer annotations and set up private
+    # DNS for the hostname separately. Needs a control plane and operator that
+    # know `publishDataplaneIngress`; older ones keep publishing. Turning this
+    # off does not remove a DNS record created earlier.
+    enable: true
+    # -- Path, inside the operator container, of a PEM CA bundle the operator
+    # trusts in addition to the system roots when it checks that the dataplane
+    # hostname is ready. Set it when the hostname is served with a certificate
+    # from a private CA; mount the bundle with `operator.additionalVolumes` and
+    # `operator.additionalVolumeMounts`. Until that check passes the control
+    # plane does not offer the cluster to clients.
+    caFile: ""
+    # -- Override the in-cluster origin the tunnel forwards dataplane ingress
+    # traffic to.
     originURL: ""
   apps:
     # -- Serve this cluster's apps through the tunnel at all. Covers both the

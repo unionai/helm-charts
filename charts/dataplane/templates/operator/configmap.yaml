@@ -73,6 +73,14 @@ data:
         {{- end }}
         {{- if .Values.zero_trust.enabled }}
         enableDataplaneIngress: true
+        {{- /* Rendered only when off: true is the operator's default, and leaving it
+             out keeps the config of every other install byte-identical. */}}
+        {{- if not (dig "enable" true .Values.tunnelService.dataplane) }}
+        publishDataplaneIngress: false
+        {{- end }}
+        {{- with dig "caFile" "" .Values.tunnelService.dataplane }}
+        dataplaneIngressCAFile: {{ . | quote }}
+        {{- end }}
         {{- with .Values.tunnelService.dataplane.originURL }}
         dataplaneIngressOriginURL: {{ . | quote }}
         {{- else }}
