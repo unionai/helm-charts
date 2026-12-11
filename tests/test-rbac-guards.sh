@@ -2264,8 +2264,9 @@ expect-manifest "nothing renders with node-bootstrap off" \
   absent "name: union-node-bootstrap-cluster-write"
 
 echo "- the GPU fault watcher gets narrow grants under singleNamespace"
-GFW=(--set gpuFaultWatcher.enabled=true)
+# In this mode the watcher renders only where the cluster serves ValidatingAdmissionPolicy.
 VAP=(--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy)
+GFW=(--set gpuFaultWatcher.enabled=true "${VAP[@]}")
 expect-rule "it reads its node" present \
   union-gpufaultwatcher-cluster-read "core nodes get -" "${GFW[@]}"
 expect-rule "and lists and watches the pods on its node" present \
@@ -2274,8 +2275,10 @@ expect-rule "and patches node status, unpinned" present \
   union-gpufaultwatcher-cluster-write "core nodes/status patch -" "${GFW[@]}"
 expect-rule "and records events in the release namespace" present \
   union-gpufaultwatcher-comp-ns-write "core events create,patch -" "${GFW[@]}"
-expect-rule "and in default, where the events of a node go" present \
-  union-gpufaultwatcher-node-events "core events create,patch -" "${GFW[@]}"
+expect-manifest "and gets no events role in default, where the events of a node go" \
+  absent "gpufaultwatcher-node-events" "${GFW[@]}"
+expect-manifest "so the DaemonSet turns its node events off" \
+  present "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}"
 for v in get list watch create update patch delete deletecollection; do
   want_read=""; want_write=""; want_events=""
   [[ ${v} == get ]] && want_read="nodes"
@@ -2288,8 +2291,6 @@ for v in get list watch create update patch delete deletecollection; do
     union-gpufaultwatcher-cluster-write "${v}" "${want_write}" "${GFW[@]}"
   expect-verb-resources "the release-namespace events role grants ${v} on exactly '${want_events}'" \
     union-gpufaultwatcher-comp-ns-write "${v}" "${want_events}" "${GFW[@]}"
-  expect-verb-resources "the default-namespace events role grants ${v} on exactly '${want_events}'" \
-    union-gpufaultwatcher-node-events "${v}" "${want_events}" "${GFW[@]}"
 done
 expect-rule "no ClusterRole named union-gpufaultwatcher, which records events in every namespace" present \
   union-gpufaultwatcher "<NO-SUCH-ROLE>" "${GFW[@]}"
@@ -2299,18 +2300,15 @@ expect-binding-subject "and so does the write role" \
   ClusterRoleBinding union-gpufaultwatcher-cluster-write union-gpufaultwatcher "${GFW[@]}"
 expect-binding-subject "and the release-namespace events role" \
   RoleBinding union-gpufaultwatcher-comp-ns-write union-gpufaultwatcher "${GFW[@]}"
-expect-binding-subject "and the default-namespace events role" \
-  RoleBinding union-gpufaultwatcher-node-events union-gpufaultwatcher "${GFW[@]}"
-expect-binding-namespaces "the default-namespace events role is bound in default" \
-  RoleBinding union-gpufaultwatcher-node-events default "${GFW[@]}"
-expect-binding-namespaces "and the release-namespace one in the release namespace" \
+expect-binding-namespaces "which is bound in the release namespace" \
   RoleBinding union-gpufaultwatcher-comp-ns-write "${NAMESPACE}" "${GFW[@]}"
-expect-manifest "a release in default gets no second events role there" \
-  absent "name: default-gpufaultwatcher-node-events" "${GFW[@]}" --namespace default
 expect-manifest "the own-node status policy renders where the cluster serves the API" \
   present "name: union-gpufaultwatcher-own-node-status" "${GFW[@]}" "${VAP[@]}"
 expect-manifest "and so does the own-node events policy" \
   present "name: union-gpufaultwatcher-own-node-events" "${GFW[@]}" "${VAP[@]}"
+expect-refusal "a cluster without the ValidatingAdmissionPolicy API is refused, since the policies hold the node writes" \
+  "gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy" \
+  --set gpuFaultWatcher.enabled=true
 expect-render "a null restrictNodeWrites means the default, true" \
   "${GFW[@]}" --set gpuFaultWatcher.restrictNodeWrites=null
 expect-refusal "restrictNodeWrites: false is refused, since the policies hold the node writes" \
@@ -2329,8 +2327,10 @@ expect-rule "outside singleNamespace the watcher keeps its one ClusterRole" pres
   union-gpufaultwatcher "core events create,patch -" "${GFW[@]}" --set singleNamespace=false
 expect-manifest "and gets no slot roles" \
   absent "name: union-gpufaultwatcher-cluster-read" "${GFW[@]}" --set singleNamespace=false
-expect-manifest "nor the default-namespace events role" \
-  absent "name: union-gpufaultwatcher-node-events" "${GFW[@]}" --set singleNamespace=false
+expect-manifest "and keeps its node events" \
+  absent "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}" --set singleNamespace=false
+expect-render "and still renders without the ValidatingAdmissionPolicy API" \
+  --set gpuFaultWatcher.enabled=true --set singleNamespace=false
 expect-manifest "nothing renders with the watcher off" \
   absent "name: union-gpufaultwatcher-cluster-write"
 
@@ -2539,9 +2539,6 @@ union-knative-webhook-cluster-write pinned-write core namespaces/finalizers upda
 
 outside-namespace operator-system-secrets-watcher
 outside-namespace union-prometheus-apiserver-discovery
-# The events of a node are kept in default. The own-node admission policy holds them to
-# the node of the watcher.
-outside-namespace union-gpufaultwatcher-node-events
 
 subchart monitoring
 subchart metrics-server
@@ -2572,6 +2569,7 @@ max_features=(
   --set nodeBootstrap.enabled=true --set nodeBootstrap.cloudProvider=aws
   --set nodeBootstrap.startupTaintKey=example.com/node-bootstrap-not-ready
   --set gpuFaultWatcher.enabled=true
+  --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 )
 MAX_APPS="${WORK_DIR}/max-apps.yaml"
 MAX_ZT="${WORK_DIR}/max-zero-trust.yaml"

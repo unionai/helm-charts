@@ -14,11 +14,11 @@ reports no cluster APIs beyond its built-in defaults, so an offline render needs
 carries no node name is refused. Pod-bound service account tokens carry it from
 Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature turned
 off needs restrictNodeWrites false. singleNamespace mode refuses restrictNodeWrites
-false. On a cluster without the API it renders the watcher without the policies, as
-in the other mode.
+false, and fails to render on a cluster that does not serve the API, so in that mode
+the policies are always installed.
 */}}
 {{- if include "gpuFaultWatcher.enabled" $ }}
-{{- if and (include "gpuFaultWatcher.restrictNodeWrites" .) (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+{{- if include "gpuFaultWatcher.admissionPolicies" . }}
 {{- $serviceAccount := printf "system:serviceaccount:%s:union-gpufaultwatcher" .Release.Namespace }}
 ---
 apiVersion: admissionregistration.k8s.io/v1

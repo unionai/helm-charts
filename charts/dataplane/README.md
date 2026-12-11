@@ -581,20 +581,26 @@ guard (`tests/test-rbac-guards.sh`) compares them with its single-namespace allo
 | `list`, `watch` on pods | ClusterRole `<namespace>-gpufaultwatcher-cluster-read` | The pod informer finds the pod that holds a GPU. It lists only the pods on its node, with a `spec.nodeName` field selector, but the API server authorizes that list at cluster scope. |
 | `patch` on `nodes/status` | ClusterRole `<namespace>-gpufaultwatcher-cluster-write` | Sets `GPUXidCritical`. The own-node admission policy holds the patch to the node of the watcher. |
 | `create`, `patch` on events | Role `<namespace>-gpufaultwatcher-comp-ns-write` in the release namespace | Events on the pods that held the faulting GPU. In this mode the workloads run in the release namespace. |
-| `create`, `patch` on events | Role `<namespace>-gpufaultwatcher-node-events` in `default` | Events on the node, for a fault that no pod held. Kubernetes keeps the events of a node in `default`. The own-node admission policy holds them to the node of the watcher. |
 
 The watcher gets no cluster-wide event grant in this mode. The API server refuses an
 event about a pod in another namespace, and the watcher counts it in
 `union_gpufaultwatcher_events_dropped_total`. The fault metrics and `GPUXidCritical`
 still record the fault.
 
-In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, because
-the admission policies hold the node writes to the node of the watcher. As in the other
-mode, the chart installs the policies only on a cluster that serves
-ValidatingAdmissionPolicy (Kubernetes 1.30 and later). On an older cluster the watcher
-renders without them, and RBAC alone limits its node status writes. The privileged,
-host-PID DaemonSet is the same in both modes. GPU quarantine stays refused with
-`singleNamespace`.
+The watcher also records no events on nodes in this mode. Kubernetes keeps the events
+of a node in `default`, and the watcher gets no grant there. The DaemonSet sets
+`GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a fault that no pod held is only logged, and
+a critical one still sets `GPUXidCritical`. A watcher build without that setting still
+tries the node event, and the API server refuses it. That event counts in
+`union_gpufaultwatcher_events_dropped_total`.
+
+In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, and on a
+cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
+because the admission policies hold the node status and event writes to the node of the
+watcher. An offline `helm template` needs
+`--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. The
+privileged, host-PID DaemonSet is the same in both modes. GPU quarantine stays refused
+with `singleNamespace`.
 
 Checkpoint-capable watcher builds keep their place in the kernel log in `gpuFaultWatcher.config.stateDir`
 (default `/var/lib/union/gpufaultwatcher`), a host directory mounted read-write so a

@@ -107,6 +107,7 @@ metadata:
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
+
 ---
 # Source: dataplane/templates/common/cluster-secret.yaml
 apiVersion: v1
@@ -8494,34 +8495,6 @@ rules:
     - update
     - patch
 ---
-# Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: union-gpufaultwatcher-node-events
-  namespace: default
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-    platform.union.ai/service-group: release-name
-    app.kubernetes.io/managed-by: Helm
-# The same event rules as the Role in the release namespace.
-rules:
-  - apiGroups:
-    - ""
-    resources:
-    - events
-    verbs:
-    - create
-    - patch
-  - apiGroups:
-    - events.k8s.io
-    resources:
-    - events
-    verbs:
-    - create
-    - patch
----
 # Source: dataplane/templates/operator/serviceaccount-proxy-secret.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -8854,27 +8827,6 @@ subjects:
   - kind: ServiceAccount
     name: union-system
     namespace: union
----
-# Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: union-gpufaultwatcher-node-events
-  namespace: default
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-    platform.union.ai/service-group: release-name
-    app.kubernetes.io/managed-by: Helm
-subjects:
-  - kind: ServiceAccount
-    name: union-gpufaultwatcher
-    namespace: union
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: union-gpufaultwatcher-node-events
-
 ---
 # Source: dataplane/templates/operator/serviceaccount-proxy-secret.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -9714,6 +9666,11 @@ spec:
                   fieldPath: spec.nodeName
             - name: LOG_LEVEL
               value: "4"
+            # In singleNamespace mode the watcher may not write events in default,
+            # where Kubernetes keeps the events of a node. A fault that no pod held is
+            # then only logged. Pod events and GPUXidCritical do not change.
+            - name: GPU_FAULT_WATCHER_NODE_EVENTS
+              value: "false"
           ports:
             - name: metrics
               containerPort: 9096

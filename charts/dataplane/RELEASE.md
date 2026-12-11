@@ -8,10 +8,14 @@
   In that mode the watcher gets `get` on nodes and `list` and `watch` on pods
   (ClusterRole `<namespace>-gpufaultwatcher-cluster-read`), `patch` on `nodes/status`
   (`<namespace>-gpufaultwatcher-cluster-write`), and events in the release namespace
-  and in `default` only. The single-namespace RBAC allowlist names these grants.
+  only. The single-namespace RBAC allowlist names these grants.
+- With `singleNamespace`, the DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so
+  the watcher records no events on nodes. A fault that no pod held is only logged, and
+  a critical one still sets `GPUXidCritical`.
 - With `singleNamespace`, the render fails with `gpuFaultWatcher.restrictNodeWrites:
-  false`, because the own-node admission policies hold the node status and event
-  writes to the node of the watcher.
+  false` and on a cluster that does not serve ValidatingAdmissionPolicy, because the
+  own-node admission policies hold the node status and event writes to the node of the
+  watcher.
 - GPU quarantine (`config.gpuQuarantine.enabled`) still fails to render with
   `singleNamespace`. With `singleNamespace: false`, the watcher keeps its one
   ClusterRole and nothing changes.

@@ -102,6 +102,13 @@ def watcher_docs(docs):
     ]
 
 
+def watcher_env(docs):
+    container = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"][
+        "containers"
+    ][0]
+    return {e["name"]: e.get("value") for e in container.get("env", [])}
+
+
 def operator_config(docs):
     return yaml.safe_load(find(docs, "ConfigMap", "union-operator")["data"]["config.yaml"])
 
@@ -496,8 +503,8 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
                     [(s["name"], s["namespace"]) for s in binding["subjects"]],
                     [("union-gpufaultwatcher", "union")],
                 )
-        # Events are written only in the release namespace and in default, where
-        # Kubernetes keeps the events of a node.
+        # Events are written only in the release namespace. The watcher gets no grant in
+        # default, where Kubernetes keeps the events of a node, and records none there.
         events = [
             d
             for d in docs
@@ -507,30 +514,46 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
         ]
         self.assertEqual(
             sorted((d["metadata"]["namespace"], d["metadata"]["name"]) for d in events),
-            [
-                ("default", "union-gpufaultwatcher-node-events"),
-                ("union", "union-gpufaultwatcher-comp-ns-write"),
-            ],
+            [("union", "union-gpufaultwatcher-comp-ns-write")],
         )
-        for role in events:
-            with self.subTest(role=role["metadata"]["name"]):
-                self.assertEqual(rules_for(role, "events"), {"create", "patch"})
+        self.assertEqual(rules_for(events[0], "events"), {"create", "patch"})
+        self.assertEqual(
+            [d for d in watcher_docs(docs) if d["metadata"].get("namespace") == "default"], []
+        )
 
-    def test_admission_policies_render_where_the_cluster_serves_the_api(self):
+    def test_node_events_are_off(self):
+        env = watcher_env(render(self.SINGLE))
+        self.assertEqual(env.get("GPU_FAULT_WATCHER_NODE_EVENTS"), "false")
+        # The other mode keeps its node events.
+        env = watcher_env(render({"singleNamespace": False, **WATCHER}))
+        self.assertNotIn("GPU_FAULT_WATCHER_NODE_EVENTS", env)
+
+    def test_admission_policies_always_render(self):
         names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
-        docs = render(self.SINGLE, "1.30.0")
-        for name in names:
-            with self.subTest(name=name):
-                self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
-                self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicyBinding", name))
-        # As in the other mode, a cluster without the API gets the watcher without them.
-        for docs in (
-            render(self.SINGLE, "1.29.0"),
-            render(self.SINGLE, "1.30.0", admission_policy_api=False),
-        ):
-            self.assertIsNotNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+        # The API alone decides in this mode, since a cluster that serves it runs 1.30 or
+        # later.
+        for kube_version in ("1.30.0", "1.29.0"):
+            docs = render(self.SINGLE, kube_version)
             for name in names:
-                self.assertIsNone(find(docs, "ValidatingAdmissionPolicy", name))
+                with self.subTest(kube_version=kube_version, name=name):
+                    self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+                    self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicyBinding", name))
+
+    def test_without_the_admission_policy_api_fails(self):
+        # The policies hold the node writes of the watcher to its own node, so this mode
+        # does not go without them.
+        stderr = render(self.SINGLE, "1.30.0", success=False, admission_policy_api=False)
+        self.assertIn(
+            "gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves "
+            "admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy",
+            stderr,
+        )
+        # The other mode still renders the watcher without them.
+        docs = render({"singleNamespace": False, **WATCHER}, admission_policy_api=False)
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+        self.assertIsNone(
+            find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-status")
+        )
 
     def test_restrict_node_writes_false_fails(self):
         values = {
