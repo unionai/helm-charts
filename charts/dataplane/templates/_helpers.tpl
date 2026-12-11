@@ -840,6 +840,17 @@ app.kubernetes.io/component: kube-state-metrics
 {{- end }}
 {{- end -}}
 
+{{/*
+Virtual-hosted requests (https://<bucket>.<endpoint>) for an S3-compatible store that refuses
+path-style ones. flyte-sdk reads this; the Go services read disable_force_path_style in the
+stow config, which storage.base sets from the same value.
+*/}}
+{{- define "var.FLYTE_AWS_S3_ADDRESSING_STYLE" -}}
+{{- if and (has .Values.storage.provider (list "compat" "oci")) (eq (toString .Values.storage.s3ForcePathStyle) "false") }}
+- FLYTE_AWS_S3_ADDRESSING_STYLE: virtual
+{{- end }}
+{{- end -}}
+
 {{- define "var.FLYTE_AWS_ACCESS_KEY_ID" -}}
 {{- if .Values.storage.credentialsSecretRef.name }}
 {{- $secret := lookup "v1" "Secret" (.Values.storage.credentialsSecretRef.namespace | default .Release.Namespace) .Values.storage.credentialsSecretRef.name }}
@@ -872,6 +883,7 @@ plugins:
     default-env-vars:
       {{- if and ($.Values.storage.injectPodEnvVars) (eq $.Values.storage.authType "accesskey") }}
       {{ include "var.FLYTE_AWS_ENDPOINT" . | indent 6 }}
+      {{ include "var.FLYTE_AWS_S3_ADDRESSING_STYLE" . | indent 6 }}
       {{ include "var.FLYTE_AWS_ACCESS_KEY_ID" . | indent 6 }}
       {{ include "var.FLYTE_AWS_SECRET_ACCESS_KEY" . | indent 6 }}
       {{- end }}
