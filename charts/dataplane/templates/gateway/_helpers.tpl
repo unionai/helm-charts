@@ -140,6 +140,9 @@ apps. It needs the load balancer itself and the zero_trust dataplane routes.
 */}}
 {{- define "gateway.lbDataplaneIngress" -}}
 {{- $lb := .Values.gateway.publicLoadBalancer -}}
+{{- if and .Values.zero_trust.enabled (not (dig "enable" true .Values.tunnelService.dataplane)) (not (dig "dataplaneIngress" "enabled" false $lb)) -}}
+{{- fail "tunnelService.dataplane.enable=false takes the dataplane hostname off the tunnel, so it has to be served on the gateway load balancer: set gateway.publicLoadBalancer.dataplaneIngress.enabled=true" -}}
+{{- end -}}
 {{- if dig "dataplaneIngress" "enabled" false $lb -}}
 {{- if not $lb.enabled -}}
 {{- fail "gateway.publicLoadBalancer.dataplaneIngress.enabled requires gateway.publicLoadBalancer.enabled" -}}
