@@ -1,5 +1,21 @@
 # dataplane — Release Notes
 
+## Unreleased
+
+### GPU fault watcher with singleNamespace
+
+- `gpuFaultWatcher.enabled: true` now renders with `singleNamespace` (the default).
+  In that mode the watcher gets `get` on nodes and `list` and `watch` on pods
+  (ClusterRole `<namespace>-gpufaultwatcher-cluster-read`), `patch` on `nodes/status`
+  (`<namespace>-gpufaultwatcher-cluster-write`), and events in the release namespace
+  and in `default` only. The single-namespace RBAC allowlist names these grants.
+- With `singleNamespace`, the render fails with `gpuFaultWatcher.restrictNodeWrites:
+  false`, because the own-node admission policies hold the node status and event
+  writes to the node of the watcher.
+- GPU quarantine (`config.gpuQuarantine.enabled`) still fails to render with
+  `singleNamespace`. With `singleNamespace: false`, the watcher keeps its one
+  ClusterRole and nothing changes.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new

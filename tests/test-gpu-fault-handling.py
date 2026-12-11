@@ -315,9 +315,9 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertEqual(rules_for(role, "pods"), {"get", "list", "watch"})
 
     def test_without_cluster_permissions_fails(self):
-        # The watcher is privileged, in the host PID namespace and bound to a ClusterRole,
-        # so an install without cluster permissions must not get it silently, with or
-        # without its scrape, alerts and dashboard.
+        # The watcher is privileged, in the host PID namespace and reads and writes
+        # cluster-scoped objects, so an install without cluster permissions must not get
+        # it silently, with or without its scrape, alerts and dashboard.
         monitoring = {
             "monitoring": {
                 "serviceMonitors": {"enabled": True},
@@ -326,7 +326,6 @@ class GpuFaultWatcherTest(unittest.TestCase):
             }
         }
         for values in (
-            {"singleNamespace": True},
             {"config": {"operator": {"disableClusterPermissions": True}}},
             {"config": {"configOverrides": {"operator": {"disableClusterPermissions": True}}}},
             {"config": {"operator": {"disableClusterPermissions": '{{ print "true" }}'}}},
@@ -470,6 +469,99 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 values = {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": value}}
                 stderr = render(values, "1.30.0", success=False)
                 self.assertIn("gpuFaultWatcher.restrictNodeWrites must be a YAML boolean", stderr)
+
+
+class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
+    SINGLE = {"singleNamespace": True, **WATCHER}
+
+    def test_renders_with_narrow_grants_and_no_broad_cluster_role(self):
+        docs = render(self.SINGLE)
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+        self.assertIsNone(find(docs, "ClusterRole", "union-gpufaultwatcher"))
+        self.assertIsNone(find(docs, "ClusterRoleBinding", "union-gpufaultwatcher"))
+        read = find(docs, "ClusterRole", "union-gpufaultwatcher-cluster-read")
+        self.assertEqual(rules_for(read, "nodes"), {"get"})
+        self.assertEqual(rules_for(read, "pods"), {"list", "watch"})
+        self.assertEqual(
+            {r for rule in read["rules"] for r in rule["resources"]}, {"nodes", "pods"}
+        )
+        write = find(docs, "ClusterRole", "union-gpufaultwatcher-cluster-write")
+        self.assertEqual(
+            write["rules"], [{"apiGroups": [""], "resources": ["nodes/status"], "verbs": ["patch"]}]
+        )
+        for name in ("union-gpufaultwatcher-cluster-read", "union-gpufaultwatcher-cluster-write"):
+            with self.subTest(name=name):
+                binding = find(docs, "ClusterRoleBinding", name)
+                self.assertEqual(
+                    [(s["name"], s["namespace"]) for s in binding["subjects"]],
+                    [("union-gpufaultwatcher", "union")],
+                )
+        # Events are written only in the release namespace and in default, where
+        # Kubernetes keeps the events of a node.
+        events = [
+            d
+            for d in docs
+            if d["kind"] == "Role"
+            and "events" in {r for rule in d["rules"] for r in rule["resources"]}
+            and "gpufaultwatcher" in d["metadata"]["name"]
+        ]
+        self.assertEqual(
+            sorted((d["metadata"]["namespace"], d["metadata"]["name"]) for d in events),
+            [
+                ("default", "union-gpufaultwatcher-node-events"),
+                ("union", "union-gpufaultwatcher-comp-ns-write"),
+            ],
+        )
+        for role in events:
+            with self.subTest(role=role["metadata"]["name"]):
+                self.assertEqual(rules_for(role, "events"), {"create", "patch"})
+
+    def test_admission_policies_render_where_the_cluster_serves_the_api(self):
+        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        docs = render(self.SINGLE, "1.30.0")
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+                self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicyBinding", name))
+        # As in the other mode, a cluster without the API gets the watcher without them.
+        for docs in (
+            render(self.SINGLE, "1.29.0"),
+            render(self.SINGLE, "1.30.0", admission_policy_api=False),
+        ):
+            self.assertIsNotNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+            for name in names:
+                self.assertIsNone(find(docs, "ValidatingAdmissionPolicy", name))
+
+    def test_restrict_node_writes_false_fails(self):
+        values = {
+            "singleNamespace": True,
+            "gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False},
+        }
+        stderr = render(values, success=False)
+        self.assertIn(
+            "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace", stderr
+        )
+        # A null means the default, true.
+        values["gpuFaultWatcher"]["restrictNodeWrites"] = None
+        self.assertIsNotNone(find(render(values), "DaemonSet", "union-gpufaultwatcher"))
+
+    def test_low_privilege_is_the_same_mode(self):
+        docs = render({"singleNamespace": None, "low_privilege": True, **WATCHER})
+        self.assertIsNone(find(docs, "ClusterRole", "union-gpufaultwatcher"))
+        self.assertIsNotNone(find(docs, "ClusterRole", "union-gpufaultwatcher-cluster-write"))
+
+    def test_quarantine_still_fails(self):
+        for watcher in (True, False):
+            with self.subTest(watcher=watcher):
+                values = {
+                    **QUARANTINE,
+                    "singleNamespace": True,
+                    "gpuFaultWatcher": {"enabled": watcher},
+                }
+                stderr = render(values, success=False)
+                self.assertIn(
+                    "config.gpuQuarantine.enabled needs the operator's cluster permissions", stderr
+                )
 
 
 class GpuQuarantineTest(unittest.TestCase):

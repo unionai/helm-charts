@@ -13,18 +13,12 @@ reports no cluster APIs beyond its built-in defaults, so an offline render needs
 --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy. A token that
 carries no node name is refused. Pod-bound service account tokens carry it from
 Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature turned
-off needs restrictNodeWrites false.
+off needs restrictNodeWrites false. singleNamespace mode refuses restrictNodeWrites
+false. On a cluster without the API it renders the watcher without the policies, as
+in the other mode.
 */}}
 {{- if include "gpuFaultWatcher.enabled" $ }}
-{{- /* Missing (as after helm upgrade --reuse-values) means the default, true. Only a
-YAML boolean false opts out, since a quoted "false" is truthy. */}}
-{{- $restrict := .Values.gpuFaultWatcher.restrictNodeWrites }}
-{{- if kindIs "invalid" $restrict }}
-{{- $restrict = true }}
-{{- else if not (kindIs "bool" $restrict) }}
-{{- fail (printf "gpuFaultWatcher.restrictNodeWrites must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than guess whether to install the admission policies." (toString $restrict)) }}
-{{- end }}
-{{- if and $restrict (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+{{- if and (include "gpuFaultWatcher.restrictNodeWrites" .) (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
 {{- $serviceAccount := printf "system:serviceaccount:%s:union-gpufaultwatcher" .Release.Namespace }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
