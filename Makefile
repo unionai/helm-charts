@@ -91,7 +91,7 @@ check-vendored-crds:
 	exit $${fail}
 
 .PHONY: helm-test
-helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test
+helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test gpu-fault-handling-test
 	./tests/run.sh helm
 
 # Every Union workload the dataplane chart renders carries the component label the
@@ -127,6 +127,11 @@ BUILD_IMAGE_TASK_FLYTE_VERSION ?= 2.13.3
 .PHONY: build-image-task-test
 build-image-task-test:
 	uv run --no-project --with flyte==$(BUILD_IMAGE_TASK_FLYTE_VERSION) --with kubernetes python tests/test-build-image-task.py
+
+.PHONY: gpu-fault-handling-test
+gpu-fault-handling-test: requirements
+	helm dependency update $(CHART_DIR)
+	uv run python tests/test-gpu-fault-handling.py
 
 .PHONY: kubeconform-test
 kubeconform-test:
