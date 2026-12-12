@@ -488,12 +488,17 @@ precedence lets a false explicit value hide a true override the operator still r
 
 {{/*
 "true" when the GPU fault watcher renders. The watcher is a privileged DaemonSet in the
-host PID namespace with a ClusterRole, which an install limited to its namespaces must
-not get, so the render fails with it in singleNamespace mode (low_privilege is the
-older name) or with disableClusterPermissions, set in config.operator or in
-config.configOverrides.operator. enabled must be a YAML boolean, since a quoted
-"false" is truthy. A missing gpuFaultWatcher map, as after helm upgrade --reuse-values
-from an older chart, reads as off.
+host PID namespace that reads the pods on its node and writes the status of its node.
+These are cluster-scoped grants, so the render fails with disableClusterPermissions,
+set in config.operator or in config.configOverrides.operator.
+In singleNamespace mode (low_privilege is the older name) the watcher gets only the
+narrow grants that gpufaultwatcher/serviceaccount.yaml declares. The render then also
+fails with restrictNodeWrites false, because the admission policies are what hold the
+node status and event writes to the node of the watcher. For the same reason it fails
+on a cluster that does not serve ValidatingAdmissionPolicy.
+enabled must be a YAML boolean, since a quoted "false" is truthy. A missing
+gpuFaultWatcher map, as after helm upgrade --reuse-values from an older chart, reads
+as off.
 */}}
 {{- define "gpuFaultWatcher.enabled" -}}
 {{- $enabled := (.Values.gpuFaultWatcher | default dict).enabled -}}
@@ -501,10 +506,56 @@ from an older chart, reads as off.
 {{- fail (printf "gpuFaultWatcher.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than deploy the watcher." (toString $enabled)) -}}
 {{- end -}}
 {{- if $enabled -}}
-{{- if or (include "singleNamespace" .) (include "gpu.clusterPermissionsDisabled" .) -}}
-{{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet with a ClusterRole. Set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave gpuFaultWatcher.enabled false" -}}
+{{- if include "gpu.clusterPermissionsDisabled" . -}}
+{{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave gpuFaultWatcher.enabled false" -}}
+{{- end -}}
+{{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.restrictNodeWrites" .)) -}}
+{{- fail "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace. In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node. Leave restrictNodeWrites true, set singleNamespace to false, or leave gpuFaultWatcher.enabled false" -}}
+{{- end -}}
+{{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.admissionPolicyAPI" .)) -}}
+{{- fail "gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30 and later). In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node, and RBAC alone cannot do that. Use a cluster that serves the API, set singleNamespace to false, or leave gpuFaultWatcher.enabled false. An offline helm template needs --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
 {{- end -}}
 true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" unless gpuFaultWatcher.restrictNodeWrites is false. A missing value (as after
+helm upgrade --reuse-values) or null means the default, true. Only a YAML boolean false
+turns the admission policies off. A quoted "false" is truthy, so a string fails.
+*/}}
+{{- define "gpuFaultWatcher.restrictNodeWrites" -}}
+{{- $restrict := (.Values.gpuFaultWatcher | default dict).restrictNodeWrites -}}
+{{- if kindIs "invalid" $restrict -}}
+true
+{{- else if not (kindIs "bool" $restrict) -}}
+{{- fail (printf "gpuFaultWatcher.restrictNodeWrites must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than guess whether to install the admission policies." (toString $restrict)) -}}
+{{- else if $restrict -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the cluster serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy.
+*/}}
+{{- define "gpuFaultWatcher.admissionPolicyAPI" -}}
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the chart installs the own-node admission policies of the watcher: with
+restrictNodeWrites, on a cluster that serves the API. Outside singleNamespace mode the
+Kubernetes version must also be 1.30 or later. In singleNamespace mode the API alone
+decides, since the render already fails without it, and a cluster that serves the v1
+API runs 1.30 or later.
+*/}}
+{{- define "gpuFaultWatcher.admissionPolicies" -}}
+{{- if and (include "gpuFaultWatcher.restrictNodeWrites" .) (include "gpuFaultWatcher.admissionPolicyAPI" .) -}}
+{{- if or (include "singleNamespace" .) (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) -}}
+true
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

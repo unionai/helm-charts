@@ -2263,6 +2263,77 @@ done
 expect-manifest "nothing renders with node-bootstrap off" \
   absent "name: union-node-bootstrap-cluster-write"
 
+echo "- the GPU fault watcher gets narrow grants under singleNamespace"
+# In this mode the watcher renders only where the cluster serves ValidatingAdmissionPolicy.
+VAP=(--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy)
+GFW=(--set gpuFaultWatcher.enabled=true "${VAP[@]}")
+expect-rule "it reads its node" present \
+  union-gpufaultwatcher-cluster-read "core nodes get -" "${GFW[@]}"
+expect-rule "and lists and watches the pods on its node" present \
+  union-gpufaultwatcher-cluster-read "core pods list,watch -" "${GFW[@]}"
+expect-rule "and patches node status, unpinned" present \
+  union-gpufaultwatcher-cluster-write "core nodes/status patch -" "${GFW[@]}"
+expect-rule "and records events in the release namespace" present \
+  union-gpufaultwatcher-comp-ns-write "core events create,patch -" "${GFW[@]}"
+expect-manifest "and gets no events role in default, where the events of a node go" \
+  absent "gpufaultwatcher-node-events" "${GFW[@]}"
+expect-manifest "so the DaemonSet turns its node events off" \
+  present "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}"
+for v in get list watch create update patch delete deletecollection; do
+  want_read=""; want_write=""; want_events=""
+  [[ ${v} == get ]] && want_read="nodes"
+  [[ ${v} == list || ${v} == watch ]] && want_read="pods"
+  [[ ${v} == patch ]] && want_write="nodes/status"
+  [[ ${v} == create || ${v} == patch ]] && want_events="events"
+  expect-verb-resources "the read role grants ${v} on exactly '${want_read}'" \
+    union-gpufaultwatcher-cluster-read "${v}" "${want_read}" "${GFW[@]}"
+  expect-verb-resources "the write role grants ${v} on exactly '${want_write}'" \
+    union-gpufaultwatcher-cluster-write "${v}" "${want_write}" "${GFW[@]}"
+  expect-verb-resources "the release-namespace events role grants ${v} on exactly '${want_events}'" \
+    union-gpufaultwatcher-comp-ns-write "${v}" "${want_events}" "${GFW[@]}"
+done
+expect-rule "no ClusterRole named union-gpufaultwatcher, which records events in every namespace" present \
+  union-gpufaultwatcher "<NO-SUCH-ROLE>" "${GFW[@]}"
+expect-binding-subject "the read role binds the watcher's own identity" \
+  ClusterRoleBinding union-gpufaultwatcher-cluster-read union-gpufaultwatcher "${GFW[@]}"
+expect-binding-subject "and so does the write role" \
+  ClusterRoleBinding union-gpufaultwatcher-cluster-write union-gpufaultwatcher "${GFW[@]}"
+expect-binding-subject "and the release-namespace events role" \
+  RoleBinding union-gpufaultwatcher-comp-ns-write union-gpufaultwatcher "${GFW[@]}"
+expect-binding-namespaces "which is bound in the release namespace" \
+  RoleBinding union-gpufaultwatcher-comp-ns-write "${NAMESPACE}" "${GFW[@]}"
+expect-manifest "the own-node status policy renders where the cluster serves the API" \
+  present "name: union-gpufaultwatcher-own-node-status" "${GFW[@]}" "${VAP[@]}"
+expect-manifest "and so does the own-node events policy" \
+  present "name: union-gpufaultwatcher-own-node-events" "${GFW[@]}" "${VAP[@]}"
+expect-refusal "a cluster without the ValidatingAdmissionPolicy API is refused, since the policies hold the node writes" \
+  "gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy" \
+  --set gpuFaultWatcher.enabled=true
+expect-render "a null restrictNodeWrites means the default, true" \
+  "${GFW[@]}" --set gpuFaultWatcher.restrictNodeWrites=null
+expect-refusal "restrictNodeWrites: false is refused, since the policies hold the node writes" \
+  "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace" \
+  "${GFW[@]}" --set gpuFaultWatcher.restrictNodeWrites=false
+expect-refusal "disableClusterPermissions still refuses the watcher" \
+  "gpuFaultWatcher.enabled needs cluster permissions" \
+  "${GFW[@]}" --set config.operator.disableClusterPermissions=true
+expect-refusal "GPU quarantine is still refused, with the watcher on" \
+  "config.gpuQuarantine.enabled needs the operator's cluster permissions" \
+  "${GFW[@]}" --set config.gpuQuarantine.enabled=true --set commonServiceAccount.enabled=false
+expect-refusal "and with the watcher off" \
+  "config.gpuQuarantine.enabled needs the operator's cluster permissions" \
+  --set config.gpuQuarantine.enabled=true --set commonServiceAccount.enabled=false
+expect-rule "outside singleNamespace the watcher keeps its one ClusterRole" present \
+  union-gpufaultwatcher "core events create,patch -" "${GFW[@]}" --set singleNamespace=false
+expect-manifest "and gets no slot roles" \
+  absent "name: union-gpufaultwatcher-cluster-read" "${GFW[@]}" --set singleNamespace=false
+expect-manifest "and keeps its node events" \
+  absent "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}" --set singleNamespace=false
+expect-render "and still renders without the ValidatingAdmissionPolicy API" \
+  --set gpuFaultWatcher.enabled=true --set singleNamespace=false
+expect-manifest "nothing renders with the watcher off" \
+  absent "name: union-gpufaultwatcher-cluster-write"
+
 echo
 echo "- release-namespace calls are granted to the component that makes them"
 
@@ -2407,6 +2478,15 @@ union-nodeobserver-cluster-write unpinned-write core nodes update
 union-node-bootstrap-cluster-read read core nodes get
 union-node-bootstrap-cluster-write unpinned-write core nodes update
 
+# The GPU fault watcher, only with gpuFaultWatcher.enabled. It reads its node before each
+# GPUXidCritical write, and its pod informer lists the pods on its node at cluster scope
+# (gpufaultwatcher/pkg/emit/condition.go and pkg/attrib/podlocator.go in unionai/cloud).
+# RBAC cannot pin the status patch to its own node. The render refuses singleNamespace
+# with restrictNodeWrites false, so the own-node admission policy holds the patch.
+union-gpufaultwatcher-cluster-read read core nodes get
+union-gpufaultwatcher-cluster-read read core pods list,watch
+union-gpufaultwatcher-cluster-write unpinned-write core nodes/status patch
+
 dataplane-nginx-ingressclass read networking.k8s.io ingressclasses get,list,watch
 
 # Node- and cluster-level telemetry, which has no namespaced form: node discovery and
@@ -2488,6 +2568,8 @@ max_features=(
   --set config.operator.clusterHealth.nodeCapacity.clusterWidePods=true
   --set nodeBootstrap.enabled=true --set nodeBootstrap.cloudProvider=aws
   --set nodeBootstrap.startupTaintKey=example.com/node-bootstrap-not-ready
+  --set gpuFaultWatcher.enabled=true
+  --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 )
 MAX_APPS="${WORK_DIR}/max-apps.yaml"
 MAX_ZT="${WORK_DIR}/max-zero-trust.yaml"

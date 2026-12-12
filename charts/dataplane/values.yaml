@@ -2302,8 +2302,11 @@ nodeobserver:
 # See "GPU fault handling" in the chart README.
 gpuFaultWatcher:
   # -- Deploy the DaemonSet. Only useful on clusters with NVIDIA GPU nodes. The watcher
-  # runs privileged in the host PID namespace with a ClusterRole, so the render fails with
-  # singleNamespace or config.operator.disableClusterPermissions.
+  # runs privileged in the host PID namespace. It reads the pods on its node and writes
+  # the status of its node, so the render fails with
+  # config.operator.disableClusterPermissions. With singleNamespace it gets only those
+  # narrow grants and events in the release namespace, records no events on nodes, and
+  # needs restrictNodeWrites and a cluster that serves ValidatingAdmissionPolicy.
   enabled: false
   # -- Port serving /metrics and /healthz.
   metricsPort: 9096
@@ -2329,7 +2332,9 @@ gpuFaultWatcher:
   # from that node. RBAC alone lets a watcher token rewrite any node's conditions.
   # A watcher whose token names no node is refused, so set this false on a cluster
   # with ServiceAccountTokenPodNodeInfo turned off. Only a YAML boolean false turns
-  # the policies off: a missing or null value means true, and a string fails.
+  # the policies off: a missing or null value means true, and a string fails. With
+  # singleNamespace the render fails when this is false, and on a cluster that does
+  # not serve the ValidatingAdmissionPolicy API.
   restrictNodeWrites: true
   # -- Additional pod annotations.
   podAnnotations: {}
