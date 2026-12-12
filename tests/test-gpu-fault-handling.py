@@ -1156,8 +1156,9 @@ PROMTOOL_CASES = [
 # At 150m over a 1h range: a fault from long before, one on a node replaced within
 # the range, a new one, one more on an old series, Xid and SXid faults with the same
 # code, a new series that never counted a fault, a new series that counts five
-# faults, restarts in place and counts one more with the same labels, and a new series
-# scraped once before its node went.
+# faults, restarts in place and counts one more with the same labels, a new series
+# scraped once before its node went, and an old series whose scrapes stopped for 20
+# minutes over the start of the range.
 FAULT_TABLE_SERIES = [
     faults("old", "1x180"),
     faults("replaced", "_x100 1x10 stale"),
@@ -1168,6 +1169,7 @@ FAULT_TABLE_SERIES = [
     faults("zero", "_x120 0x60"),
     faults("restarted", "_x100 1+1x4 5x5 stale _x4 1x40"),
     faults("single-scrape", "_x140 1 stale"),
+    faults("gap", "1x80 _x20 1x50"),
 ]
 FAULT_TABLE_ROWS = [
     ("replaced", "xid", 1),

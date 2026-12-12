@@ -5822,7 +5822,7 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Critical faults the watcher counted in the selected time range, by node, GPU, kind and code. Each fault counts once however many pods shared the GPU. A series appears with its first fault already counted, which increase() misses, so a series that is new in the range counts in full, including one whose node was replaced before the range ended. For a new series that resets, as when the watcher restarts in place, increase() minus delta() adds back the faults counted before the reset. A new series with a single sample, which increase() cannot read, counts its last value. The GPU columns stay empty on watcher images that do not label faults by GPU.",
+          "description": "Critical faults the watcher counted in the selected time range, by node, GPU, kind and code. Each fault counts once however many pods shared the GPU. A series appears with its first fault already counted, which increase() misses, so a series that is new in the range counts in full, including one whose node was replaced before the range ended. A series with a sample in the hour before the range is not new, so a scrape gap at the start of the range does not count its earlier faults again. For a new series that resets, as when the watcher restarts in place, increase() minus delta() adds back the faults counted before the reset. A new series with a single sample, which increase() cannot read, counts its last value. The GPU columns stay empty on watcher images that do not label faults by GPU.",
           "gridPos": {
             "h": 8,
             "w": 12,
@@ -5839,7 +5839,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "sum by (node, gpu, UUID, kind, code) (\n  (((last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) + clamp_min(increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - delta(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]), 0)) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range])) unless union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"} offset $__range)\n  or\n  (increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) > 0)\n) > 0",
+              "expr": "sum by (node, gpu, UUID, kind, code) (\n  (((last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) + clamp_min(increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - delta(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]), 0)) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range])) unless last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range))\n  or\n  (increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) > 0)\n) > 0",
               "refId": "A",
               "instant": true,
               "range": false,
