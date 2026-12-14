@@ -9,6 +9,12 @@
   carries the node's driver version and the highest CUDA version that driver
   supports. The operator proxy reads them for a GPU node that has no GPU
   Feature Discovery labels.
+- The `gpu-metrics` scrape job keeps every field that the run Metrics tab reads,
+  and `dcgm-exporter.customMetrics` turns on `DCGM_FI_DEV_POWER_VIOLATION`,
+  `DCGM_FI_DEV_THERMAL_VIOLATION` and `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL`. The Clocks,
+  Throttling, Memory Errors and PCIe Throughput charts now have data, and so does
+  the memory temperature line. Prometheus stores 11 more series for each GPU. If
+  you override `customMetrics`, add the three counters to your list.
 - `dcgm-exporter.priorityClassQuota.create` (default true) and `.pods` control the
   ResourceQuota `union-dcgm-exporter-critical`. Set `create: false` if the
   namespace already has such a quota or the deployer cannot create ResourceQuotas.
