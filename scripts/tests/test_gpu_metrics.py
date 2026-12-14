@@ -47,10 +47,15 @@ def queried(values):
 
 
 def test_scrape_job_keeps_queried_fields(values, queried):
-    scrape_configs = yaml.safe_load(values["prometheus"]["extraScrapeConfigs"])
-    jobs = [job for job in scrape_configs if job["job_name"] == "gpu-metrics"]
+    # The scrape configs are a Helm template, which is not YAML until it renders, so
+    # parse only the job under test.
+    scrape_configs = re.split(
+        r"^(?=- job_name:)", values["prometheus"]["extraScrapeConfigs"], flags=re.M
+    )
+    jobs = [job for job in scrape_configs if re.match(r"- job_name: ['\"]?gpu-metrics\b", job)]
     assert len(jobs) == 1
-    keeps = [r["regex"] for r in jobs[0]["metric_relabel_configs"] if r.get("action") == "keep"]
+    [job] = yaml.safe_load(jobs[0])
+    keeps = [r["regex"] for r in job["metric_relabel_configs"] if r.get("action") == "keep"]
     assert len(keeps) == 1
     # Prometheus anchors relabel regexes at both ends.
     missing = {field for field in queried if not re.fullmatch(keeps[0], field)}
