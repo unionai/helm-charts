@@ -402,6 +402,11 @@ expect-role-resource "the full-privilege overlay, which collects every namespace
 expect-binding-subject "bound cluster-wide, not by a Role in the release namespace" \
   ClusterRoleBinding release-name-kube-state-metrics release-name-kube-state-metrics \
   --values "${CHART}/examples/values.full-privilege.yaml"
+expect-role-resource "and Prometheus reads pods cluster-wide, for app-llm-metrics" \
+  present union-prometheus-cluster-read pods --values "${CHART}/examples/values.full-privilege.yaml"
+expect-role-resource "but not when kube-state-metrics names its namespaces" \
+  absent union-prometheus-cluster-read pods --values "${CHART}/examples/values.full-privilege.yaml" \
+  --set "prometheus.kube-state-metrics.namespaces=${NAMESPACE}"
 expect-refusal "an empty collector list, which the subchart reads as all 28" \
   "must name at least one collector" \
   --set prometheus.kube-state-metrics.collectors=null

@@ -379,6 +379,7 @@ data:
       host: ''
       maxIdleConnections: 10
       maxOpenConnections: 80
+      options: sslmode=require
       passwordPath: /etc/db/pass.txt
       port: 5432
       username: ''
@@ -1891,6 +1892,7 @@ data:
       dbname: "cacheservice"
       username: ""
       passwordPath: "/etc/db/pass.txt"
+      options: "sslmode=require"
       connectionPool:
         maxIdleConnections: 10
         maxOpenConnections: 20
@@ -1975,7 +1977,7 @@ data:
           postgres:
             dbname: ''
             host: ''
-            options: sslmode=disable
+            options: sslmode=require
             passwordPath: /etc/db/pass.txt
             port: 5432
             readReplicaHost: ''
@@ -2019,7 +2021,7 @@ data:
       dbname: ''
       debug: 'false'
       host: ''
-      options: sslmode=disable
+      options: sslmode=require
       passwordPath: /etc/db/pass.txt
       port: 5432
       username: ''
@@ -2221,6 +2223,7 @@ data:
       dbname: ''
       debug: 'false'
       host: ''
+      options: sslmode=require
       passwordPath: /etc/db/pass.txt
       port: 5432
       username: ''
@@ -2336,6 +2339,8 @@ data:
                 sum by (namespace, pod) (kube_pod_container_resource_requests{namespace="{{.Namespace}}",pod=~"{{.PodName}}",resource="memory"})
               ) *
               on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{namespace="{{.Namespace}}",pod=~"{{.PodName}}",phase=~"Pending|Running"} == 1)
+            EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+              sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
             EXECUTION_METRIC_APP_REPLICA_COUNT: |
               sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{.Namespace}}", pod=~"{{.AppName}}.*"} == 1) or vector(0)
             EXECUTION_METRIC_APP_REQUESTS: |
@@ -2374,6 +2379,22 @@ data:
                   name=~"{{.AppName}}",
                   name!=""}
               )[5m:])) by (project, domain, name, le))
+            EXECUTION_METRIC_APP_TPOT_AVG: |
+              sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P50: |
+              histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P90: |
+              histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P95: |
+              histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_AVG: |
+              sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P50: |
+              histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P90: |
+              histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P95: |
+              histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
             EXECUTION_METRIC_CPU_UTILIZATION: |
               (sum by (namespace, pod) (irate(container_cpu_usage_seconds_total{namespace="{{.Namespace}}",pod=~"{{.PodName}}",image!=""}[5m])) /
                 sum by (namespace, pod) (kube_pod_container_resource_requests{namespace="{{.Namespace}}",pod=~"{{.PodName}}",resource="cpu"})) *
@@ -2550,6 +2571,7 @@ data:
       dbname: ''
       debug: 'false'
       host: ''
+      options: sslmode=require
       passwordPath: /etc/db/pass.txt
       port: 5432
       username: ''
@@ -2753,6 +2775,7 @@ data:
       dbname: ''
       debug: 'false'
       host: ''
+      options: sslmode=require
       passwordPath: /etc/db/pass.txt
       port: 5432
       username: ''
@@ -2844,6 +2867,7 @@ data:
       dbname: ''
       debug: 'false'
       host: ''
+      options: sslmode=require
       passwordPath: /etc/db/pass.txt
       port: 5432
       username: ''
@@ -2995,6 +3019,8 @@ data:
                 sum by (namespace, pod) (kube_pod_container_resource_requests{namespace="{{.Namespace}}",pod=~"{{.PodName}}",resource="memory"})
               ) *
               on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{namespace="{{.Namespace}}",pod=~"{{.PodName}}",phase=~"Pending|Running"} == 1)
+            EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+              sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
             EXECUTION_METRIC_APP_REPLICA_COUNT: |
               sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{.Namespace}}", pod=~"{{.AppName}}.*"} == 1) or vector(0)
             EXECUTION_METRIC_APP_REQUESTS: |
@@ -3033,6 +3059,22 @@ data:
                   name=~"{{.AppName}}",
                   name!=""}
               )[5m:])) by (project, domain, name, le))
+            EXECUTION_METRIC_APP_TPOT_AVG: |
+              sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P50: |
+              histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P90: |
+              histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TPOT_P95: |
+              histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_AVG: |
+              sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}])) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P50: |
+              histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P90: |
+              histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
+            EXECUTION_METRIC_APP_TTFT_P95: |
+              histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{.Namespace}}", pod=~"{{.PodName}}"}[{{.RateWindow}}]))) or vector(NaN)
             EXECUTION_METRIC_CPU_UTILIZATION: |
               (sum by (namespace, pod) (irate(container_cpu_usage_seconds_total{namespace="{{.Namespace}}",pod=~"{{.PodName}}",image!=""}[5m])) /
                 sum by (namespace, pod) (kube_pod_container_resource_requests{namespace="{{.Namespace}}",pod=~"{{.PodName}}",resource="cpu"})) *
@@ -10757,7 +10799,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "5ce6f4dee32960abcd96ed072eba73f9f979b1072084b54af2383c5bc53a6e5"
+        configChecksum: "587662fa531ce32d77876dadec12636110508f8449877a6811304f6db96323e"
         kubectl.kubernetes.io/default-container: flyteadmin
       labels: 
         app.kubernetes.io/name: flyteadmin
@@ -13370,7 +13412,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "d1acba91e7276549e757ac602637d9c1cba36be733591c5c0e9299ebdd74f77"
+        configChecksum: "7a1f037069c92fdb9bf30da5b2c025b5ca6374692aca6d34a6974bd32fb064f"
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -13562,6 +13604,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: artifacts
+        checksum/config: b7981d3b360c640a92125ac468d4401d7a2204d16882d7d6e9219138aa1fd33e
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -13695,6 +13738,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: authorizer
+        checksum/config: a9dd75714c0c89376f9afecb6e1ac3a133592db569b025f54f0b0e9db507d236
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -13815,6 +13859,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: cluster
+        checksum/config: 519f1ee23813356f0cce5b9c81bc5da0bb372d723d571f92f2792978a17dfc71
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -13951,6 +13996,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: dataproxy
+        checksum/config: 89b934a197791b2f8ecbb7da15d20a65570cceaf76232dfebf3c39de0e8edb30
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -14068,6 +14114,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: executions
+        checksum/config: 9268dee29150fe876ec56555b533f22d249d004878ec8feeabcef084a683b88f
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -14201,6 +14248,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: identity
+        checksum/config: d0245722b4ca139bc141c59f09fece6db42e738a6a1329b7c49273712464ea19
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -14319,6 +14367,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: leasor
+        checksum/config: 506459595a6d81fc475d08458197a90abe11eea1effc9eb72592a7f70e2e6df9
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -14452,6 +14501,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: organizations
+        checksum/config: 8f75c3f722bf844f2dd5454a69f16c2825b28065d9a3c6cd27058270279caa90
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -14604,6 +14654,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: run-scheduler
+        checksum/config: 6e3acd795bc76a83405908567d5e6ccb6feb013626f7345dca0536055120590b
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -14738,6 +14789,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: usage
+        checksum/config: 02ecef16bc1097730adfb66b5d0b13057a02b448b2bb3b4f0a2d32a79b34faf8
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
