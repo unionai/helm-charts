@@ -1,0 +1,1246 @@
+#!/usr/bin/env python3
+"""Render the dataplane chart to check the opt-in GPU fault watcher and quarantine."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CHART = ROOT / "charts/dataplane"
+HELM = os.environ.get("HELM_BIN", "helm")
+
+BASE_VALUES = {
+    # Zero trust is on by default, and its Prometheus remote_write needs a client ID.
+    "global": {
+        "UNION_CONTROL_PLANE_HOST": "test-controlplane-host",
+        "AUTH_CLIENT_ID": "test-client-id",
+    },
+    "secrets": {"admin": {"create": False}},
+    # The watcher and quarantine need cluster permissions, which singleNamespace (on by
+    # default) takes away. Tests of that mode set it back explicitly.
+    "singleNamespace": False,
+}
+WATCHER = {"gpuFaultWatcher": {"enabled": True}}
+# The first union release whose operator has the quarantine controller.
+QUARANTINE_RELEASE = "2026.12.3"
+QUARANTINE = {
+    "singleNamespace": False,
+    # The controller patches nodes, so the operator needs its own service account.
+    "commonServiceAccount": {"enabled": False},
+    "image": {"union": {"tag": QUARANTINE_RELEASE}},
+    "config": {"gpuQuarantine": {"enabled": True}},
+}
+ALERTING = {"monitoring": {"alerting": {"enabled": True}}}
+PROMTOOL = os.environ.get("PROMTOOL_BIN", "promtool")
+ADMISSION_POLICY_API = "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy"
+
+
+def helm(command, values, *flags, chart=CHART):
+    with tempfile.TemporaryDirectory() as directory:
+        base = Path(directory) / "base.yaml"
+        base.write_text(yaml.safe_dump(BASE_VALUES))
+        path = Path(directory) / "values.yaml"
+        path.write_text(yaml.safe_dump(values or {}))
+        return subprocess.run(
+            [
+                HELM,
+                command,
+                "gpu-test",
+                str(chart),
+                "--namespace",
+                "union",
+                "-f",
+                str(CHART / "examples/values-test-certs.yaml"),
+                "-f",
+                str(base),
+                "-f",
+                str(path),
+                *flags,
+            ],
+            text=True,
+            capture_output=True,
+        )
+
+
+def install_notes(values):
+    result = helm("install", values, "--dry-run=client")
+    assert result.returncode == 0, result.stderr
+    return result.stdout.partition("NOTES:")[2]
+
+
+def render(
+    values=None, kube_version="1.32.0", success=True, admission_policy_api=True, chart=CHART
+):
+    flags = ["--kube-version", kube_version, "--api-versions", "monitoring.coreos.com/v1"]
+    if admission_policy_api:
+        flags += ["--api-versions", ADMISSION_POLICY_API]
+    result = helm("template", values, *flags, chart=chart)
+    if not success:
+        assert result.returncode != 0, "Invalid configuration unexpectedly rendered"
+        return result.stderr
+    assert result.returncode == 0, result.stderr
+    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+def find(docs, kind, name):
+    matches = [d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name]
+    return matches[0] if matches else None
+
+
+def watcher_docs(docs):
+    return [
+        d
+        for d in docs
+        if d["metadata"].get("labels", {}).get("app.kubernetes.io/name") == "gpufaultwatcher"
+    ]
+
+
+def operator_config(docs):
+    return yaml.safe_load(find(docs, "ConfigMap", "union-operator")["data"]["config.yaml"])
+
+
+def gpu_alerts(docs):
+    rules = next(
+        d
+        for d in docs
+        if d["kind"] == "PrometheusRule" and d["metadata"]["name"].endswith("-monitoring-rules")
+    )
+    for group in rules["spec"]["groups"]:
+        if group["name"] == "union_dataplane_gpu_alerts":
+            return {rule["alert"]: rule for rule in group["rules"]}
+    return {}
+
+
+def dashboard(docs):
+    for doc in docs:
+        if doc["kind"] == "ConfigMap" and "union-dataplane-gpu-faults.json" in doc.get("data", {}):
+            return json.loads(doc["data"]["union-dataplane-gpu-faults.json"])
+    return None
+
+
+def rules_for(role, resource):
+    return {
+        verb
+        for rule in role["rules"]
+        if resource in rule.get("resources", [])
+        for verb in rule["verbs"]
+    }
+
+
+class GpuFaultWatcherTest(unittest.TestCase):
+    def test_off_by_default(self):
+        docs = render()
+        self.assertEqual(watcher_docs(docs), [])
+        self.assertIsNone(find(docs, "ClusterRole", "union-gpufaultwatcher"))
+
+    def test_daemonset_runs_the_operator_image_on_gpu_nodes_without_reserving_capacity(self):
+        docs = render(WATCHER)
+        daemonset = find(docs, "DaemonSet", "union-gpufaultwatcher")
+        operator = find(docs, "Deployment", "union-operator")
+        pod = daemonset["spec"]["template"]["spec"]
+        container = pod["containers"][0]
+        self.assertEqual(
+            container["image"], operator["spec"]["template"]["spec"]["containers"][0]["image"]
+        )
+        self.assertEqual(container["args"][0], "gpufaultwatcher")
+        self.assertEqual(container["resources"]["requests"], {"cpu": "0", "memory": "0"})
+        self.assertEqual(
+            daemonset["spec"]["updateStrategy"],
+            {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": "25%"}},
+        )
+        self.assertTrue(pod["hostPID"])
+        terms = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        keys = {term["matchExpressions"][0]["key"] for term in terms["nodeSelectorTerms"]}
+        self.assertIn("nvidia.com/gpu.present", keys)
+        # EKS Auto Mode labels its GPU nodes under its own prefix, not Karpenter's.
+        self.assertIn("eks.amazonaws.com/instance-gpu-manufacturer", keys)
+        self.assertIn({"operator": "Exists", "effect": "NoSchedule"}, pod["tolerations"])
+
+        priority_class = find(docs, "PriorityClass", pod["priorityClassName"])
+        self.assertEqual(priority_class["preemptionPolicy"], "Never")
+        self.assertFalse(priority_class["globalDefault"])
+
+        config = yaml.safe_load(
+            find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
+        )
+        self.assertEqual(config["metricsBindAddress"], ":9096")
+        self.assertEqual(container["ports"][0]["containerPort"], 9096)
+
+    def test_config_reaches_legacy_and_combined_readers(self):
+        # cloud 082c7b54 (2026.9.7): LoadConfig uses ghodss/yaml.Unmarshal
+        # into Config, reading root fields and ignoring unknown keys.
+        # cloud 66d3a483 (2026.10.0): even the gpufaultwatcher compatibility
+        # entrypoint uses the non-strict flytestdlib accessor's gpuFaultWatcher
+        # section. The executable name alone does not choose the file format.
+        # Neither release reads stateDir, which starts in 2026.11.3, so both
+        # layouts carry it.
+        settings = {
+            "kmsgPath": "/dev/custom-kmsg",
+            "podResourcesSocket": "unix:///run/custom-kubelet/pod-resources/kubelet.sock",
+            "stateDir": "/var/lib/custom-watcher",
+            "eventsPerSecondPerGPU": 2,
+        }
+        for tag in ("2026.9.7", "v2026.9.7", "2026.10.0", "2026.10.0-beta.0", "66d3a483"):
+            with self.subTest(tag=tag):
+                docs = render(
+                    {
+                        "image": {"union": {"tag": tag}},
+                        "gpuFaultWatcher": {
+                            "enabled": True,
+                            "metricsPort": 9199,
+                            "config": settings,
+                        },
+                    }
+                )
+                pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+                container = pod["containers"][0]
+                self.assertEqual(
+                    container["args"], ["gpufaultwatcher", "--config", "/etc/union/config.yaml"]
+                )
+                config_mount = next(m for m in container["volumeMounts"] if m["name"] == "config")
+                config_volume = next(v for v in pod["volumes"] if v["name"] == "config")
+                path = Path(container["args"][2]).relative_to(config_mount["mountPath"])
+                configmap = find(docs, "ConfigMap", config_volume["configMap"]["name"])
+                config = yaml.safe_load(configmap["data"][str(path)])
+                legacy = {key: value for key, value in config.items() if key != "gpuFaultWatcher"}
+                combined = config["gpuFaultWatcher"]
+                expected = {**settings, "metricsBindAddress": ":9199"}
+                self.assertEqual(legacy, expected)
+                self.assertEqual(combined, expected)
+                self.assertEqual(container["ports"][0]["containerPort"], 9199)
+                for probe in ("startupProbe", "livenessProbe"):
+                    self.assertEqual(container[probe]["httpGet"]["port"], "metrics")
+                service = find(docs, "Service", "union-gpufaultwatcher")
+                self.assertEqual(service["spec"]["ports"][0]["port"], 9199)
+                volumes = {
+                    v["name"]: v["hostPath"]["path"] for v in pod["volumes"] if "hostPath" in v
+                }
+                mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+                for name, path in {
+                    "kmsg": settings["kmsgPath"],
+                    "pod-resources": "/run/custom-kubelet/pod-resources",
+                    "state": settings["stateDir"],
+                }.items():
+                    self.assertEqual(volumes[name], path)
+                    self.assertEqual(mounts[name], path)
+
+    def test_config_change_restarts_the_watcher(self):
+        def checksum(values):
+            pod = find(render(values), "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]
+            return pod["metadata"]["annotations"]["configChecksum"]
+
+        default = checksum(WATCHER)
+        for override in (
+            {"metricsPort": 9199},
+            {"config": {"stateDir": "/var/lib/custom"}},
+            {"config": {"podResourcesSocket": "/run/custom/kubelet.sock"}},
+        ):
+            with self.subTest(override=override):
+                self.assertNotEqual(
+                    default, checksum({"gpuFaultWatcher": {"enabled": True, **override}})
+                )
+
+    def test_watcher_account_carries_the_shared_pull_secrets(self):
+        # The watcher runs the operator image, which the shared account pulls with these.
+        secrets = [{"name": "mirror"}]
+        shared = {**WATCHER, "commonServiceAccount": {"imagePullSecrets": secrets}}
+        account = find(render(shared), "ServiceAccount", "union-gpufaultwatcher")
+        self.assertEqual(account["imagePullSecrets"], secrets)
+        split = {**WATCHER, "commonServiceAccount": {"enabled": False, "imagePullSecrets": secrets}}
+        account = find(render(split), "ServiceAccount", "union-gpufaultwatcher")
+        self.assertNotIn("imagePullSecrets", account)
+
+    def test_existing_priority_class_is_used_and_not_created(self):
+        docs = render({"gpuFaultWatcher": {"enabled": True, "priorityClassName": "node-low"}})
+        pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+        self.assertEqual(pod["priorityClassName"], "node-low")
+        self.assertEqual([d for d in watcher_docs(docs) if d["kind"] == "PriorityClass"], [])
+
+    def test_pod_resources_mount_follows_the_socket(self):
+        socket = "unix:///run/k3s/pod-resources/kubelet.sock"
+        docs = render(
+            {"gpuFaultWatcher": {"enabled": True, "config": {"podResourcesSocket": socket}}}
+        )
+        pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+        volume = next(v for v in pod["volumes"] if v["name"] == "pod-resources")
+        self.assertEqual(volume["hostPath"]["path"], "/run/k3s/pod-resources")
+
+    def test_state_dir_is_the_only_writable_host_mount(self):
+        docs = render(WATCHER)
+        pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+        container = pod["containers"][0]
+        self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
+        host_volumes = {v["name"]: v["hostPath"] for v in pod["volumes"] if "hostPath" in v}
+        self.assertEqual(
+            host_volumes["state"],
+            {"path": "/var/lib/union/gpufaultwatcher", "type": "DirectoryOrCreate"},
+        )
+        writable = [
+            m["name"]
+            for m in container["volumeMounts"]
+            if m["name"] in host_volumes and not m.get("readOnly")
+        ]
+        self.assertEqual(writable, ["state"])
+        mount = next(m for m in container["volumeMounts"] if m["name"] == "state")
+        self.assertEqual(mount["mountPath"], "/var/lib/union/gpufaultwatcher")
+        config = yaml.safe_load(
+            find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
+        )
+        self.assertEqual(config["stateDir"], "/var/lib/union/gpufaultwatcher")
+
+    def test_invalid_config_fails(self):
+        for config, expected in [
+            ({"metricsBindAddress": ":1234"}, "gpuFaultWatcher.metricsPort"),
+            ({"podResourcesSocket": "kubelet.sock"}, "absolute path"),
+            ({"podResourcesSocket": "unix:///kubelet.sock"}, "absolute path"),
+            ({"stateDir": "var/lib/union"}, "gpuFaultWatcher.config.stateDir"),
+            ({"stateDir": "/"}, "gpuFaultWatcher.config.stateDir"),
+            ({"stateDir": "//"}, "gpuFaultWatcher.config.stateDir"),
+        ]:
+            with self.subTest(config=config):
+                values = {"gpuFaultWatcher": {"enabled": True, "config": config}}
+                self.assertIn(expected, render(values, success=False))
+
+    def test_rbac_writes_node_status_but_never_cordons_or_taints(self):
+        role = find(render(WATCHER), "ClusterRole", "union-gpufaultwatcher")
+        self.assertEqual(rules_for(role, "nodes/status"), {"patch"})
+        self.assertEqual(rules_for(role, "nodes"), {"get"})
+        self.assertEqual(rules_for(role, "pods"), {"get", "list", "watch"})
+
+    def test_without_cluster_permissions_fails(self):
+        # The watcher is privileged, in the host PID namespace and bound to a ClusterRole,
+        # so an install without cluster permissions must not get it silently, with or
+        # without its scrape, alerts and dashboard.
+        monitoring = {
+            "monitoring": {
+                "serviceMonitors": {"enabled": True},
+                "alerting": {"enabled": True},
+                "dashboards": {"enabled": True},
+            }
+        }
+        for values in (
+            {"singleNamespace": True},
+            {"config": {"operator": {"disableClusterPermissions": True}}},
+            {"config": {"configOverrides": {"operator": {"disableClusterPermissions": True}}}},
+            {"config": {"operator": {"disableClusterPermissions": '{{ print "true" }}'}}},
+            # A false explicit value does not hide a true override the operator reads.
+            {
+                "config": {
+                    "operator": {"disableClusterPermissions": "false"},
+                    "configOverrides": {"operator": {"disableClusterPermissions": True}},
+                }
+            },
+            # The operator reads the overrides after templating, keys included.
+            {
+                "config": {
+                    "configOverrides": {
+                        "operator": {'{{ print "disableClusterPermissions" }}': True}
+                    }
+                }
+            },
+        ):
+            for extra in ({}, monitoring):
+                with self.subTest(values=values, extra=extra):
+                    stderr = render({**WATCHER, **extra, **values}, success=False)
+                    self.assertIn("gpuFaultWatcher.enabled needs cluster permissions", stderr)
+
+    def test_values_from_a_chart_without_the_features_render(self):
+        # helm upgrade --reuse-values from an older chart keeps values without these maps.
+        values = {"gpuFaultWatcher": None, "config": {"gpuQuarantine": None}}
+        for extra in ({}, {"singleNamespace": False, "proxy": {"gpuNodes": None}}):
+            with self.subTest(extra=extra):
+                docs = render({**values, **extra})
+                self.assertIsNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+                self.assertNotIn("gpuQuarantine", operator_config(docs))
+
+    def test_disable_cluster_permissions_is_read_as_the_operator_reads_it(self):
+        # A string is templated and read as a boolean, as for the operator's own RBAC.
+        for value in ("false", '{{ print "false" }}'):
+            with self.subTest(value=value):
+                values = {**WATCHER, "config": {"operator": {"disableClusterPermissions": value}}}
+                self.assertIsNotNone(find(render(values), "DaemonSet", "union-gpufaultwatcher"))
+
+    def test_enabled_must_be_a_boolean(self):
+        # A quoted "false" is truthy, so it would deploy the privileged watcher.
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                stderr = render({"gpuFaultWatcher": {"enabled": value}}, success=False)
+                self.assertIn("gpuFaultWatcher.enabled must be a YAML boolean", stderr)
+
+    def test_single_namespace_renders_no_watcher_objects(self):
+        docs = render({"singleNamespace": True})
+        self.assertEqual(watcher_docs(docs), [])
+        for kind in ("DaemonSet", "ClusterRole", "ClusterRoleBinding"):
+            self.assertIsNone(find(docs, kind, "union-gpufaultwatcher"))
+        self.assertIsNone(find(docs, "PriorityClass", "gpu-test-gpufaultwatcher"))
+        self.assertFalse(
+            [
+                d
+                for d in docs
+                if d["kind"].startswith("ValidatingAdmissionPolicy")
+                and "gpufaultwatcher" in d["metadata"]["name"]
+            ]
+        )
+
+    def test_global_pod_labels_reach_the_watcher_pods(self):
+        docs = render({**WATCHER, "additionalPodLabels": {"team": "gpu", "cost-center": "ml"}})
+        daemonset = find(docs, "DaemonSet", "union-gpufaultwatcher")
+        labels = daemonset["spec"]["template"]["metadata"]["labels"]
+        self.assertEqual(labels["team"], "gpu")
+        self.assertEqual(labels["cost-center"], "ml")
+        self.assertTrue(daemonset["spec"]["selector"]["matchLabels"].items() <= labels.items())
+
+    def test_admission_policies_hold_the_watcher_to_its_own_node_from_kubernetes_1_30(self):
+        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        opted_out = {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False}}
+        for docs in (
+            render(WATCHER, "1.29.0"),
+            render(WATCHER, "1.30.0", admission_policy_api=False),
+            render(opted_out, "1.30.0"),
+        ):
+            for name in names:
+                for kind in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                    self.assertIsNone(find(docs, kind, name))
+        docs = render(WATCHER, "1.30.0")
+        for name in names:
+            with self.subTest(name=name):
+                policy = find(docs, "ValidatingAdmissionPolicy", name)
+                self.assertIn(
+                    "system:serviceaccount:union:union-gpufaultwatcher",
+                    policy["spec"]["matchConditions"][0]["expression"],
+                )
+                binding = find(docs, "ValidatingAdmissionPolicyBinding", name)
+                self.assertEqual(binding["spec"]["policyName"], name)
+                self.assertEqual(binding["spec"]["validationActions"], ["Deny"])
+        events = find(docs, "ValidatingAdmissionPolicy", names[1])["spec"]
+        self.assertEqual(events["matchConstraints"]["matchPolicy"], "Equivalent")
+        self.assertEqual(events["matchConstraints"]["resourceRules"][0]["resources"], ["events"])
+        validation = events["validations"][0]["expression"]
+        for field in ("variables.instance", "variables.host"):
+            self.assertIn(field, validation)
+        # An update must also leave alone events reported from another node.
+        update = events["validations"][1]["expression"]
+        for field in ("variables.oldInstance", "variables.oldHost"):
+            self.assertIn(field, update)
+        # A token that names no node is refused, not let through.
+        for name in names:
+            with self.subTest(name=name):
+                policy = find(docs, "ValidatingAdmissionPolicy", name)["spec"]
+                self.assertEqual(policy["variables"][0]["name"], "node")
+                self.assertTrue(
+                    policy["validations"][0]["expression"].startswith('variables.node != ""')
+                )
+        role = find(docs, "ClusterRole", "union-gpufaultwatcher")
+        self.assertEqual(rules_for(role, "events"), {"create", "patch"})
+
+    def test_restrict_node_writes_is_on_unless_set_to_false(self):
+        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        # A release upgraded with --reuse-values from a chart without the key has no
+        # value at all, and a null removes the default.
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "dataplane"
+            shutil.copytree(CHART, chart)
+            defaults = chart / "values.yaml"
+            text = defaults.read_text()
+            self.assertEqual(text.count("  restrictNodeWrites: true\n"), 1)
+            defaults.write_text(text.replace("  restrictNodeWrites: true\n", ""))
+            missing = render(WATCHER, "1.30.0", chart=chart)
+        null = render({"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": None}}, "1.30.0")
+        opted_out = render(
+            {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False}}, "1.30.0"
+        )
+        for name in names:
+            with self.subTest(name=name):
+                for docs in (missing, null):
+                    self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+                    self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicyBinding", name))
+                self.assertIsNone(find(opted_out, "ValidatingAdmissionPolicy", name))
+
+    def test_restrict_node_writes_must_be_a_boolean(self):
+        # A quoted "false" is truthy, so it would keep the policies it means to remove.
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                values = {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": value}}
+                stderr = render(values, "1.30.0", success=False)
+                self.assertIn("gpuFaultWatcher.restrictNodeWrites must be a YAML boolean", stderr)
+
+
+class GpuQuarantineTest(unittest.TestCase):
+    def test_off_by_default(self):
+        docs = render({"singleNamespace": False})
+        self.assertNotIn("gpuQuarantine", operator_config(docs))
+        self.assertIsNone(find(docs, "ClusterRole", "union-operator-cluster-write"))
+        role = find(docs, "Role", "union-operator-comp-ns-write")
+        self.assertEqual(rules_for(role, "leases") if role else set(), set())
+
+    def test_enabled_renders_the_section_in_dry_run(self):
+        docs = render(QUARANTINE)
+        self.assertEqual(
+            operator_config(docs)["gpuQuarantine"],
+            {
+                "enabled": True,
+                "dryRun": True,
+                "cordon": True,
+                "maxQuarantinedNodes": 5,
+                "resyncPeriod": "10m",
+                "faultHistory": {"enabled": True},
+            },
+        )
+        enforcing = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": True, "dryRun": False}}}
+        self.assertFalse(operator_config(render(enforcing))["gpuQuarantine"]["dryRun"])
+
+    def test_enabled_grants_node_patches_events_and_the_lease(self):
+        docs = render(QUARANTINE)
+        self.assertTrue(
+            {"get", "list", "watch"}
+            <= rules_for(find(docs, "ClusterRole", "union-operator-cluster-read"), "nodes")
+        )
+        cluster_role = find(docs, "ClusterRole", "union-operator-cluster-write")
+        self.assertEqual(rules_for(cluster_role, "nodes"), {"patch"})
+        self.assertEqual(rules_for(cluster_role, "nodes/status"), {"patch"})
+        self.assertEqual(rules_for(cluster_role, "events"), {"create", "patch"})
+        role = find(docs, "Role", "union-operator-comp-ns-write")
+        self.assertEqual(rules_for(role, "leases"), {"get", "create", "update"})
+
+    def test_operator_knows_its_pod_for_the_lease(self):
+        operator = find(render(QUARANTINE), "Deployment", "union-operator")
+        env = {e["name"]: e for e in operator["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"], "metadata.name")
+        self.assertEqual(
+            env["POD_NAMESPACE"]["valueFrom"]["fieldRef"]["fieldPath"], "metadata.namespace"
+        )
+
+    def test_without_cluster_permissions_fails(self):
+        for values in (
+            {"singleNamespace": True},
+            {"singleNamespace": False, "config": {"operator": {"disableClusterPermissions": True}}},
+            {
+                "singleNamespace": False,
+                "config": {"configOverrides": {"operator": {"disableClusterPermissions": True}}},
+            },
+        ):
+            with self.subTest(values=values):
+                values = {
+                    **QUARANTINE,
+                    **values,
+                    "config": {**values.get("config", {}), **QUARANTINE["config"]},
+                }
+                self.assertIn("cluster permissions", render(values, success=False))
+
+    def test_enabled_must_be_a_boolean(self):
+        for value in ("false", "true"):
+            with self.subTest(value=value):
+                values = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": value}}}
+                stderr = render(values, success=False)
+                self.assertIn("config.gpuQuarantine.enabled must be a YAML boolean", stderr)
+
+    def test_shared_service_account_fails_and_the_writes_bind_to_the_operator(self):
+        shared = {**QUARANTINE, "commonServiceAccount": {"enabled": True}}
+        # Rules granted by hand would land on the shared account too, so that fails.
+        byo = {"operator": {"serviceAccount": {"create": False}}}
+        for values in (shared, {**shared, **byo}):
+            with self.subTest(values=values):
+                stderr = render(values, success=False)
+                self.assertIn("needs the operator on its own service account", stderr)
+        self.assertIn("gpuQuarantine", operator_config(render({**QUARANTINE, **byo})))
+        docs = render(QUARANTINE)
+        bindings = [
+            d
+            for d in docs
+            if d["kind"] == "ClusterRoleBinding"
+            and d["roleRef"]["name"] == "union-operator-cluster-write"
+        ]
+        self.assertEqual(len(bindings), 1)
+        self.assertEqual(
+            bindings[0]["subjects"],
+            [{"kind": "ServiceAccount", "name": "operator-system", "namespace": "union"}],
+        )
+
+    def test_section_in_config_overrides_fails(self):
+        # The operator also reads config.configOverrides, where the section would skip
+        # the version and permission checks and the controller's RBAC.
+        for gpu_quarantine in ({"enabled": True}, {"enabled": False}):
+            with self.subTest(gpu_quarantine=gpu_quarantine):
+                values = {"config": {"configOverrides": {"gpuQuarantine": gpu_quarantine}}}
+                stderr = render(values, success=False)
+                self.assertIn("config.configOverrides.gpuQuarantine is not supported", stderr)
+        # The ConfigMap templates the overrides, so a key that templating produces counts.
+        templated = {"config": {"configOverrides": {'{{ print "gpuQuarantine" }}': {}}}}
+        stderr = render(templated, success=False)
+        self.assertIn("config.configOverrides.gpuQuarantine is not supported", stderr)
+
+    def test_notes_warn_when_the_chart_grants_the_operator_no_rbac(self):
+        byo = {**QUARANTINE, "operator": {"serviceAccount": {"create": False}}}
+        self.assertIn("grants the operator no RBAC", install_notes(byo))
+        self.assertNotIn("RBAC", install_notes(QUARANTINE))
+        without_quarantine = {"singleNamespace": False, "operator": byo["operator"]}
+        self.assertNotIn("RBAC", install_notes(without_quarantine))
+
+    def test_operator_release_without_the_controller_fails(self):
+        for tag in (
+            "2026.9.7",
+            "v2026.9.7",
+            "2026.9.7-beta.1",
+            "2026.10.0",
+            "2026.11.2-2",
+            "2026.12.2",
+        ):
+            with self.subTest(tag=tag):
+                values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
+                self.assertIn(
+                    f"needs union operator {QUARANTINE_RELEASE} or later: operator {tag}",
+                    render(values, success=False),
+                )
+
+    def test_release_with_the_controller_or_build_tags_pass(self):
+        for tag in (
+            QUARANTINE_RELEASE,
+            f"{QUARANTINE_RELEASE}-beta.0",
+            "v2026.12.3",
+            "2026.12.4",
+            "6caf8646",
+        ):
+            with self.subTest(tag=tag):
+                values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
+                self.assertIn("gpuQuarantine", operator_config(render(values)))
+
+
+class GpuMonitoringTest(unittest.TestCase):
+    def test_nothing_without_the_features(self):
+        docs = render(ALERTING)
+        self.assertEqual(gpu_alerts(docs), {})
+        self.assertIsNone(find(docs, "ServiceMonitor", "union-gpufaultwatcher"))
+        self.assertIsNone(dashboard(docs))
+
+    def test_watcher_alerts_need_alerting(self):
+        self.assertEqual(gpu_alerts(render(WATCHER)), {})
+        self.assertEqual(
+            set(gpu_alerts(render({**WATCHER, **ALERTING}))),
+            {
+                "UnionDPGPUFaultDetected",
+                "UnionDPGPUFaultUnresolved",
+                "UnionDPGPUFaultWatcherUnavailable",
+            },
+        )
+
+    def test_quarantine_adds_the_held_alert_and_the_release_instruction(self):
+        alerts = gpu_alerts(render({**WATCHER, **QUARANTINE, **ALERTING}))
+        self.assertIn("UnionDPGPUQuarantineHeld", alerts)
+        release = "union.ai/gpu-quarantine-release"
+        self.assertIn(release, alerts["UnionDPGPUFaultUnresolved"]["annotations"]["description"])
+        unresolved = gpu_alerts(render({**WATCHER, **ALERTING}))["UnionDPGPUFaultUnresolved"]
+        self.assertNotIn(release, unresolved["annotations"]["description"])
+
+    def test_watcher_scrape_labels_the_node_and_drops_the_watcher_pod(self):
+        docs = render(WATCHER)
+        monitor = find(docs, "ServiceMonitor", "union-gpufaultwatcher")
+        endpoint = monitor["spec"]["endpoints"][0]
+        self.assertTrue(endpoint["honorLabels"])
+        self.assertIn(
+            {"sourceLabels": ["__meta_kubernetes_pod_node_name"], "targetLabel": "node"},
+            endpoint["relabelings"],
+        )
+        self.assertIn({"action": "labeldrop", "regex": "pod"}, endpoint["relabelings"])
+        service = find(docs, "Service", "union-gpufaultwatcher")
+        self.assertEqual(service["spec"]["selector"], monitor["spec"]["selector"]["matchLabels"])
+        self.assertEqual(service["spec"]["ports"][0]["name"], endpoint["port"])
+
+        off = render({**WATCHER, "monitoring": {"serviceMonitors": {"enabled": False}}})
+        self.assertIsNone(find(off, "ServiceMonitor", "union-gpufaultwatcher"))
+
+    def test_embedded_prometheus_scrapes_the_watcher_only_when_enabled(self):
+        def scrape_jobs(values):
+            config = find(render(values), "ConfigMap", "gpu-test-prometheus")
+            if config is None:
+                return None
+            prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
+            return {job["job_name"]: job for job in prometheus["scrape_configs"]}
+
+        self.assertNotIn("gpufaultwatcher", scrape_jobs({}))
+        job = scrape_jobs(WATCHER)["gpufaultwatcher"]
+        self.assertTrue(job["honor_labels"])
+        self.assertIn(
+            {"source_labels": ["__meta_kubernetes_pod_node_name"], "target_label": "node"},
+            job["relabel_configs"],
+        )
+        keep = job["relabel_configs"][0]
+        self.assertEqual(keep["regex"], "gpufaultwatcher")
+        self.assertIsNone(scrape_jobs({**WATCHER, "prometheus": {"enabled": False}}))
+
+    def test_embedded_prometheus_keeps_the_kube_state_metrics_the_dashboard_and_alerts_read(self):
+        docs = render({**WATCHER, **ALERTING})
+        config = find(docs, "ConfigMap", "gpu-test-prometheus")
+        prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
+        job = next(j for j in prometheus["scrape_configs"] if j["job_name"] == "kube-state-metrics")
+        keep = next(
+            r
+            for r in job["metric_relabel_configs"]
+            if r["action"] == "keep" and r["source_labels"] == ["__name__"]
+        )
+        exprs = [
+            target["expr"]
+            for panel in dashboard(docs)["panels"]
+            for target in panel.get("targets", [])
+        ]
+        exprs += [rule["expr"] for rule in gpu_alerts(docs).values()]
+        metrics = {m for expr in exprs for m in re.findall(r"\bkube_[a-z_]+", expr)}
+        self.assertTrue({"kube_daemonset_status_number_ready", "kube_node_created"} <= metrics)
+        for metric in metrics:
+            with self.subTest(metric=metric):
+                self.assertRegex(metric, f"^(?:{keep['regex']})$")
+
+    def test_embedded_prometheus_labels_operator_metrics_with_the_namespace_for_quarantine(self):
+        # The dashboard's quarantine panels filter on namespace.
+        def union_services(values):
+            config = find(render(values), "ConfigMap", "gpu-test-prometheus")
+            prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
+            return next(
+                j for j in prometheus["scrape_configs"] if j["job_name"] == "union-services"
+            )
+
+        # Only GPU quarantine series that lack a namespace get one, so the operator's
+        # other series keep their labels.
+        relabel = {
+            "source_labels": ["__name__", "namespace"],
+            "regex": "union_gpuquarantine_.+;",
+            "target_label": "namespace",
+            "replacement": "union",
+        }
+        self.assertIn(relabel, union_services(QUARANTINE)["metric_relabel_configs"])
+        self.assertNotIn("metric_relabel_configs", union_services(WATCHER))
+
+    def test_scrape_config_renders_in_the_prometheus_subchart_context(self):
+        # With configMapOverrideName cleared the subchart renders extraScrapeConfigs in its
+        # own context, which has none of this chart's values.
+        values = {**WATCHER, **QUARANTINE, "prometheus": {"server": {"configMapOverrideName": ""}}}
+        self.assertTrue(render(values))
+
+    def test_operator_metrics_port_is_scraped_for_quarantine(self):
+        docs = render(QUARANTINE)
+        monitor = find(docs, "ServiceMonitor", "union-service-monitor")
+        service = find(docs, "Service", "union-operator")
+        selector = monitor["spec"]["selector"]["matchLabels"]
+        self.assertTrue(selector.items() <= service["metadata"]["labels"].items())
+        ports = {port["name"]: port["port"] for port in service["spec"]["ports"]}
+        self.assertEqual(ports[monitor["spec"]["endpoints"][0]["port"]], 10254)
+
+    def test_dashboard_ships_with_either_feature(self):
+        for values in (WATCHER, QUARANTINE):
+            with self.subTest(values=values):
+                board = dashboard(render(values))
+                self.assertEqual(board["uid"], "union-dp-gpu-faults")
+                namespace = board["templating"]["list"][1]["current"]["value"]
+                self.assertEqual(namespace, "union")
+        self.assertIsNone(
+            dashboard(render({**WATCHER, "monitoring": {"dashboards": {"enabled": False}}}))
+        )
+
+
+class GpuNodesApiTest(unittest.TestCase):
+    def test_proxy_lists_and_watches_nodes_and_pods(self):
+        docs = render({"singleNamespace": False})
+        role = find(docs, "ClusterRole", "union-proxy-cluster-read")
+        self.assertEqual(rules_for(role, "nodes"), {"list", "watch"})
+        pods = find(docs, "ClusterRole", "union-proxy-work-ns-cluster-read")
+        self.assertTrue({"list", "watch"} <= rules_for(pods, "pods"))
+
+    def test_proxy_node_rule_can_be_turned_off(self):
+        values = {"singleNamespace": False, "proxy": {"gpuNodes": {"enabled": False}}}
+        docs = render(values)
+        self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
+        pods = find(docs, "ClusterRole", "union-proxy-work-ns-cluster-read")
+        self.assertTrue({"list", "watch"} <= rules_for(pods, "pods"))
+
+    def test_proxy_node_rule_flag_must_be_a_boolean(self):
+        values = {"singleNamespace": False, "proxy": {"gpuNodes": {"enabled": "false"}}}
+        self.assertIn(
+            "proxy.gpuNodes.enabled must be a YAML boolean", render(values, success=False)
+        )
+
+    def test_single_namespace_proxy_gets_no_node_rule(self):
+        docs = render({"singleNamespace": True})
+        self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
+
+
+def watcher_series(
+    metric, node, values, gpu="0", kind="xid", instance="watcher-a", namespace="union"
+):
+    labels = (
+        f'severity="critical", node="{node}", kind="{kind}", code="79", gpu="{gpu}", '
+        f'namespace="{namespace}", instance="{instance}"'
+    )
+    return {"series": f"{metric}{{{labels}}}", "values": values}
+
+
+def faults(node, values, **labels):
+    return watcher_series("union_gpufaultwatcher_faults_total", node, values, **labels)
+
+
+def last_fault(node, values, **labels):
+    return watcher_series(
+        "union_gpufaultwatcher_last_fault_timestamp_seconds", node, values, **labels
+    )
+
+
+def watcher_pod(node, values, ready):
+    """The watcher pod on node: its kube_pod_info and its Ready condition."""
+    pod = f"union-gpufaultwatcher-{node}"
+    return [
+        {
+            "series": (
+                f'kube_pod_info{{namespace="union", pod="{pod}", node="{node}", '
+                'created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"}'
+            ),
+            "values": values,
+        },
+        {
+            "series": f'kube_pod_status_ready{{namespace="union", pod="{pod}", condition="true"}}',
+            "values": ready,
+        },
+    ]
+
+
+def fired(**labels):
+    return {"exp_labels": {"severity": "warning", "namespace": "union", **labels}}
+
+
+DAY = 86400
+
+# Each case is (input series, [(eval time, alert, expected alerts)]), on a one-minute grid.
+PROMTOOL_CASES = [
+    # The last fault gauge holds the fault's Unix time; the test clock starts at 0.
+    (
+        [
+            last_fault("new", "_x20 1200x20"),
+            last_fault("repeat", f"{-DAY}x30 1800x30"),
+            # A new fault on GPU 1 while GPU 0 still reports one from yesterday.
+            last_fault("second-gpu", f"{-DAY}x60"),
+            last_fault("second-gpu", "_x30 1800x30", gpu="1"),
+            # Yesterday's fault reappears after a scrape gap without moving.
+            last_fault("scrape-gap", f"{-DAY}x20 _x15 {-DAY}x25"),
+        ],
+        [
+            (
+                "25m",
+                "UnionDPGPUFaultDetected",
+                [fired(node="new", kind="xid", code="79")],
+            ),
+            (
+                "35m",
+                "UnionDPGPUFaultDetected",
+                [
+                    fired(node="repeat", kind="xid", code="79"),
+                    fired(node="second-gpu", kind="xid", code="79"),
+                ],
+            ),
+            ("45m", "UnionDPGPUFaultDetected", []),
+        ],
+    ),
+    # A second dataplane on the same Prometheus reports a new fault from its own
+    # namespace. This release does not alert on it.
+    (
+        [last_fault("other-release", "_x10 600x30", namespace="other")],
+        [("15m", "UnionDPGPUFaultDetected", [])],
+    ),
+    # Prometheus restarted with empty storage while the watcher kept a fault from
+    # yesterday: the counter looks new, the gauge has not moved, and nothing fires.
+    (
+        [faults("old", "1x30"), last_fault("old", f"{-DAY}x30")],
+        [("2m", "UnionDPGPUFaultDetected", []), ("20m", "UnionDPGPUFaultDetected", [])],
+    ),
+    # A fault at 10m, then the watcher restarts at 12m and comes back without the gauge.
+    # The lookback still holds the fault until it is 10 minutes old.
+    (
+        [last_fault("restarted", f"{-DAY}x9 600x1 stale")],
+        [
+            ("15m", "UnionDPGPUFaultDetected", [fired(node="restarted", kind="xid", code="79")]),
+            ("21m", "UnionDPGPUFaultDetected", []),
+        ],
+    ),
+    # The watcher restarts in place at 20m, so its counter and gauge go stale, and the
+    # same GPU faults again at 26m with the same labels.
+    (
+        [faults("node", "1x20 stale _x5 1x20"), last_fault("node", f"{-DAY}x20 stale _x5 1560x20")],
+        [
+            ("24m", "UnionDPGPUFaultDetected", []),
+            ("28m", "UnionDPGPUFaultDetected", [fired(node="node", kind="xid", code="79")]),
+        ],
+    ),
+    (
+        [
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="faulted", instance="ksm-a"}',
+                "values": "1x40 stale",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="faulted", instance="ksm-b"}',
+                "values": "_x40 1x40",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="released"}',
+                "values": "1x30 0x50",
+            },
+        ],
+        [
+            ("55m", "UnionDPGPUFaultUnresolved", []),
+            ("65m", "UnionDPGPUFaultUnresolved", [fired(node="faulted")]),
+        ],
+    ),
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 1x50",
+            },
+        ],
+        [
+            ("38m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "45m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 1x5 0x5 1x5 0x40",
+            },
+        ],
+        [("40m", "UnionDPGPUFaultWatcherUnavailable", [])],
+    ),
+    # kube-state-metrics reports no watcher DaemonSet, as after it was deleted.
+    (
+        [{"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x40"}],
+        [
+            ("25m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "35m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
+    # Prometheus starts with no history and a watcher already unavailable: the alert
+    # still waits the full 30 minutes.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "1x40",
+            },
+        ],
+        [
+            ("25m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "35m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
+    # A fleet that keeps adding GPU nodes: a watcher is always coming up somewhere, but
+    # never on a node older than 10 minutes, so nothing fires.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 1x80",
+            },
+            {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
+            *(
+                series
+                for m in range(11, 90, 8)
+                for series in (
+                    {
+                        "series": f'kube_node_created{{node="new-{m}"}}',
+                        "values": f"_x{m} {m * 60}x{90 - m}",
+                    },
+                    # Each watcher is ready 8 minutes after its node, as the next node comes.
+                    *watcher_pod(f"new-{m}", f"_x{m} 1x{90 - m}", f"_x{m} 0x7 1x{max(82 - m, 0)}"),
+                )
+            ),
+        ],
+        [
+            ("45m", "UnionDPGPUFaultWatcherUnavailable", []),
+            ("85m", "UnionDPGPUFaultWatcherUnavailable", []),
+        ],
+    ),
+    # An older node's watcher stays down while new GPU nodes keep coming up with ready
+    # watchers. A ready watcher gives no grace, so the alert fires.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 1x80",
+            },
+            {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
+            *(
+                series
+                for m in range(11, 90, 8)
+                for series in (
+                    {
+                        "series": f'kube_node_created{{node="new-{m}"}}',
+                        "values": f"_x{m} {m * 60}x{90 - m}",
+                    },
+                    *watcher_pod(f"new-{m}", f"_x{m} 1x{90 - m}", f"_x{m} 1x{90 - m}"),
+                )
+            ),
+        ],
+        [
+            ("38m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "45m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
+    # A CPU-only pool keeps adding nodes while one GPU watcher stays down. The CPU nodes
+    # run no watcher, so they give no grace and the alert fires.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 1x80",
+            },
+            {"series": 'kube_node_created{node="gpu"}', "values": f"{-DAY}x90"},
+            *(
+                {
+                    "series": f'kube_node_created{{node="cpu-{m}"}}',
+                    "values": f"_x{m} {m * 60}x{90 - m}",
+                }
+                for m in range(11, 90, 8)
+            ),
+        ],
+        [
+            ("38m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "45m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
+    # Two watchers unavailable but only one node new in the last 10 minutes, so one is
+    # missing on an older node.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "values": "0x10 2x50",
+            },
+            {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x60"},
+            {"series": 'kube_node_created{node="new"}', "values": "_x30 1800x30"},
+            *watcher_pod("new", "_x30 1x30", "_x30 0x30"),
+        ],
+        [
+            ("38m", "UnionDPGPUFaultWatcherUnavailable", []),
+            (
+                "45m",
+                "UnionDPGPUFaultWatcherUnavailable",
+                [fired(daemonset="union-gpufaultwatcher")],
+            ),
+        ],
+    ),
+    # Node a is held from 11m until its release at 51m, and node b from 42m. The
+    # namespace always has a held node after 11m, but neither node was held for an hour
+    # until b is at 102m.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="a", reason="Xid79"}',
+                "values": "1x50 stale",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="a"}',
+                "values": "1x10 0x120",
+            },
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="b", reason="Xid79"}',
+                "values": "_x30 1x100",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="b"}',
+                "values": "_x30 1x11 0x89",
+            },
+            {"series": 'kube_node_info{node="a"}', "values": "1x130"},
+            {"series": 'kube_node_info{node="b"}', "values": "_x30 1x100"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "0x10 1x30 2x9 1x80",
+            },
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="follower"}',
+                "values": "0x130",
+            },
+        ],
+        [
+            ("75m", "UnionDPGPUQuarantineHeld", []),
+            ("100m", "UnionDPGPUQuarantineHeld", []),
+            ("105m", "UnionDPGPUQuarantineHeld", [fired(node="b")]),
+        ],
+    ),
+    # kube-state-metrics stops reporting node c, whose fault is still current, while
+    # node d is held. Only d fires: c's missing condition is no evidence it cleared.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="c", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="d", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="d"}',
+                "values": "0x90",
+            },
+            {"series": 'kube_node_info{node="d"}', "values": "1x90"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "1x90",
+            },
+        ],
+        [("75m", "UnionDPGPUQuarantineHeld", [fired(node="d")])],
+    ),
+    # The operator counts no held node, so a node kube-state-metrics reports without a
+    # true condition does not fire either.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="leader", node="e", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {"series": 'kube_node_info{node="e"}', "values": "1x90"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "0x90",
+            },
+        ],
+        [("75m", "UnionDPGPUQuarantineHeld", [])],
+    ),
+    # A second dataplane on the same Prometheus holds node f, and its operator counts
+    # it. This release holds no node, so its alert stays quiet.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="other", pod="leader", node="f", reason="Xid79"}',
+                "values": "1x90",
+            },
+            {"series": 'kube_node_info{node="f"}', "values": "1x90"},
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="other", pod="leader"}',
+                "values": "1x90",
+            },
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "0x90",
+            },
+        ],
+        [("75m", "UnionDPGPUQuarantineHeld", [])],
+    ),
+]
+
+
+# At 150m over a 1h range: a fault from long before, one on a node replaced within
+# the range, a new one, one more on an old series, Xid and SXid faults with the same
+# code, a new series that never counted a fault, a new series that counts five
+# faults, restarts in place and counts one more with the same labels, a new series
+# scraped once before its node went, and an old series whose scrapes stopped for 20
+# minutes over the start of the range.
+FAULT_TABLE_SERIES = [
+    faults("old", "1x180"),
+    faults("replaced", "_x100 1x10 stale"),
+    faults("new", "_x120 1x60"),
+    faults("bumped", "1x100 2x80"),
+    faults("both-kinds", "_x120 1x60"),
+    faults("both-kinds", "_x120 1x60", kind="sxid"),
+    faults("zero", "_x120 0x60"),
+    faults("restarted", "_x100 1+1x4 5x5 stale _x4 1x40"),
+    faults("single-scrape", "_x140 1 stale"),
+    faults("gap", "1x80 _x20 1x50"),
+]
+FAULT_TABLE_ROWS = [
+    ("replaced", "xid", 1),
+    ("new", "xid", 1),
+    # increase() extrapolates 59 minutes of samples to the 60 minute range.
+    ("bumped", "xid", 60 / 59),
+    ("both-kinds", "xid", 1),
+    ("both-kinds", "sxid", 1),
+    # The last count plus the five before the restart, which increase() extrapolates
+    # by half a scrape interval over the 50 minutes the series was sampled.
+    ("restarted", "xid", 1 + 5 * 91 / 90),
+    ("single-scrape", "xid", 1),
+]
+
+
+class GpuPromtoolTest(unittest.TestCase):
+    def setUp(self):
+        if shutil.which(PROMTOOL):
+            return
+        if os.environ.get("CI"):
+            self.fail("promtool is not installed, and CI must run these checks")
+        self.skipTest("promtool is not installed")
+
+    def promtool_test(self, rules, tests):
+        with tempfile.TemporaryDirectory() as directory:
+            rule_file = Path(directory) / "rules.yaml"
+            rule_file.write_text(yaml.safe_dump({"groups": [{"name": "gpu", "rules": rules}]}))
+            test_file = Path(directory) / "tests.yaml"
+            test_file.write_text(yaml.safe_dump({"rule_files": [str(rule_file)], "tests": tests}))
+            result = subprocess.run(
+                [PROMTOOL, "test", "rules", str(test_file)], text=True, capture_output=True
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_alerts_fire_as_documented(self):
+        rules = list(gpu_alerts(render({**WATCHER, **QUARANTINE, **ALERTING})).values())
+        # promtool compares annotations too; these cases check the expressions.
+        for rule in rules:
+            rule.pop("annotations")
+        tests = [
+            {
+                "interval": "1m",
+                "input_series": series,
+                "alert_rule_test": [
+                    {"eval_time": at, "alertname": alert, "exp_alerts": expected}
+                    for at, alert, expected in checks
+                ],
+            }
+            for series, checks in PROMTOOL_CASES
+        ]
+        self.promtool_test(rules, tests)
+
+    def test_dashboard_fault_table_counts_faults_in_the_range(self):
+        panels = dashboard(render(WATCHER))["panels"]
+        table = next(p for p in panels if p["title"] == "Critical GPU faults in the time range")
+        expr = table["targets"][0]["expr"]
+        expr = expr.replace("$namespace", "union").replace("$__range", "1h")
+        rows = [
+            {
+                "labels": f'{{node="{node}", gpu="0", kind="{kind}", code="79"}}',
+                "value": value,
+            }
+            for node, kind, value in FAULT_TABLE_ROWS
+        ]
+        test = {
+            "interval": "1m",
+            "input_series": FAULT_TABLE_SERIES,
+            "promql_expr_test": [{"expr": expr, "eval_time": "150m", "exp_samples": rows}],
+        }
+        self.promtool_test([], [test])
+
+
+if __name__ == "__main__":
+    unittest.main()

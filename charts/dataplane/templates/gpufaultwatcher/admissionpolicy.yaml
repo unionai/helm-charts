@@ -1,0 +1,145 @@
+{{- /*
+RBAC cannot scope nodes/status or events to one node, so a watcher token taken from any
+GPU node could rewrite every node's conditions or record events that claim to come from
+another node. These policies hold the watcher to the node its token is bound to: it may
+write the status of that node only, and create or update only events whose reporter is
+that node, before and after the update.
+The event check reads the reporter fields, not the event's target, since admission
+cannot look up the node of the pod an event is about. A token from one node can still
+record an event about a pod on another node, reported from its own node.
+ValidatingAdmissionPolicy is GA from Kubernetes 1.30, above the chart's 1.28 floor, so
+older clusters go without them, as do clusters that do not serve the API. helm template
+reports no cluster APIs beyond its built-in defaults, so an offline render needs
+--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy. A token that
+carries no node name is refused. Pod-bound service account tokens carry it from
+Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature turned
+off needs restrictNodeWrites false.
+*/}}
+{{- if include "gpuFaultWatcher.enabled" $ }}
+{{- /* Missing (as after helm upgrade --reuse-values) means the default, true. Only a
+YAML boolean false opts out, since a quoted "false" is truthy. */}}
+{{- $restrict := .Values.gpuFaultWatcher.restrictNodeWrites }}
+{{- if kindIs "invalid" $restrict }}
+{{- $restrict = true }}
+{{- else if not (kindIs "bool" $restrict) }}
+{{- fail (printf "gpuFaultWatcher.restrictNodeWrites must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than guess whether to install the admission policies." (toString $restrict)) }}
+{{- end }}
+{{- if and $restrict (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+{{- $serviceAccount := printf "system:serviceaccount:%s:union-gpufaultwatcher" .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: union-gpufaultwatcher-own-node-status
+  labels:
+    {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    # A patch reaches admission as an UPDATE.
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["UPDATE"]
+      resources: ["nodes/status"]
+  matchConditions:
+  - name: gpufaultwatcher-service-account
+    expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
+  variables:
+  {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
+  validations:
+  - expression: 'variables.node != "" && variables.node == object.metadata.name'
+    message: the GPU fault watcher may only write the status of the node it runs on
+    messageExpression: >-
+      variables.node == "" ?
+      "the GPU fault watcher's token names no node, so it may not write node status" :
+      "the GPU fault watcher may only write the status of the node it runs on, " +
+      variables.node + ", not " + object.metadata.name
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: union-gpufaultwatcher-own-node-status
+  labels:
+    {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
+spec:
+  policyName: union-gpufaultwatcher-own-node-status
+  validationActions: [Deny]
+---
+# An event's reporter is read from reportingInstance, falling back to source.host. The
+# core/v1 recorder sets both and the events.k8s.io recorder only the first, so each one
+# that is set must name the token's node, and at least one must be set.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: union-gpufaultwatcher-own-node-events
+  labels:
+    {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # Equivalent also sends events.k8s.io/v1 writes here, converted to core/v1, since
+    # both APIs serve the same objects.
+    matchPolicy: Equivalent
+    resourceRules:
+    # The recorder patches an event to count repeats, and a patch reaches admission as
+    # an UPDATE.
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["events"]
+  matchConditions:
+  - name: gpufaultwatcher-service-account
+    expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
+  variables:
+  {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
+  - name: instance
+    expression: 'has(object.reportingInstance) ? object.reportingInstance : ""'
+  - name: host
+    expression: 'has(object.source) && has(object.source.host) ? object.source.host : ""'
+  # On an UPDATE the event's reporter can change, so the stored event must also have
+  # been reported from the token's node. oldObject is null on a CREATE.
+  - name: oldInstance
+    expression: 'oldObject != null && has(oldObject.reportingInstance) ? oldObject.reportingInstance : ""'
+  - name: oldHost
+    expression: 'oldObject != null && has(oldObject.source) && has(oldObject.source.host) ? oldObject.source.host : ""'
+  validations:
+  - expression: >-
+      variables.node != "" &&
+      (variables.instance != "" || variables.host != "") &&
+      variables.instance in ["", variables.node] &&
+      variables.host in ["", variables.node]
+    message: the GPU fault watcher may only record events reported from the node it runs on
+    messageExpression: >-
+      variables.node == "" ?
+      "the GPU fault watcher's token names no node, so it may not record events" :
+      "the GPU fault watcher on " + variables.node +
+      " may only record events reported from that node, not from reporting instance " +
+      (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
+      (variables.host != "" ? variables.host : "(none)")
+    reason: Forbidden
+  - expression: >-
+      request.operation != "UPDATE" ||
+      ((variables.oldInstance != "" || variables.oldHost != "") &&
+      variables.oldInstance in ["", variables.node] &&
+      variables.oldHost in ["", variables.node])
+    message: the GPU fault watcher may only update events reported from the node it runs on
+    messageExpression: >-
+      "the GPU fault watcher on " + (variables.node != "" ? variables.node : "(no node)") +
+      " may only update events reported from that node, not one from reporting instance " +
+      (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
+      (variables.oldHost != "" ? variables.oldHost : "(none)")
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: union-gpufaultwatcher-own-node-events
+  labels:
+    {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
+spec:
+  policyName: union-gpufaultwatcher-own-node-events
+  validationActions: [Deny]
+{{- end }}
+{{- end }}
