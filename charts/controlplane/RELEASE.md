@@ -1,5 +1,17 @@
 # controlplane — Release Notes
 
+## 2026.12.3
+
+`version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
+images. Lockstep release with the `dataplane` chart. No controlplane template changes.
+
+Notable image changes (unionai/cloud `release/2026.12.2..release/2026.12.3`, `b3f8d11f23`):
+
+- **Flyte:** a storage read cancelled partway through no longer crashes flyteadmin; it happened when fetching data for executions whose outputs no longer exist ([unionai/flyte#1063](https://github.com/unionai/flyte/pull/1063), via [cloud#20944](https://github.com/unionai/cloud/pull/20944)).
+- **Scheduling:** a task that requests no GPU is no longer assigned to a cluster whose only capacity is tainted GPU node pools ([cloud#20927](https://github.com/unionai/cloud/pull/20927)).
+- **Secrets:** where `max_secrets` is enforced, deleting a secret frees its slot right away instead of at the cluster's next report, up to 5 minutes later ([cloud#20886](https://github.com/unionai/cloud/pull/20886)).
+- **Console:** GPU capacity is shown as a heatmap grouped by node pool, with workload history in drawers. GPU history without an org label is now hidden ([cloud#20910](https://github.com/unionai/cloud/pull/20910)).
+
 ## 2026.12.2
 
 `version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
