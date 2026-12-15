@@ -37,6 +37,7 @@ FLEET_LEAVES = {
     "config.k8s.plugins.k8s.non-interruptible-node-selector-requirement.values": "array",
     "leaseworker.task_logs.plugins.logs.azure-log-templates": "array",
     "leaseworker.task_logs.plugins.logs.stackdriver-enabled": "boolean",
+    "dcgm-exporter.securityContext.privileged": "boolean",
 }
 
 
