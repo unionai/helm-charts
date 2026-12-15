@@ -57,18 +57,30 @@ _API_KEY_ENV = os.environ.get("FUNCTIONAL_TOKEN_API_KEY_ENV", "")
 
 # Runs in the task pod. Stdout must be the token and nothing else.
 _MINT_TOKEN = f"""
-import asyncio, os
+import asyncio, os, sys
 from flyte.remote._client.auth._session import create_session_config
+
+def flag(name):
+    return os.environ.get(name, "").lower() in ("1", "true", "yes")
 
 async def main():
     key = os.environ.get({_API_KEY_ENV!r}) or os.environ.get("_UNION_EAGER_API_KEY") or os.environ["EAGER_API_KEY"]
-    cfg = await create_session_config(None, key)
+    # Reach the control plane as the pod's own SDK does: a selfhosted pod is told its in-cluster
+    # endpoint has a certificate it cannot verify, and without that this exchange cannot connect.
+    cfg = await create_session_config(
+        None, key, insecure=flag("_U_INSECURE"), insecure_skip_verify=flag("_U_INSECURE_SKIP_VERIFY")
+    )
     auth = next(i.authenticator for i in cfg.interceptors if hasattr(i, "authenticator"))
     await auth.refresh_credentials()
     open({_MARKER!r}, "w").close()
     print(auth.get_credentials().access_token)
 
-asyncio.run(main())
+try:
+    asyncio.run(main())
+except Exception as e:
+    # One line the pod log can be searched for; the SDK's own error only names the command.
+    sys.stderr.write("token command failed: " + type(e).__name__ + ": " + str(e) + "\\n")
+    sys.exit(1)
 """
 
 _custom_command = os.environ.get("FUNCTIONAL_TOKEN_COMMAND", "")
@@ -108,11 +120,29 @@ async def token_driver(n: int) -> list[int]:
     return squares
 
 
+def _reuse_image() -> flyte.Image:
+    """The reusable worker's image, with the same flyte SDK this suite runs with.
+
+    unionai-reuse pins a released flyte, so installing it replaces an unreleased SDK that
+    from_debian_base() baked from a local checkout's dist/. The worker would then run an SDK other
+    than the one REUSABLE_WORKER_RUNS_TOKEN_COMMAND was decided for. Baking the local wheel again,
+    last, undoes that. With a released SDK there is nothing to undo.
+    """
+    image = flyte.Image.from_debian_base().with_pip_packages(
+        "unionai-reuse>=0.1.10", "flyteplugins-union"
+    )
+    try:
+        from flyte._image import DIST_FOLDER
+    except ImportError:
+        return image
+    if "dev" in flyte.__version__ and DIST_FOLDER.exists():
+        image = image.with_local_v2()
+    return image
+
+
 _token_reuse_env = flyte.TaskEnvironment(
     name=f"ci-token-reuse-{_env_suffix}",
-    image=flyte.Image.from_debian_base()
-    .with_pip_packages("unionai-reuse>=0.1.10", "flyteplugins-union")
-    .with_env_vars({"CI_CACHE_BUST": _CACHE_BUST}),
+    image=_reuse_image().with_env_vars({"CI_CACHE_BUST": _CACHE_BUST}),
     # Sized as tasks/reusable.py: one small replica, and concurrency=2 so the driver and the
     # children it awaits do not starve each other on the single pod.
     resources=flyte.Resources(memory="256Mi", cpu="250m"),
