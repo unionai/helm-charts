@@ -719,21 +719,36 @@ config:
         # when the operator is not namespace-limited.
         clusterWidePods: false
     # -- Publish the cluster's autoscaler node pools to the control plane as node
-    # groups, which resource-aware scheduling places tasks on. Requires an operator
-    # image that has `nodepoolScrape`: the operator decodes its config strictly, so
-    # this block is written only when `enabled` is true.
+    # groups, which resource-aware scheduling places tasks on. Requires operator
+    # image 2026.11.15 or later (reconcileInterval and eventDebounce require a
+    # later image once released): the operator decodes its config strictly, so an
+    # older image crash-loops if this block is rendered, and the block is written
+    # only when `enabled` is true.
+    # @schema
+    # type: object
+    # additionalProperties: false
+    # properties:
+    #   enabled: {type: boolean}
+    #   interval: {type: [number, string]}
+    #   reconcileInterval: {type: [number, string]}
+    #   eventDebounce: {type: [number, string]}
+    #   catalogRefreshInterval: {type: [number, string]}
+    #   karpenter:
+    #     type: object
+    #     additionalProperties: false
+    #     properties:
+    #       recordedCatalogPath: {type: string}
+    # @schema
     nodepoolScrape:
-      # -- Scrape node pools and push them as node groups. Use one writer per
-      # cluster: leave this off where node groups are set through the API.
-      enabled: false
-      # -- Optional durations, passed through when set: `interval` (default 1m),
+      # -- Scrape node pools and push them as node groups. Grants a cluster-wide
+      # read of karpenter.sh nodepools, karpenter.k8s.aws ec2nodeclasses and
+      # nvidia.com clusterpolicies. The operator's IAM role also needs
+      # ec2:DescribeInstanceTypes and ec2:DescribeInstanceTypeOfferings; see the
+      # README. Use one writer per cluster: leave this off where node groups are
+      # set through the API.
+      # Optional durations passed through when set: `interval` (default 1m),
       # `reconcileInterval` (1h), `eventDebounce` (10s), `catalogRefreshInterval` (1h).
-      karpenter:
-        # -- Scrape Karpenter NodePools on AWS. Grants a cluster-wide read of
-        # karpenter.sh nodepools, karpenter.k8s.aws ec2nodeclasses and nvidia.com
-        # clusterpolicies. The operator's IAM role also needs ec2:DescribeInstanceTypes and
-        # ec2:DescribeInstanceTypeOfferings; see the README.
-        enabled: true
+      enabled: false
     # -- Eager API key bootstrap. When enabled, the operator mints the
     # EAGER_API_KEY on the control plane and writes it to the task-pod secret
     # store so eager/actions (v2) tasks can call back to the control plane.

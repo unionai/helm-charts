@@ -103,6 +103,17 @@ PROXY_LEAVES = {
 }
 
 
+# Strict-decoded operator blocks.
+NODEPOOL_SCRAPE_LEAVES = {
+    "config.operator.nodepoolScrape.enabled": "boolean",
+    "config.operator.nodepoolScrape.interval": ["number", "string"],
+    "config.operator.nodepoolScrape.reconcileInterval": ["number", "string"],
+    "config.operator.nodepoolScrape.eventDebounce": ["number", "string"],
+    "config.operator.nodepoolScrape.catalogRefreshInterval": ["number", "string"],
+    "config.operator.nodepoolScrape.karpenter.recordedCatalogPath": "string",
+}
+
+
 def leaves(schema: dict, prefix: tuple[str, ...] = ()) -> dict[str, str]:
     properties = schema.get("properties")
     if not properties:
@@ -256,6 +267,10 @@ def test_output_is_deterministic(tmp_path):
             "# @schema\n# type: string\n# additionalProperties: false\n# @schema\nkey: 1\n",
             "additionalProperties",
         ),
+        (
+            "# @schema\n# type: object\n# additionalProperties: {type: string}\n# @schema\nkey: {}\n",
+            "additionalProperties must be a boolean",
+        ),
         ("# @schema\n# type: object\n# required: [a]\n# @schema\nkey: {}\n", "required"),
         ("# @schema\n# $ref: '#/definitions/x'\n# @schema\nkey: 1\n", r"\$ref"),
         ("# @schema\n# type: tuple\n# @schema\nkey: 1\n", "unsupported type"),
@@ -290,9 +305,42 @@ def test_check_mode_exit_codes(tmp_path, capsys):
     assert values_schema.main(["--chart", str(tmp_path), "--check"]) == 2
 
 
+def test_additional_properties_allowed_on_object(tmp_path):
+    schema = generate(
+        tmp_path,
+        """
+        # @schema
+        # type: object
+        # additionalProperties: false
+        # properties:
+        #   enabled: {type: boolean}
+        # @schema
+        strictBlock:
+          enabled: false
+        """,
+    )
+    assert schema["properties"]["strictBlock"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"enabled": {"type": "boolean"}},
+    }
+
+
+def _collect_additional_properties_paths(schema: dict, prefix: tuple[str, ...] = ()) -> set[str]:
+    found: set[str] = set()
+    if "additionalProperties" in schema:
+        found.add(".".join(prefix))
+    for name, child in schema.get("properties", {}).items():
+        found |= _collect_additional_properties_paths(child, prefix + (name,))
+    return found
+
+
 def test_real_dataplane_chart_declares_fleet_and_proxy_paths():
     schema = json.loads(values_schema.generate(REAL_CHART))
-    assert leaves(schema) == FLEET_LEAVES | PROXY_LEAVES
-    assert "additionalProperties" not in json.dumps(schema)
+    assert leaves(schema) == FLEET_LEAVES | PROXY_LEAVES | NODEPOOL_SCRAPE_LEAVES
+    assert _collect_additional_properties_paths(schema) == {
+        "config.operator.nodepoolScrape",
+        "config.operator.nodepoolScrape.karpenter",
+    }
     assert "enum" not in json.dumps(schema)
     assert values_schema.generate(REAL_CHART) == (REAL_CHART / "values.schema.json").read_text()

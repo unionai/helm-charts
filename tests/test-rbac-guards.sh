@@ -2225,7 +2225,6 @@ done
 
 echo "- nodepool scraping reads Karpenter node pools and node classes, in both scope modes"
 NPS=(--set config.operator.nodepoolScrape.enabled=true)
-NPS_NO_KARPENTER=("${NPS[@]}" --set config.operator.nodepoolScrape.karpenter.enabled=false)
 for scope in "singleNamespace=true" "singleNamespace=false"; do
   expect-rule "${scope}: no nodepools read without scraping" absent \
     union-operator-cluster-read "karpenter.sh nodepools get,list,watch -" --set "${scope}"
@@ -2240,9 +2239,13 @@ for scope in "singleNamespace=true" "singleNamespace=false"; do
   expect-rule "${scope}: also with cluster permissions disabled" present \
     union-operator-cluster-read "karpenter.sh nodepools get,list,watch -" \
     --set "${scope}" "${NPS[@]}" --set config.operator.disableClusterPermissions=true
-  expect-rule "${scope}: no nodepools read with the Karpenter scraper off" absent \
-    union-operator-cluster-read "karpenter.sh nodepools get,list,watch -" --set "${scope}" "${NPS_NO_KARPENTER[@]}"
 done
+expect-refusal "unknown nodepoolScrape key is refused by the values schema" \
+  "additional properties 'reconcileinterval' not allowed" \
+  "${NPS[@]}" --set config.operator.nodepoolScrape.reconcileinterval=1h
+expect-refusal "unknown nodepoolScrape.karpenter key is refused by the values schema" \
+  "additional properties 'enabled' not allowed" \
+  "${NPS[@]}" --set config.operator.nodepoolScrape.karpenter.enabled=false
 
 echo "- node-bootstrap removes its startup taint through its own cluster slots, in both scope modes"
 NB=(--set nodeBootstrap.enabled=true --set nodeBootstrap.cloudProvider=aws)

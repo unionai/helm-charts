@@ -344,6 +344,20 @@ Turning it on adds `get`, `list` and `watch` on `karpenter.sh` nodepools,
 `karpenter.k8s.aws` ec2nodeclasses and `nvidia.com` clusterpolicies (for the
 MIG partition strategy) to the operator's cluster-read ClusterRole.
 
+### Required versions
+
+- **Operator image:** `2026.11.15` or later (`image.union.tag` or chart `appVersion`).
+  The operator decodes its config strictly: enabling `nodepoolScrape` on an older
+  operator image causes the operator to reject the unknown config block and
+  crash-loop on startup. (`reconcileInterval` and `eventDebounce` are not in
+  `2026.11.15`–`2026.12.3` and require a later operator image once released.)
+- **Control plane:** `2026.11.12` or later for customer-managed (BYOK / Fleet)
+  clusters (includes multi-shape `NodeGroup.shapes` and `UpsertSpecKeepingNodeGroups`,
+  which keeps provisioning from overwriting node groups). Union-provisioned (BYOC)
+  clusters also require the control-plane change allowing the cluster's own operator
+  to call `SetNodeGroups` (not yet in a tagged release as of `2026.12.3`) and
+  provisioning's node-group write disabled.
+
 ### IAM
 
 The operator reads instance types from EC2. The IAM role on its service account
@@ -362,9 +376,11 @@ Without it, the operator logs the denied call and publishes nothing.
 
 ### One writer per cluster
 
-Node groups are replaced as a whole on each push. Use either the scraper or the
-node-group API for a cluster, not both: the scraper overwrites API edits within
-`reconcileInterval` (default 1h).
+Enabling `nodepoolScrape` makes the operator the sole writer of the cluster's node
+groups: each push replaces the full set unconditionally through
+`ManagedClusterService.SetNodeGroups` (with no generation check). Use either the
+scraper or the CLI / Terraform / node-group API for a cluster, not both: the scraper
+overwrites other writers' edits within `reconcileInterval` (default 1h).
 
 ### One GPU type per NodePool
 
