@@ -115,6 +115,9 @@ def ci_env() -> dict:
         "control_plane_url": os.environ["CONTROL_PLANE_URL"],
         "api_key": os.environ.get("FLYTE_API_KEY", ""),
         "cluster_name": os.environ["CLUSTER_NAME"],
+        # CI creates one project per cluster, named after it. PROJECT_NAME runs the suite in another
+        # project, for an env whose cluster name is not a project (a shared staging env).
+        "project": os.environ.get("PROJECT_NAME") or os.environ["CLUSTER_NAME"],
         "org": os.environ.get("ORG_NAME", ""),
         # TaskEnvironment naming suffix (defaults to the cluster); matches the
         # tasks' _env_suffix so tests that reference an env name stay in sync.
@@ -133,7 +136,7 @@ def flyte_ctx(ci_env) -> dict:
         flyte_ops.init_client(
             ci_env["control_plane_url"],
             ci_env["api_key"],
-            project=ci_env["cluster_name"],
+            project=ci_env["project"],
             org=ci_env["org"],
         )
     )
