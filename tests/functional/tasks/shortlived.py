@@ -103,7 +103,10 @@ def _assert_token_command_ran() -> None:
 _token_env = flyte.TaskEnvironment(
     name=f"ci-token-{_env_suffix}",
     cache="disable",
-    env_vars=_auth_env_vars,
+    # ENV_SUFFIX: the pod re-imports this module and re-resolves the env name from its own
+    # environment. Without it a pod that has no CLUSTER_NAME resolves "ci-token-ci-dev" and fails
+    # "Environment not found in image cache" when it launches a child.
+    env_vars={"ENV_SUFFIX": _env_suffix, **_auth_env_vars},
 )
 
 
