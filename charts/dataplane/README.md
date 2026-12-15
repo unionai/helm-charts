@@ -494,8 +494,11 @@ pod appears in the run's logs with its other Kubernetes events.
 
 The watcher runs on union 2026.9.7 and later. Quarantine needs union 2026.12.3 or
 later, the first release whose operator has the controller, and the render fails for
-an older release tag. Both need the cluster permissions that `singleNamespace` (the default) and
-`config.operator.disableClusterPermissions` take away, so the render fails with either.
+an older release tag. Both need cluster permissions, so the render fails with
+`config.operator.disableClusterPermissions`. Quarantine also needs the permissions that
+`singleNamespace` (the default) takes away, so its render fails in that mode. The
+watcher renders in that mode with narrow grants (see
+[The watcher with singleNamespace](#the-watcher-with-singlenamespace)).
 Quarantine also needs the operator on its own service account, since the controller
 may patch any node and on the shared `union-system` account every workload that runs
 on it would get that grant. So the render fails with `commonServiceAccount.enabled`.
@@ -505,7 +508,7 @@ cloud identity binding first (see [docs/rbac/](docs/rbac/README.md)).
 ```yaml
 gpuFaultWatcher:
   enabled: true
-# The watcher and quarantine need cluster permissions.
+# Quarantine needs cluster permissions. The watcher alone also runs with singleNamespace.
 singleNamespace: false
 # Quarantine needs the operator on its own service account.
 commonServiceAccount:
@@ -565,6 +568,39 @@ render only when the cluster serves `admissionregistration.k8s.io/v1`
 ValidatingAdmissionPolicy, so an offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy` along with
 `--kube-version` to include them.
+
+### The watcher with singleNamespace
+
+With `singleNamespace` (the default), the watcher gets only the grants below. The RBAC
+guard (`tests/test-rbac-guards.sh`) compares them with its single-namespace allowlist.
+`<namespace>` is the release namespace.
+
+| Permission | Scope | Why |
+| --- | --- | --- |
+| `get` on nodes | ClusterRole `<namespace>-gpufaultwatcher-cluster-read` | The watcher reads its node before it writes `GPUXidCritical`. |
+| `list`, `watch` on pods | ClusterRole `<namespace>-gpufaultwatcher-cluster-read` | The pod informer finds the pod that holds a GPU. It lists only the pods on its node, with a `spec.nodeName` field selector, but the API server authorizes that list at cluster scope. |
+| `patch` on `nodes/status` | ClusterRole `<namespace>-gpufaultwatcher-cluster-write` | Sets `GPUXidCritical`. The own-node admission policy holds the patch to the node of the watcher. |
+| `create`, `patch` on events | Role `<namespace>-gpufaultwatcher-comp-ns-write` in the release namespace | Events on the pods that held the faulting GPU. In this mode the workloads run in the release namespace. |
+
+The watcher gets no cluster-wide event grant in this mode. The API server refuses an
+event about a pod in another namespace, and the watcher counts it in
+`union_gpufaultwatcher_events_dropped_total`. The fault metrics and `GPUXidCritical`
+still record the fault.
+
+The watcher also records no events on nodes in this mode. Kubernetes keeps the events
+of a node in `default`, and the watcher gets no grant there. The DaemonSet sets
+`GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a fault that no pod held is only logged, and
+a critical one still sets `GPUXidCritical`. A watcher build without that setting still
+tries the node event, and the API server refuses it. That event counts in
+`union_gpufaultwatcher_events_dropped_total`.
+
+In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, and on a
+cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
+because the admission policies hold the node status and event writes to the node of the
+watcher. An offline `helm template` needs
+`--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. The
+privileged, host-PID DaemonSet is the same in both modes. GPU quarantine stays refused
+with `singleNamespace`.
 
 Checkpoint-capable watcher builds keep their place in the kernel log in `gpuFaultWatcher.config.stateDir`
 (default `/var/lib/union/gpufaultwatcher`), a host directory mounted read-write so a
