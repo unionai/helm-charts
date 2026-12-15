@@ -616,7 +616,10 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host: '{{ .Values.global.DB_HOST }}'
-        options: sslmode=disable
+        # Every database client in this chart requires TLS to Postgres. For a server
+        # without TLS, set each `options` back to sslmode=disable.
+        # artifactDatabaseConfig.postgres.options below must match this one.
+        options: sslmode=require
         username: '{{ .Values.global.DB_USER }}'
         port: 5432
         passwordPath: /etc/db/pass.txt
@@ -644,7 +647,7 @@ services:
             postgres:
               dbname: '{{ .Values.global.DB_NAME }}'
               host: '{{ .Values.global.DB_HOST }}'
-              options: sslmode=disable
+              options: sslmode=require
               passwordPath: /etc/db/pass.txt
               port: 5432
               # Default to the same host as the primary DB.
@@ -827,6 +830,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host: '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username:  '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -904,6 +908,24 @@ services:
                 )[5m:])) by (project, domain, name, le))
               EXECUTION_METRIC_APP_REPLICA_COUNT: |
                 sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.AppName{{ "}}" }}.*"} == 1) or vector(0)
+              EXECUTION_METRIC_APP_TTFT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+                sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_AVG: |
+                sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_AVG: |
+                sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
               EXECUTION_METRIC_ALLOCATED_CPU_AVG: |
                 max by (namespace, pod) (
                   (
@@ -1065,6 +1087,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host: '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username: '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -1120,6 +1143,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host:  '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username:  '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -1331,6 +1355,24 @@ services:
                 )[5m:])) by (project, domain, name, le))
               EXECUTION_METRIC_APP_REPLICA_COUNT: |
                 sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.AppName{{ "}}" }}.*"} == 1) or vector(0)
+              EXECUTION_METRIC_APP_TTFT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+                sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_AVG: |
+                sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_AVG: |
+                sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
               EXECUTION_METRIC_ALLOCATED_CPU_AVG: |
                 max by (namespace, pod) (
                   (
@@ -1486,6 +1528,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host:  '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username:  '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -2165,6 +2208,7 @@ flyte:
         # -- Create a user called flyteadmin
         username: "{{ .Values.global.DB_USER }}"
         host: "{{ .Values.global.DB_HOST }}"
+        options: sslmode=require
         # -- Use a specific DB name for datacatalog
         dbname: datacatalog
         passwordPath: /etc/db/pass.txt
@@ -2177,6 +2221,7 @@ flyte:
         # -- Create a user called flyteadmin
         username: "{{ .Values.global.DB_USER }}"
         host: "{{ .Values.global.DB_HOST }}"
+        options: sslmode=require
         # -- Use a specific DB name for flyteadmin
         dbname: flyteadmin
         passwordPath: /etc/db/pass.txt
@@ -2189,6 +2234,7 @@ flyte:
         # -- Create a user called flyteadmin
         username: "{{ .Values.global.DB_USER }}"
         host: "{{ .Values.global.DB_HOST }}"
+        options: sslmode=require
         # -- Use a specific DB name for cacheservice
         dbname: cacheservice
         passwordPath: /etc/db/pass.txt
