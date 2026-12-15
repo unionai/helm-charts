@@ -70,6 +70,7 @@ _ORDER = {
     "test_volume": 4,
     "test_logs": 5,
     "test_trigger": 6,
+    "test_trigger_lifecycle": 6,
     "test_reusable": 7,
     "test_app": 8,
 }
