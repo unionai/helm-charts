@@ -2851,7 +2851,9 @@ prometheus:
         - role: pod
           # Cluster-wide only when kube-state-metrics collects every namespace (the
           # full-privilege overlay), which templates/prometheus/rbac.yaml grants then.
-          {{- $ksm := index .Values.prometheus "kube-state-metrics" }}
+          {{- /* With prometheus.server.configMapOverrideName empty, the prometheus subchart renders
+          this in its own context, where .Values holds its own values and has no "prometheus" key. */}}
+          {{- $ksm := index (.Values.prometheus | default .Values) "kube-state-metrics" | default dict }}
           {{- if or $ksm.releaseNamespace $ksm.namespaces }}
           namespaces:
             own_namespace: true
