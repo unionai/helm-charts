@@ -401,6 +401,31 @@ platform.union.ai/service-group: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{- define "uvolBroker.defaultName" -}}
+{{- printf "%s-uvol-broker" .Release.Name | lower | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "uvolBroker.serviceAccountName" -}}
+{{- $serviceAccount := .Values.uvolMountBroker.serviceAccount | default dict -}}
+{{- $serviceAccount.name | default (include "uvolBroker.defaultName" .) -}}
+{{- end -}}
+
+{{- define "uvolBroker.openShiftEnabled" -}}
+{{- $openShift := .Values.uvolMountBroker.openShift | default dict -}}
+{{- if and .Values.uvolMountBroker.enabled $openShift.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "uvolBroker.openShiftSccName" -}}
+{{- $scc := .Values.uvolMountBroker.openShift.securityContextConstraints | default dict -}}
+{{- if $scc.existingName -}}
+{{- $scc.existingName -}}
+{{- else if (dig "create" true $scc) -}}
+{{- $scc.name | default (include "uvolBroker.defaultName" .) -}}
+{{- else -}}
+{{- fail "uvolMountBroker.openShift.securityContextConstraints.existingName is required when create is false" -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "nodeBootstrap.selectorLabels" -}}
 app.kubernetes.io/name: union-node-bootstrap
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -438,7 +463,7 @@ infra and must have a deliberate class, so bring your own or let the chart make 
 {{- if .Values.uvolMountBroker.priorityClassName -}}
 {{- .Values.uvolMountBroker.priorityClassName -}}
 {{- else if .Values.uvolMountBroker.priorityClass.create -}}
-{{- printf "%s-uvol-broker" .Release.Name | lower | trunc 63 | trimSuffix "-" -}}
+{{- include "uvolBroker.defaultName" . -}}
 {{- else -}}
 {{- fail "uvolMountBroker: priorityClassName is empty and priorityClass.create is false — set priorityClassName to bring your own class, or enable priorityClass.create." -}}
 {{- end -}}
@@ -1108,13 +1133,15 @@ Global service account annotations
 {{- end -}}
 
 {{/*
-Render RBAC that grants one service account use of an OpenShift SCC.
+Render RBAC that grants one service account use of .name (an OpenShift SCC).
+Set .rbacName when multiple workloads can reference the same SCC.
 */}}
 {{- define "openshift.sccRbac" -}}
+{{- $rbacName := .rbacName | default .name | toYaml -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ .name }}
+  name: {{ $rbacName }}
   namespace: {{ .root.Release.Namespace }}
   labels:
     {{- .labels | nindent 4 }}
@@ -1124,24 +1151,24 @@ rules:
     resources:
       - securitycontextconstraints
     resourceNames:
-      - {{ .name }}
+      - {{ .name | toYaml }}
     verbs:
       - use
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ .name }}
+  name: {{ $rbacName }}
   namespace: {{ .root.Release.Namespace }}
   labels:
     {{- .labels | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ .name }}
+  name: {{ $rbacName }}
 subjects:
   - kind: ServiceAccount
-    name: {{ .serviceAccountName }}
+    name: {{ .serviceAccountName | toYaml }}
     namespace: {{ .root.Release.Namespace }}
 {{- end -}}
 
