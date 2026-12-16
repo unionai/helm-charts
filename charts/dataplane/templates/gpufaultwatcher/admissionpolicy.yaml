@@ -3,7 +3,8 @@ RBAC cannot scope nodes/status or events to one node, so a watcher token taken f
 GPU node could rewrite every node's conditions or record events that claim to come from
 another node. These policies hold the watcher to the node its token is bound to: it may
 write the status of that node only, and create or update only events whose reporter is
-that node, before and after the update.
+that node, before and after the update. In singleNamespace mode it may also not write
+events about a node.
 The event check reads the reporter fields, not the event's target, since admission
 cannot look up the node of the pod an event is about. A token from one node can still
 record an event about a pod on another node, reported from its own node.
@@ -98,6 +99,14 @@ spec:
     expression: 'oldObject != null && has(oldObject.reportingInstance) ? oldObject.reportingInstance : ""'
   - name: oldHost
     expression: 'oldObject != null && has(oldObject.source) && has(oldObject.source.host) ? oldObject.source.host : ""'
+  {{- if include "singleNamespace" . }}
+  # The kind of the object the event is about. events.k8s.io writes arrive converted to
+  # core/v1, so their regarding field is read as involvedObject.
+  - name: target
+    expression: 'has(object.involvedObject) && has(object.involvedObject.kind) ? object.involvedObject.kind : ""'
+  - name: oldTarget
+    expression: 'oldObject != null && has(oldObject.involvedObject) && has(oldObject.involvedObject.kind) ? oldObject.involvedObject.kind : ""'
+  {{- end }}
   validations:
   - expression: >-
       variables.node != "" &&
@@ -125,6 +134,14 @@ spec:
       (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
       (variables.oldHost != "" ? variables.oldHost : "(none)")
     reason: Forbidden
+  {{- if include "singleNamespace" . }}
+  # In singleNamespace mode the watcher records no events on nodes, and the DaemonSet
+  # turns them off. This also holds an older watcher that ignores that setting, as when
+  # the release namespace is default, where its event grant meets the events of nodes.
+  - expression: 'variables.target != "Node" && variables.oldTarget != "Node"'
+    message: in singleNamespace mode the GPU fault watcher may not record events on nodes
+    reason: Forbidden
+  {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

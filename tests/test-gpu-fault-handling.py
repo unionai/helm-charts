@@ -42,7 +42,7 @@ PROMTOOL = os.environ.get("PROMTOOL_BIN", "promtool")
 ADMISSION_POLICY_API = "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy"
 
 
-def helm(command, values, *flags, chart=CHART):
+def helm(command, values, *flags, chart=CHART, namespace="union"):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory) / "base.yaml"
         base.write_text(yaml.safe_dump(BASE_VALUES))
@@ -55,7 +55,7 @@ def helm(command, values, *flags, chart=CHART):
                 "gpu-test",
                 str(chart),
                 "--namespace",
-                "union",
+                namespace,
                 "-f",
                 str(CHART / "examples/values-test-certs.yaml"),
                 "-f",
@@ -76,12 +76,17 @@ def install_notes(values):
 
 
 def render(
-    values=None, kube_version="1.32.0", success=True, admission_policy_api=True, chart=CHART
+    values=None,
+    kube_version="1.32.0",
+    success=True,
+    admission_policy_api=True,
+    chart=CHART,
+    namespace="union",
 ):
     flags = ["--kube-version", kube_version, "--api-versions", "monitoring.coreos.com/v1"]
     if admission_policy_api:
         flags += ["--api-versions", ADMISSION_POLICY_API]
-    result = helm("template", values, *flags, chart=chart)
+    result = helm("template", values, *flags, chart=chart, namespace=namespace)
     if not success:
         assert result.returncode != 0, "Invalid configuration unexpectedly rendered"
         return result.stderr
@@ -373,6 +378,16 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 values = {**WATCHER, "config": {"operator": {"disableClusterPermissions": value}}}
                 self.assertIsNotNone(find(render(values), "DaemonSet", "union-gpufaultwatcher"))
 
+    def test_null_operator_override_renders(self):
+        # A null operator override reads as no override, as for the operator's own RBAC.
+        overrides = {"configOverrides": {"operator": None}}
+        for values in (
+            {**WATCHER, "config": overrides},
+            {**QUARANTINE, "config": {**QUARANTINE["config"], **overrides}},
+        ):
+            with self.subTest(values=values):
+                self.assertIsNotNone(render(values))
+
     def test_enabled_must_be_a_boolean(self):
         # A quoted "false" is truthy, so it would deploy the privileged watcher.
         for value in ("false", "true"):
@@ -527,6 +542,27 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
         # The other mode keeps its node events.
         env = watcher_env(render({"singleNamespace": False, **WATCHER}))
         self.assertNotIn("GPU_FAULT_WATCHER_NODE_EVENTS", env)
+
+    def test_events_policy_refuses_events_on_nodes(self):
+        # An older watcher ignores GPU_FAULT_WATCHER_NODE_EVENTS, and in default its event
+        # grant meets the events of nodes, so the policy refuses events about a node.
+        for namespace in ("union", "default"):
+            with self.subTest(namespace=namespace):
+                docs = render(self.SINGLE, namespace=namespace)
+                events = find(
+                    docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-events"
+                )["spec"]
+                variables = {v["name"]: v["expression"] for v in events["variables"]}
+                self.assertIn("object.involvedObject.kind", variables["target"])
+                self.assertIn("oldObject.involvedObject.kind", variables["oldTarget"])
+                self.assertIn(
+                    'variables.target != "Node" && variables.oldTarget != "Node"',
+                    [v["expression"] for v in events["validations"]],
+                )
+        # The other mode records node events, so its policy does not refuse them.
+        docs = render({"singleNamespace": False, **WATCHER})
+        events = find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-events")
+        self.assertNotIn("target", {v["name"] for v in events["spec"]["variables"]})
 
     def test_admission_policies_always_render(self):
         names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
@@ -726,6 +762,19 @@ class GpuQuarantineTest(unittest.TestCase):
                 values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
                 self.assertIn("gpuQuarantine", operator_config(render(values)))
 
+    def test_tags_that_are_not_semver_are_not_checked(self):
+        # Legal image tags that are not SemVer 2.0.0 would abort semverCompare, so they
+        # are skipped like commit tags.
+        for tag in (
+            "2026.12.3-internal_build",
+            "2026.12.2-rc_1",
+            "2026.12.2-01",
+            "2026.12.2-a..b",
+        ):
+            with self.subTest(tag=tag):
+                values = {**QUARANTINE, "image": {"union": {"tag": tag}}}
+                self.assertIn("gpuQuarantine", operator_config(render(values)))
+
 
 class GpuMonitoringTest(unittest.TestCase):
     def test_nothing_without_the_features(self):
@@ -856,6 +905,25 @@ class GpuMonitoringTest(unittest.TestCase):
         self.assertIsNone(
             dashboard(render({**WATCHER, "monitoring": {"dashboards": {"enabled": False}}}))
         )
+
+    def test_dashboard_shows_one_release_and_current_stats(self):
+        board = dashboard(render(WATCHER))
+        # The availability panels take one maximum, so releases must not mix.
+        namespace = board["templating"]["list"][1]
+        self.assertFalse(namespace["multi"])
+        self.assertFalse(namespace["includeAll"])
+        stats = {p["id"]: p for p in board["panels"] if p["type"] == "stat"}
+        self.assertEqual(len(stats), 3)
+        for panel in stats.values():
+            with self.subTest(title=panel["title"]):
+                # The current value, not the last point of the time range.
+                for target in panel["targets"]:
+                    self.assertTrue(target["instant"])
+                    self.assertFalse(target["range"])
+                self.assertNotEqual(panel["fieldConfig"]["defaults"].get("noValue"), "0")
+        # A deleted watcher DaemonSet shows as unavailable, not as zero.
+        watcher = next(p for p in stats.values() if "watcher" in p["title"])
+        self.assertEqual(watcher["fieldConfig"]["defaults"]["noValue"], "Unavailable")
 
 
 class GpuNodesApiTest(unittest.TestCase):

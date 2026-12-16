@@ -5542,8 +5542,7 @@ data:
                     "value": 1
                   }
                 ]
-              },
-              "noValue": "0"
+              }
             }
           },
           "gridPos": {
@@ -5570,7 +5569,9 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(union_gpuquarantine_quarantined_nodes{namespace=~\"$namespace\"})",
-              "refId": "A"
+              "refId": "A",
+              "instant": true,
+              "range": false
             }
           ],
           "title": "Quarantined GPU nodes",
@@ -5599,8 +5600,7 @@ data:
                     "value": 1
                   }
                 ]
-              },
-              "noValue": "0"
+              }
             }
           },
           "gridPos": {
@@ -5627,7 +5627,9 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(union_gpuquarantine_held_nodes{namespace=~\"$namespace\"})",
-              "refId": "A"
+              "refId": "A",
+              "instant": true,
+              "range": false
             }
           ],
           "title": "Held for release",
@@ -5638,7 +5640,7 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "GPU nodes the fault watcher DaemonSet should run on that have no ready watcher pod, from kube-state-metrics. Faults on those nodes go unreported.",
+          "description": "GPU nodes the fault watcher DaemonSet should run on that have no ready watcher pod, from kube-state-metrics. Faults on those nodes go unreported. Unavailable when kube-state-metrics reports no watcher DaemonSet, as after the DaemonSet was deleted.",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -5657,7 +5659,20 @@ data:
                   }
                 ]
               },
-              "noValue": "0"
+              "noValue": "Unavailable",
+              "mappings": [
+                {
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "color": "red",
+                      "index": 0,
+                      "text": "Unavailable"
+                    }
+                  },
+                  "type": "special"
+                }
+              ]
             }
           },
           "gridPos": {
@@ -5684,7 +5699,9 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(kube_daemonset_status_number_unavailable{namespace=~\"$namespace\", daemonset=\"union-gpufaultwatcher\"})",
-              "refId": "A"
+              "refId": "A",
+              "instant": true,
+              "range": false
             }
           ],
           "title": "GPU nodes without a ready watcher",
@@ -5940,7 +5957,6 @@ data:
             "type": "datasource"
           },
           {
-            "allValue": ".*",
             "current": {
               "selected": true,
               "text": "union",
@@ -5951,9 +5967,9 @@ data:
               "uid": "${datasource}"
             },
             "hide": 0,
-            "includeAll": true,
+            "includeAll": false,
             "label": "Namespace",
-            "multi": true,
+            "multi": false,
             "name": "namespace",
             "query": {
               "query": "label_values(kube_pod_info, namespace)",
@@ -12598,6 +12614,12 @@ spec:
     expression: 'oldObject != null && has(oldObject.reportingInstance) ? oldObject.reportingInstance : ""'
   - name: oldHost
     expression: 'oldObject != null && has(oldObject.source) && has(oldObject.source.host) ? oldObject.source.host : ""'
+  # The kind of the object the event is about. events.k8s.io writes arrive converted to
+  # core/v1, so their regarding field is read as involvedObject.
+  - name: target
+    expression: 'has(object.involvedObject) && has(object.involvedObject.kind) ? object.involvedObject.kind : ""'
+  - name: oldTarget
+    expression: 'oldObject != null && has(oldObject.involvedObject) && has(oldObject.involvedObject.kind) ? oldObject.involvedObject.kind : ""'
   validations:
   - expression: >-
       variables.node != "" &&
@@ -12624,6 +12646,12 @@ spec:
       " may only update events reported from that node, not one from reporting instance " +
       (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
       (variables.oldHost != "" ? variables.oldHost : "(none)")
+    reason: Forbidden
+  # In singleNamespace mode the watcher records no events on nodes, and the DaemonSet
+  # turns them off. This also holds an older watcher that ignores that setting, as when
+  # the release namespace is default, where its event grant meets the events of nodes.
+  - expression: 'variables.target != "Node" && variables.oldTarget != "Node"'
+    message: in singleNamespace mode the GPU fault watcher may not record events on nodes
     reason: Forbidden
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml

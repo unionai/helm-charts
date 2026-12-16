@@ -5492,8 +5492,7 @@ data:
                     "value": 1
                   }
                 ]
-              },
-              "noValue": "0"
+              }
             }
           },
           "gridPos": {
@@ -5520,7 +5519,9 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(union_gpuquarantine_quarantined_nodes{namespace=~\"$namespace\"})",
-              "refId": "A"
+              "refId": "A",
+              "instant": true,
+              "range": false
             }
           ],
           "title": "Quarantined GPU nodes",
@@ -5549,8 +5550,7 @@ data:
                     "value": 1
                   }
                 ]
-              },
-              "noValue": "0"
+              }
             }
           },
           "gridPos": {
@@ -5577,7 +5577,9 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(union_gpuquarantine_held_nodes{namespace=~\"$namespace\"})",
-              "refId": "A"
+              "refId": "A",
+              "instant": true,
+              "range": false
             }
           ],
           "title": "Held for release",
@@ -5588,7 +5590,7 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "GPU nodes the fault watcher DaemonSet should run on that have no ready watcher pod, from kube-state-metrics. Faults on those nodes go unreported.",
+          "description": "GPU nodes the fault watcher DaemonSet should run on that have no ready watcher pod, from kube-state-metrics. Faults on those nodes go unreported. Unavailable when kube-state-metrics reports no watcher DaemonSet, as after the DaemonSet was deleted.",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -5607,7 +5609,20 @@ data:
                   }
                 ]
               },
-              "noValue": "0"
+              "noValue": "Unavailable",
+              "mappings": [
+                {
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "color": "red",
+                      "index": 0,
+                      "text": "Unavailable"
+                    }
+                  },
+                  "type": "special"
+                }
+              ]
             }
           },
           "gridPos": {
@@ -5634,7 +5649,9 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(kube_daemonset_status_number_unavailable{namespace=~\"$namespace\", daemonset=\"union-gpufaultwatcher\"})",
-              "refId": "A"
+              "refId": "A",
+              "instant": true,
+              "range": false
             }
           ],
           "title": "GPU nodes without a ready watcher",
@@ -5890,7 +5907,6 @@ data:
             "type": "datasource"
           },
           {
-            "allValue": ".*",
             "current": {
               "selected": true,
               "text": "union",
@@ -5901,9 +5917,9 @@ data:
               "uid": "${datasource}"
             },
             "hide": 0,
-            "includeAll": true,
+            "includeAll": false,
             "label": "Namespace",
-            "multi": true,
+            "multi": false,
             "name": "namespace",
             "query": {
               "query": "label_values(kube_pod_info, namespace)",

@@ -590,9 +590,11 @@ still record the fault.
 The watcher also records no events on nodes in this mode. Kubernetes keeps the events
 of a node in `default`, and the watcher gets no grant there. The DaemonSet sets
 `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a fault that no pod held is only logged, and
-a critical one still sets `GPUXidCritical`. A watcher build without that setting still
-tries the node event, and the API server refuses it. That event counts in
-`union_gpufaultwatcher_events_dropped_total`.
+a critical one still sets `GPUXidCritical`. The own-node events admission policy also
+refuses events about a node in this mode. This applies also when the release namespace
+is `default`, where the event grant of the watcher meets the events of nodes. A watcher
+build without that setting still tries the node event, and the API server refuses it.
+That event counts in `union_gpufaultwatcher_events_dropped_total`.
 
 In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, and on a
 cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
@@ -619,7 +621,8 @@ Two parts need a newer image:
 
 - Quarantine needs union 2026.12.3 or later. The operator rejects config keys it does
   not know, so an older operator fails to start with `config.gpuQuarantine.enabled`,
-  and the render fails for an older release tag. Commit tags are not checked.
+  and the render fails for an older release tag. Commit tags and other tags that are
+  not SemVer 2.0.0 (such as `2026.12.3-internal_build`) are not checked.
 - The `UUID` and `gpu` labels on `union_gpufaultwatcher_faults_total`, the per-pod
   `union_gpufaultwatcher_pod_faults_total`, and
   `union_gpufaultwatcher_last_fault_timestamp_seconds` come with the watcher in 2026.11.3.
@@ -649,7 +652,8 @@ already scrapes the operator. The embedded Prometheus (`prometheus.enabled`) get
 PrometheusRules, so the alerts need Prometheus Operator or the rules loaded into your
 Prometheus some other way. The "Union Dataplane: GPU Fault Handling" Grafana
 dashboard ships with either feature and shows quarantined and held nodes, critical
-faults by node and GPU, and watcher availability.
+faults by node and GPU, and watcher availability. It shows one release namespace at a
+time.
 
 ### Releasing a node
 

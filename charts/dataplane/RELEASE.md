@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Proxy node read with `singleNamespace: false`
+
+- With `singleNamespace: false`, an upgrade gives the proxy `list` and `watch` on
+  nodes across the cluster (ClusterRole `<namespace>-proxy-cluster-read`), for the
+  GPU view of the console. This grant is on by default (`proxy.gpuNodes.enabled:
+  true`), also when the GPU fault watcher and quarantine are off.
+- The grant goes to the service account of the proxy. With
+  `commonServiceAccount.enabled` (the default), that is the shared account, so every
+  workload that runs on it also gets the grant.
+- To keep the proxy off nodes, set `proxy.gpuNodes.enabled: false`. The GPU view of
+  the console then shows no node data. With `singleNamespace` the proxy gets no node
+  grant.
+
+### GPU fault detection and quarantine (opt-in)
+
+All of these are off by default. See "GPU fault handling" in the chart README.
+
+- `gpuFaultWatcher.enabled: true` deploys the GPU fault watcher, a DaemonSet on
+  NVIDIA GPU nodes. It reads Xid and SXid faults from the kernel log, sets the
+  `GPUXidCritical` condition of the node and records warning events on the pods that
+  use the faulting GPU. On Kubernetes 1.30 and later, admission policies hold its
+  writes to its own node (`gpuFaultWatcher.restrictNodeWrites`, default true).
+- `config.gpuQuarantine.enabled: true` turns on the quarantine controller in the
+  operator. After a critical fault it taints and cordons the node until the
+  `union.ai/gpu-quarantine-release` annotation releases it. `dryRun` is true by
+  default, so the controller only reports. Quarantine needs `singleNamespace: false`,
+  `commonServiceAccount.enabled: false` and operator 2026.12.3 or later. Before you
+  turn quarantine off, release the quarantined nodes (README, "Turning quarantine
+  off").
+- With `monitoring.serviceMonitors.enabled`, the watcher is scraped. With
+  `monitoring.alerting.enabled`, four alerts are added: a recent critical fault, a
+  fault unresolved for 1h, a node held in quarantine for 1h and GPU nodes without a
+  ready watcher for 30m. With `monitoring.dashboards.enabled`, a GPU faults dashboard
+  is added.
+
 ### GPU fault watcher with singleNamespace
 
 - `gpuFaultWatcher.enabled: true` now renders with `singleNamespace` (the default).
@@ -11,7 +46,9 @@
   only. The single-namespace RBAC allowlist names these grants.
 - With `singleNamespace`, the DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so
   the watcher records no events on nodes. A fault that no pod held is only logged, and
-  a critical one still sets `GPUXidCritical`.
+  a critical one still sets `GPUXidCritical`. The own-node events admission policy
+  also refuses events about a node in this mode, so an older watcher that ignores the
+  setting records none either.
 - With `singleNamespace`, the render fails with `gpuFaultWatcher.restrictNodeWrites:
   false` and on a cluster that does not serve ValidatingAdmissionPolicy, because the
   own-node admission policies hold the node status and event writes to the node of the

@@ -477,10 +477,12 @@ string is templated and read as the operator reads a boolean.
 config.configOverrides.operator.disableClusterPermissions (read after templating) is
 true. The GPU guards use it instead of operator.clusterPermissionsDisabled, whose
 precedence lets a false explicit value hide a true override the operator still reads.
+An empty or null operator override reads as no override, as in that helper.
 */}}
 {{- define "gpu.clusterPermissionsDisabled" -}}
 {{- $rendered := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
-{{- $override := dig "operator" "disableClusterPermissions" false $rendered -}}
+{{- $overrides := dig "operator" dict $rendered | default dict -}}
+{{- $override := dig "disableClusterPermissions" false $overrides -}}
 {{- $fromOverrides := include "dataplane.parseBool" (dict "value" $override "ctx" . "key" "config.configOverrides.operator.disableClusterPermissions") -}}
 {{- $explicit := include "dataplane.parseBool" (dict "value" .Values.config.operator.disableClusterPermissions "ctx" . "key" "config.operator.disableClusterPermissions") -}}
 {{- if or $fromOverrides $explicit -}}true{{- end -}}
@@ -594,7 +596,8 @@ releases reject the gpuQuarantine config section.
 only with its cluster permissions and otherwise just logs a warning, so the render
 fails when they are missing. An older operator crashloops on the gpuQuarantine
 section, so the render also fails for a release tag below the minimum (pre-releases
-of the minimum pass). Other tags, such as a commit SHA, are not checked. The section
+of the minimum pass). Other tags, such as a commit SHA or a tag that is not SemVer
+2.0.0 (2026.12.3-internal_build), are not checked. The section
 in config.configOverrides would skip these checks and the RBAC, so the render fails
 with it there, read after templating as the operator ConfigMap renders it. enabled
 must be a YAML boolean, since a quoted "false" is truthy, and a missing gpuQuarantine
@@ -620,7 +623,11 @@ workload that runs on it.
 {{- end -}}
 {{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}
-{{- if and (regexMatch `^v?[0-9]+\.[0-9]+\.[0-9]+(-.*)?$` $tag) (semverCompare (printf "<%s-0" $minimum) $tag) -}}
+{{- /* SemVer 2.0.0 numbers and pre-release identifiers. A tag outside it is not checked. */ -}}
+{{- $number := `(0|[1-9][0-9]*)` -}}
+{{- $identifier := `(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)` -}}
+{{- $release := printf `^v?%s\.%s\.%s(-%s(\.%s)*)?$` $number $number $number $identifier $identifier -}}
+{{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" $minimum) $tag) -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs union operator %s or later: operator %s rejects the gpuQuarantine config section and would not start. Set image.union.tag to a newer release." $minimum $tag) -}}
 {{- end -}}
 true
