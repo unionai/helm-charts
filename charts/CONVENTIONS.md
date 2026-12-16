@@ -22,6 +22,9 @@ Rules:
 - Write the section for a chart consumer: config/default/template changes for that chart,
   and — when `appVersion` moves — a short summary of the control-plane / data-plane image
   behavior the new tag brings.
+- For `controlplane`, every section states the authorization action IDs above 17 that the
+  release's images request, and calls out any that are new, for deployments with an external
+  authorizer. Update `charts/controlplane/docs/authz-action-ids.md` when the set changes.
 - Keep entries terse and factual; link PRs as `(#NNNNN)`. A pure lockstep bump with no
   functional change is a valid one-line entry.
 
