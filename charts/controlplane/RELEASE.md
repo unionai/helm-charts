@@ -12,6 +12,8 @@ Notable image changes (unionai/cloud `release/2026.12.2..release/2026.12.3`, `b3
 - **Secrets:** where `max_secrets` is enforced, deleting a secret frees its slot right away instead of at the cluster's next report, up to 5 minutes later ([cloud#20886](https://github.com/unionai/cloud/pull/20886)).
 - **Console:** GPU capacity is shown as a heatmap grouped by node pool, with workload history in drawers. GPU history without an org label is now hidden ([cloud#20910](https://github.com/unionai/cloud/pull/20910)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.12.2
 
 `version` and `appVersion` move `2026.12.1` → `2026.12.2`, picking up the new
@@ -34,6 +36,8 @@ Notable image changes (unionai/cloud `release/2026.12.1..release/2026.12.2`, `31
 - **Cluster pools:** clusters in a pool can have weights, so a pool fills owned capacity first ([cloud#20693](https://github.com/unionai/cloud/pull/20693)).
 - **Node bootstrap, support agent:** see the `dataplane` notes.
 
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.12.1
 
 `version` and `appVersion` move `2026.12.0` → `2026.12.1`, picking up the new
@@ -45,6 +49,8 @@ Notable image changes (unionai/cloud `release/2026.12.0..release/2026.12.1`, `c4
 - **Runs:** aborting a finished run no longer rewrites its state, and `CreateRun` rejects a run that already exists ([flyteorg/flyte#8416](https://github.com/flyteorg/flyte/pull/8416), via [cloud#20760](https://github.com/unionai/cloud/pull/20760)).
 - **Object store:** Flyte components keep idle connections to the object store open for reuse ([unionai/flyte#1061](https://github.com/unionai/flyte/pull/1061), via [cloud#20760](https://github.com/unionai/cloud/pull/20760)).
 - **Authorization:** control plane services and `union-authz` reuse HTTP connections to each other, reducing connection churn under concurrent authorization checks ([cloud#20684](https://github.com/unionai/cloud/pull/20684)).
+
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.12.0
 
@@ -64,6 +70,8 @@ Notable image changes (unionai/cloud `release/2026.11.15..release/2026.12.0`, `9
 - **Leaseworker:** unconfigured resource dimensions are omitted instead of sent as zero, preventing ephemeral-storage pod evictions ([cloud#20750](https://github.com/unionai/cloud/pull/20750)); see the `dataplane` notes.
 - **Console:** deployment model names are now consistently Union-Managed, Self-Managed and Self-Hosted ([cloud#20620](https://github.com/unionai/cloud/pull/20620)); see the `selfhosted-base` notes.
 
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.11.15
 
 `version` and `appVersion` move `2026.11.14` → `2026.11.15`, picking up the new
@@ -78,6 +86,8 @@ Notable image changes (unionai/cloud `release/2026.11.14..release/2026.11.15`, `
 - **Console:** usage and cost charts reach back only as far as `trends_history_days` ([cloud#20470](https://github.com/unionai/cloud/pull/20470)).
 - **Self-hosted Base:** see the `selfhosted-base` notes ([cloud#20538](https://github.com/unionai/cloud/pull/20538)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.11.14
 
 `version` and `appVersion` move `2026.11.12` → `2026.11.14`, picking up the new
@@ -90,6 +100,8 @@ Notable image changes (unionai/cloud `release/2026.11.12..9786b50c73`, tagged `r
 - **leasor:** places an action on the worker its task prefers ([cloud#20521](https://github.com/unionai/cloud/pull/20521)).
 - **Fork a running run:** the backend for `flyte fork` of a run that is still running, behind `task.allowForkFromRunningRun` ([cloud#20465](https://github.com/unionai/cloud/pull/20465)).
 - **Self-hosted Base memory:** see the `selfhosted-base` notes ([cloud#20487](https://github.com/unionai/cloud/pull/20487)).
+
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.12
 
@@ -109,6 +121,8 @@ Notable image changes (unionai/cloud `release/2026.11.11..bbaf4c80fa`, tagged `r
 - **dataproxy:** no longer panics when a data plane response breaks mid-read ([cloud#20307](https://github.com/unionai/cloud/pull/20307)).
 - **Org limits:** refusals carry the tier default and an upgrade URL; runs past their retention are hidden from the remaining read paths and cache hits ([cloud#20254](https://github.com/unionai/cloud/pull/20254), [cloud#20179](https://github.com/unionai/cloud/pull/20179), [cloud#20181](https://github.com/unionai/cloud/pull/20181)).
 - **Self-hosted Base:** license keys carry both the `selfhosted-base` and `onebox` audiences; the server and console images are also published as `selfhosted-base-server` and `selfhosted-base-console` ([cloud#20336](https://github.com/unionai/cloud/pull/20336)).
+
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.11
 
@@ -148,6 +162,8 @@ Notable image changes (unionai/cloud `release/2026.11.7..4a17cf980b`, tagged
 - **Sign-in:** fixes a sign-in loop on a stale CSRF cookie ([cloud#19887](https://github.com/unionai/cloud/pull/19887)).
 - **Triggers:** trigger inputs are kept out of the expiring metadata bucket ([cloud#20089](https://github.com/unionai/cloud/pull/20089)).
 
+**External authorizers:** this release's images start requesting action IDs 40 (view usage), 41 (view billing), 42 (manage billing). A service that does not recognize an ID denies the call, so add them to your roles before upgrading. All IDs requested above 17: 18 to 23, 25, 40 to 42. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.11.10
 
 `version` and `appVersion` move `2026.11.7` → `2026.11.10`, picking up the new
@@ -168,6 +184,8 @@ be reset once before upgrading:
 
 - dirty at `20260921000000`: `UPDATE schema_migrations SET version = 20260910000000, dirty = false;`
 - dirty at `20261022170000`: `UPDATE schema_migrations SET version = 20261015130000, dirty = false;`
+
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, unchanged since 2026.11.6. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.7
 
@@ -202,6 +220,8 @@ flyte >= 2.13.3.
 
 The hook registers with `--version <appVersion>` and `flyte deploy` skips a
 version that already exists, so the fix lands with this new appVersion.
+
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, unchanged since 2026.11.6. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.6
 
@@ -246,11 +266,15 @@ was redirected to `https://<host>/callback` and got a 404. Set
 `global.UNION_PUBLIC_PORT` and the chart's public `authorizedUris` entries (the host
 and the `*.apps.` wildcard) carry the port. Unset, rendering is unchanged.
 
+**External authorizers:** this release's images start requesting action IDs 25 (manage secrets). A service that does not recognize an ID denies the call, so add them to your roles before upgrading. All IDs requested above 17: 18 to 23, 25. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.11.5
 
 `version` moves `2026.11.4` → `2026.11.5`. `appVersion` stays `2026.11.4`: this is a
 chart-only lockstep release with the `dataplane` chart ([#679](https://github.com/unionai/helm-charts/pull/679)); no control-plane
 template, values or image changes.
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.4
 
@@ -281,11 +305,15 @@ Notable image changes (unionai/cloud `release/2026.11.2..release/2026.11.4`):
   [cloud#19099](https://github.com/unionai/cloud/pull/19099),
   [cloud#18751](https://github.com/unionai/cloud/pull/18751)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.11.3
 
 `version` moves `2026.11.2` → `2026.11.3`. `appVersion` stays `2026.11.2`: this is a
 chart-only lockstep release with the `onebox` chart (#669); no control-plane template,
 values or image changes.
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.2
 
@@ -293,6 +321,8 @@ values or image changes.
 
 - `version` and `appVersion` move `2026.11.0` → `2026.11.2`. No template or values
 changes; lockstep release picking up the `2026.11.2` control-plane images.
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.11.0
 
@@ -316,6 +346,8 @@ services:
 upgrading adds no indexes. `executions.postgresDashboards.enabled` no longer exists; nothing in this
 chart set it.
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.10.1
 
 `version` moves `2026.10.0` → `2026.10.1`. `appVersion` stays `2026.10.0`: this is
@@ -337,6 +369,8 @@ New top-level value `telemetry.enabled` (default `true`). Setting it to `false`
 sets `DO_NOT_TRACK=1` ([donottrack.sh](https://donottrack.sh)) on the console,
 which then skips Google Tag Manager and Grafana Faro.
 `console.telemetry.externalEnabled` keeps working. Defaults render unchanged.
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.10.0
 
@@ -365,6 +399,8 @@ values are unchanged.
 - Go toolchain updated to 1.27.2; flyte2 picks up unified Redis configuration
   ([flyteorg/flyte#8121](https://github.com/flyteorg/flyte/pull/8121)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.9.7
 
 `version` and `appVersion` move `2026.9.6` → `2026.9.7`. Controlplane templates
@@ -384,6 +420,8 @@ and values are unchanged.
 
 Image source: [cloud changes since release/2026.9.6](https://github.com/unionai/cloud/compare/release/2026.9.6...release/2026.9.7).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.9.6
 
 `version` and `appVersion` move `2026.9.4` → `2026.9.6`. Controlplane templates
@@ -402,6 +440,8 @@ and values are unchanged.
 - Console: runs can be searched by run ID as well as task name ([cloud#18395](https://github.com/unionai/cloud/pull/18395)).
 
 Image source: [cloud changes since release/2026.9.4](https://github.com/unionai/cloud/compare/release/2026.9.4...release/2026.9.6).
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.9.4
 
@@ -440,6 +480,8 @@ and values are unchanged.
 Image source: [cloud changes since release/2026.9.3](https://github.com/unionai/cloud/compare/release/2026.9.3...release/2026.9.4).
 Included submodule changes: [Flyte v1](https://github.com/unionai/flyte/compare/4011364765dfea33d6431db11afdffef01ab1609...8b7a3dd295114f10cbce4b7d4e7c8b06ca171d29)
 and [Flyte v2](https://github.com/flyteorg/flyte/compare/a2aec3f7210f450b35b34b9e924f3cef9f60ee2f...96825115189e6b51e9be48988adab79bdaef5974).
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.9.3
 
@@ -532,6 +574,8 @@ The dataplane chart's billing/tunnel changes are described in its 2026.9.3 notes
 Included submodule changes: [Flyte v1](https://github.com/unionai/flyte/compare/771e792c89aa11b30cbd2dab74c77e170efcecb6...4011364765dfea33d6431db11afdffef01ab1609)
 and [Flyte v2](https://github.com/flyteorg/flyte/compare/6390805ff6495b87b2d172c35ccd5e6fab5567a5...a2aec3f7210f450b35b34b9e924f3cef9f60ee2f).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.9.1
 
 Chart-only release: `version` moves `2026.9.0` → `2026.9.1`; `appVersion` stays
@@ -553,6 +597,8 @@ Chart-only release: `version` moves `2026.9.0` → `2026.9.1`; `appVersion` stay
   matching dcgm-exporter fields; where those are not collected the queries return no
   series ([#582](https://github.com/unionai/helm-charts/pull/582)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.9.0
 
 `version` moves `2026.8.5` → `2026.9.0` and `appVersion` moves `2026.8.5` →
@@ -568,12 +614,16 @@ app-URL / authorization wiring below.
   protected gRPC-route / ingress TLS surface for served apps
   ([#522](https://github.com/unionai/helm-charts/pull/522)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.8.5
 
 Chart-only lockstep release: `version` moves `2026.8.4` → `2026.8.5`;
 `appVersion` stays `2026.8.5`, so images are unchanged. No control-plane
 template or values changes — this release carries data-plane chart changes
 only (see `charts/dataplane/RELEASE.md`).
+
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.8.4
 
@@ -663,6 +713,8 @@ in the images.
   self-serve onboarding tutorial cards on `/home`
   ([unionai/cloud#17827](https://github.com/unionai/cloud/pull/17827)).
 
+**External authorizers:** action IDs requested above 17: 18 to 23, unchanged since 2026.8.3. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.8.3
 
 `version` moves `2026.8.2` → `2026.8.3` and `appVersion` moves `2026.8.0` →
@@ -679,6 +731,8 @@ in the images.
   and a new v1 overview dashboard is added alongside it
   ([#529](https://github.com/unionai/helm-charts/pull/529)).
 
+**External authorizers:** this release's images start requesting action IDs 20 (view cluster config), 21 (view LLM gateway), 22 (manage LLM gateway), 23 (manage LLM gateway keys). A service that does not recognize an ID denies the call, so add them to your roles before upgrading. All IDs requested above 17: 18 to 23. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.8.2
 
 Chart-only release: `version` moves `2026.8.1` → `2026.8.2` while `appVersion`
@@ -693,9 +747,13 @@ stays `2026.8.0`, so the control-plane images are unchanged.
   consistently as strings across Deployments, Services, selectors, and pod
   templates ([#515](https://github.com/unionai/helm-charts/pull/515)).
 
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.8.1
 
 Adding redis-consumer service to control plane ([#525](https://github.com/unionai/helm-charts/pull/525)).
+
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.8.0
 
@@ -743,6 +801,8 @@ announced 2026-06-30. The actions + leasor stack is the only execution path.
 - **Render-time consistency guard on `rootTenantURLPattern`** ([#505](https://github.com/unionai/helm-charts/pull/505)). The endpoint lives in two independent values paths — the top-level `configMap.connection` (control-plane services + the EAGER_API_KEY the operator mints and data-plane task pods dial) and `flyte.configmap.adminServer.connection` (flyteadmin-private's admin clientset cache, which the flyte subchart owns and can't share via a helm `include`). The chart now fails render if they resolve to different values, so an overlay that overrides one but not the other can't silently leave flyteadmin dialing a different control-plane host than every other service. Both still default to `dns:///{{ .Values.global.UNION_HOST }}`; override them together.
 - **Cloud overlays carry only cloud-specific config** ([#498](https://github.com/unionai/helm-charts/pull/498)). The `flyte.configmap.adminServer.auth` OIDC block (appAuth/userAuth placeholders) was duplicated identically in `values.aws.yaml` and `values.gcp.yaml` and is a strict subset of the richer block base `values.yaml` already provides. OIDC auth is IdP-specific, not cloud-specific, so it belongs in base; the overlay copies are replaced with a pointer comment. Render-neutral — zero snapshot drift, no action required. (The monitoring kube-disable block stays in the overlays: base defaults those enabled for bare-k8s, and the overlays legitimately disable them.)
 
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.7.2
 
 Bumps `version` + `appVersion` to `2026.7.2`. `appVersion` moves from `2026.7.0` to
@@ -770,13 +830,19 @@ Otherwise the `2026.7.2` tag is a routine control-plane image roll (bug fixes an
 - **`apiKeyOverrides` map → list** ([#491](https://github.com/unionai/helm-charts/pull/491)). Env overlays still carrying the map shape must regenerate in lockstep with bumping to this chart version. See [`charts/MIGRATION.md`](../MIGRATION.md).
 - **Image-builder bootstrap default flip** ([#492](https://github.com/unionai/helm-charts/pull/492)). If you relied on automatic build-image registration, set `imageBuilder.bootstrap.enabled: true` and ensure `system`/`production` routes to a cluster with the required bucket permissions; otherwise no action.
 
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.7.1
 
 Chart-only patch release on top of `2026.7.0`; `appVersion` stayed `2026.7.0`. Highlights: zero-trust mode GA for self-managed/BYOC data planes; `actionsLeasor.enabled` defaults to `true`; consolidated control-plane host resolution and Gateway/ingress template updates. See [PR #483](https://github.com/unionai/helm-charts/pull/483).
 
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.7.0
 
 First stable `2026.7.0`; `version` + `appVersion` bumped to `2026.7.0`. Highlights: dataplane self-registration + multi-dataplane routing via the new `direct` dataproxy cluster selector (opt-in; default stays `local`); removal of the `global.DATAPLANE_HOST` / `global.DATAPLANE_ENDPOINT` required globals. See [PR #472](https://github.com/unionai/helm-charts/pull/472).
+
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.6.9
 
@@ -785,11 +851,15 @@ First stable `2026.7.0`; `version` + `appVersion` bumped to `2026.7.0`. Highligh
 - Zero trust metrics push (#447) (5e59a4d)
 - Selfmanaged controlplane: apiKeyOverrides, dataproxy connection host, operator eager-key toggle (#455) (8bd680d)
 
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.6.7
 
 ### Changes
 
 - Release/2026.6.7 (#451) (d472cd8)
+
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.6.6
 
@@ -812,6 +882,8 @@ First stable `2026.7.0`; `version` + `appVersion` bumped to `2026.7.0`. Highligh
 ### Migration notes
 
 No migrations required. Routine `helm upgrade` from `controlplane-2026.6.3` carries no values changes.
+
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.6.3
 
@@ -863,6 +935,8 @@ No migrations required. Routine `helm upgrade` from `controlplane-2026.6.3` carr
 - **Air-gapped installs**: mirror `envoy-router` and `alpine/k8s:1.32.3` into your private registry before upgrading; point `actions.router.image.*` and `actions.coordination.image.*` at the mirrored locations.
 - **Calendar-pin the 2026-07-31 default flip.** After that release, the legacy queue + executor templates are removed and `actionsLeasor.enabled: false` stops protecting legacy-SDK clients (any env still on SDK <2.0.4 hard-fails CreateRun).
 
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.6.2
 
 ### Highlights
@@ -884,6 +958,8 @@ No migrations required. Routine `helm upgrade` from `controlplane-2026.6.3` carr
 No controlplane-specific migrations required.
 
 If you run with `useAuth: false`, the broken auth annotations stop being emitted automatically once you upgrade — no value change needed.
+
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.6.1
 
@@ -912,6 +988,8 @@ If you run with `useAuth: false`, the broken auth annotations stop being emitted
 - **Legacy host variables still work** — every consumption site uses `{{ default <canonical> <legacy> }}`, so any env still setting `CONTROLPLANE_INTRA_CLUSTER_HOST`, `FLYTEADMIN_ENDPOINT`, `DATAPLANE_ENDPOINT`, etc. is unaffected. Move to `CONTROLPLANE_HOST` / `DATAPLANE_HOST` when convenient.
 
 No action required for the `build-image` bootstrap change — the new pull-secret inheritance is the only behavioural delta and it's a fix. Set `imageBuilder.bootstrap.imagePullSecrets: []` to opt out.
+
+**External authorizers:** action IDs requested above 17: 18, 19, unchanged since 2026.6.0. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.6.0
 
@@ -977,3 +1055,5 @@ imageBuilder:
 **`extraHosts` on an OIDC-protected deployment** must also be added to `auth.authorizedUris`, `auth.appAuth.externalAuthServer.allowedAudience`, and the IdP application's redirect-URI list — otherwise login on the alias host fails because flyteadmin falls back to its internal service URL as the OAuth `redirect_uri`.
 
 _Pre-releases (2026.6.10-alpha.*) are omitted; 2026.6.10 shipped as 2026.7.0._
+
+**External authorizers:** action IDs requested above 17: 18, 19. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
