@@ -323,7 +323,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         host_volumes = {v["name"]: v["hostPath"] for v in pod["volumes"] if "hostPath" in v}
         self.assertEqual(
             host_volumes["state"],
-            {"path": "/var/lib/union/gpufaultwatcher", "type": "DirectoryOrCreate"},
+            {"path": "/var/lib/union/gpufaultwatcher/union", "type": "DirectoryOrCreate"},
         )
         writable = [
             m["name"]
@@ -332,11 +332,51 @@ class GpuFaultWatcherTest(unittest.TestCase):
         ]
         self.assertEqual(writable, ["state"])
         mount = next(m for m in container["volumeMounts"] if m["name"] == "state")
-        self.assertEqual(mount["mountPath"], "/var/lib/union/gpufaultwatcher")
+        self.assertEqual(mount["mountPath"], "/var/lib/union/gpufaultwatcher/union")
         config = yaml.safe_load(
             find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
         )
-        self.assertEqual(config["stateDir"], "/var/lib/union/gpufaultwatcher")
+        self.assertEqual(config["stateDir"], "/var/lib/union/gpufaultwatcher/union")
+
+    def test_state_dir_defaults_to_one_directory_per_release_namespace(self):
+        # Two releases that watch the same node must not share a checkpoint.
+        def state(values, namespace):
+            docs = render(values, namespace=namespace)
+            pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+            volume = next(v for v in pod["volumes"] if v["name"] == "state")
+            mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "state")
+            config = yaml.safe_load(
+                find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
+            )
+            paths = {
+                volume["hostPath"]["path"],
+                mount["mountPath"],
+                config["stateDir"],
+                config["gpuFaultWatcher"]["stateDir"],
+            }
+            self.assertEqual(len(paths), 1)
+            return paths.pop()
+
+        self.assertEqual(state(WATCHER, "team-a"), "/var/lib/union/gpufaultwatcher/team-a")
+        self.assertEqual(state(WATCHER, "team-b"), "/var/lib/union/gpufaultwatcher/team-b")
+        custom = {"gpuFaultWatcher": {"enabled": True, "config": {"stateDir": "/var/lib/custom"}}}
+        for namespace in ("team-a", "team-b"):
+            with self.subTest(namespace=namespace):
+                self.assertEqual(state(custom, namespace), "/var/lib/custom")
+
+    def test_priority_class_name_is_not_truncated(self):
+        # Truncated to 63 characters, a 47-character namespace and a 63-character
+        # namespace that ends in -gpufaultwatcher give the same name.
+        short = "a" * 47
+        names = set()
+        for namespace in (short, short + "-gpufaultwatcher"):
+            with self.subTest(namespace=namespace):
+                docs = render(WATCHER, namespace=namespace)
+                pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+                self.assertEqual(pod["priorityClassName"], namespace + "-gpufaultwatcher")
+                self.assertIsNotNone(find(docs, "PriorityClass", pod["priorityClassName"]))
+                names.add(pod["priorityClassName"])
+        self.assertEqual(len(names), 2)
 
     def test_invalid_config_fails(self):
         for config, expected in [

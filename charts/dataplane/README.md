@@ -605,8 +605,9 @@ privileged, host-PID DaemonSet is the same in both modes. GPU quarantine stays r
 with `singleNamespace`.
 
 Checkpoint-capable watcher builds keep their place in the kernel log in `gpuFaultWatcher.config.stateDir`
-(default `/var/lib/union/gpufaultwatcher`), a host directory mounted read-write so a
-restart picks up where it stopped. It must be an absolute path other than `/`. The
+(default `/var/lib/union/gpufaultwatcher/<release namespace>`), a host directory mounted
+read-write so a restart picks up where it stopped. The default is different for each
+release namespace, so two releases that watch the same node do not share a checkpoint. It must be an absolute path other than `/`. The
 container's root filesystem and its other host mounts stay read-only. Releases
 before 2026.11.3 do not read `stateDir`, so with them a restarted watcher starts again
 from the kernel log's current end.

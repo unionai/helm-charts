@@ -578,10 +578,22 @@ extras has no extra field.
 {{/*
 The chart's own non-preempting class, used when gpuFaultWatcher.priorityClassName
 names no existing class. A PriorityClass is cluster-scoped, so its name carries the
-release namespace, which holds one watcher only.
+full release namespace, which holds one watcher only. The name is not truncated: a
+PriorityClass name can have 253 characters, and a truncated name can be the same for
+two namespaces.
 */}}
 {{- define "gpuFaultWatcher.priorityClassName" -}}
-{{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Namespace | lower | trunc 63 | trimSuffix "-") -}}
+{{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Namespace | lower) -}}
+{{- end -}}
+
+{{/*
+The host directory where the watcher keeps its place in the kernel log. The default
+is one directory for each release namespace, so two releases that watch the same
+node never share a checkpoint. An explicit gpuFaultWatcher.config.stateDir is used
+as it is.
+*/}}
+{{- define "gpuFaultWatcher.stateDir" -}}
+{{- .Values.gpuFaultWatcher.config.stateDir | default (printf "/var/lib/union/gpufaultwatcher/%s" .Release.Namespace) -}}
 {{- end -}}
 
 {{/*
