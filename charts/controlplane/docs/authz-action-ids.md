@@ -36,9 +36,33 @@ ID 19 was first requested in chart release 2026.5.8, and 18 in 2026.3.11 or earl
 
 ## Defined but not requested yet
 
-These IDs exist and appear in the built-in role definitions, but no call asks for them in any release listed above: 24 (view secrets), 26 (manage apps), 27 (manage triggers), 28 (edit settings), 29 (manage API keys), 30 (view apps), 31 (view triggers), 32 and 33 (workspaces), 34 and 35 (artifacts), 36 (view settings), 38 (view clusters), 39 (view permissions).
+These IDs exist and are in the built-in roles, but no call asks for them in any release listed above. The operations they describe are still authorized with the older action shown.
 
-Later releases will start requesting some of them. The release notes of the release that does will say so.
+| ID | Action | Meant to cover | Those operations use today |
+|---|---|---|---|
+| 24 | View secrets | Read secrets (get, list) | 8 |
+| 26 | Manage apps | Deploy, update and delete apps | 8 |
+| 27 | Manage triggers | Activate and deactivate existing triggers | 7 |
+| 28 | Edit settings | Create and update settings | 7 |
+| 29 | Manage API keys | Create and delete API keys | not recorded |
+| 30 | View apps | Read apps (get, list, watch, logs, replicas) | 6 |
+| 31 | View triggers | Read triggers (get, list, revision history) | 5 |
+| 32 | View workspaces | Read workspace definitions and instances | 5, 6 |
+| 33 | Manage workspaces | Create and update workspace definitions; start and stop instances | 7, 8 |
+| 34 | View artifacts | Read artifacts (get, search, list, cards, usage) | 5 |
+| 35 | Manage artifacts | Create, declare, tag and delete artifacts; register producers and consumers | 7, 8 |
+| 36 | View settings | Read settings | 5 |
+| 37 | (reserved) | Not an action. The number is held back and will not be requested | |
+| 38 | View clusters | Read clusters, cluster pools and node groups | 5, 6 |
+| 39 | View permissions | Read roles, policies and their assignments | 10 |
+
+How to read this:
+
+- "Meant to cover" is the action's definition. It says where each action is headed, not that anything uses it yet.
+- When a release moves an operation to its new ID, that release's notes say so. Until then nothing changes.
+- A role that holds the older action today should be given the new ID, so the move causes no denial. Adding an ID early has no effect while it is not requested. Where two older actions are shown, a role holding either should get it.
+
+Triggers specifically: deploying, activating, deactivating and deleting a trigger use 7, and reading one uses 5, in every release listed above. No trigger operation requests 27 or 31 yet.
 
 ## What task pods request
 
