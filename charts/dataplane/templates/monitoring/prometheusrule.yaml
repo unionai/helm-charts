@@ -129,18 +129,24 @@ spec:
             summary: "Critical GPU fault {{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }} on node {{ "{{" }} $labels.node {{ "}}" }}"
             description: >-
               The GPU fault watcher saw a critical GPU fault ({{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }})
-              on node {{ "{{" }} $labels.node {{ "}}" }} in the last 10 minutes and set the node's
-              GPUXidCritical condition. Runs on the faulting GPU show the fault in Union.
+              on node {{ "{{" }} $labels.node {{ "}}" }} in the last 10 minutes. Runs on the faulting GPU
+              show the fault in Union. The alert shows that the watcher saw the fault, not
+              that its write of the node's GPUXidCritical condition went through, so check
+              that the condition is true on the node.
               {{- if $quarantine }}
-              GPU quarantine takes the node out of scheduling unless it is in dry run or at
-              its cap. Check the GPU. If the node carries the union.ai/gpu-quarantine taint,
+              GPU quarantine acts on that condition and takes the node out of scheduling
+              unless it is in dry run or at its cap, so check for the union.ai/gpu-quarantine
+              taint before you count on it. Check the GPU. If the node carries the taint,
               release it with the union.ai/gpu-quarantine-release annotation, or replace it.
               Without the taint (dry run, or the cap reached) the annotation is ignored, so
               replace the node.
               {{- else }}
               New work can still land on the node. Check the GPU, then replace the node.
               {{- end }}
+        {{- end }}
 
+        # Reads only kube-state-metrics, so it also renders with quarantine and no
+        # watcher, where the controller acts on a condition that is already set.
         - alert: UnionDPGPUFaultUnresolved
           expr: |
             max by (node) (
@@ -166,6 +172,7 @@ spec:
               The watcher latches the condition and nothing keeps new work off the node.
               Check the GPU, then replace the node.
               {{- end }}
+        {{- if (include "gpuFaultWatcher.enabled" $) }}
 
         # A new GPU node counts as unavailable until its watcher is ready, so this fires
         # only when, for 30m, there were more unavailable watchers than GPU nodes created

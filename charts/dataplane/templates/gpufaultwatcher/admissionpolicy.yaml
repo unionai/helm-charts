@@ -9,7 +9,9 @@ The event check reads the reporter fields, not the event's target, since admissi
 cannot look up the node of the pod an event is about. A token from one node can still
 record an event about a pod on another node, reported from its own node.
 ValidatingAdmissionPolicy is GA from Kubernetes 1.30, above the chart's 1.28 floor, so
-older clusters go without them, as do clusters that do not serve the API. helm template
+older clusters go without them, as do clusters that do not serve the API. The
+policies are cluster-scoped and match the watcher of one namespace, so their names carry
+the release namespace. helm template
 reports no cluster APIs beyond its built-in defaults, so an offline render needs
 --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy. A token that
 carries no node name is refused. Pod-bound service account tokens carry it from
@@ -25,7 +27,7 @@ the policies are always installed.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: union-gpufaultwatcher-own-node-status
+  name: {{ .Release.Namespace }}-gpufaultwatcher-own-node-status
   labels:
     {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
 spec:
@@ -55,11 +57,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: union-gpufaultwatcher-own-node-status
+  name: {{ .Release.Namespace }}-gpufaultwatcher-own-node-status
   labels:
     {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
 spec:
-  policyName: union-gpufaultwatcher-own-node-status
+  policyName: {{ .Release.Namespace }}-gpufaultwatcher-own-node-status
   validationActions: [Deny]
 ---
 # An event's reporter is read from reportingInstance, falling back to source.host. The
@@ -68,7 +70,7 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: union-gpufaultwatcher-own-node-events
+  name: {{ .Release.Namespace }}-gpufaultwatcher-own-node-events
   labels:
     {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
 spec:
@@ -146,11 +148,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: union-gpufaultwatcher-own-node-events
+  name: {{ .Release.Namespace }}-gpufaultwatcher-own-node-events
   labels:
     {{- include "gpuFaultWatcher.labels" . | nindent 4 }}
 spec:
-  policyName: union-gpufaultwatcher-own-node-events
+  policyName: {{ .Release.Namespace }}-gpufaultwatcher-own-node-events
   validationActions: [Deny]
 {{- end }}
 {{- end }}

@@ -636,8 +636,8 @@ whichever of the two features are on:
 
 | Alert | Fires when | What to do |
 | --- | --- | --- |
-| `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes. | Check the GPU. With quarantine enforcing, the node is already out of scheduling unless the cap was reached. |
-| `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
+| `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
+| `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. It reads only kube-state-metrics, so it also comes with quarantine alone. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
 | `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more watchers were unavailable than there are GPU nodes created in the last 10 minutes whose watcher is not ready yet, so some GPU node at least 10 minutes old had no ready watcher and faults there go unreported, or kube-state-metrics reported no watcher DaemonSet. Nodes still coming up do not page. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=gpufaultwatcher`. |
 
@@ -648,8 +648,15 @@ watcher, and `union_gpuquarantine_node_quarantined` and `union_gpuquarantine_hel
 from the operator. With `monitoring.serviceMonitors.enabled`, the `union-gpufaultwatcher` ServiceMonitor
 scrapes the watcher and adds the node it runs on as `node`, and `union-service-monitor`
 already scrapes the operator. The embedded Prometheus (`prometheus.enabled`) gets a
-`gpufaultwatcher` scrape job with `gpuFaultWatcher.enabled`, but it does not load
-PrometheusRules, so the alerts need Prometheus Operator or the rules loaded into your
+`gpufaultwatcher` scrape job with `gpuFaultWatcher.enabled`. With it, the
+kube-state-metrics job also keeps `kube_node_created`, `kube_pod_status_ready` and the
+DaemonSet series the dashboard reads, and with `config.gpuQuarantine.enabled` the
+`union-services` job gives the operator's quarantine series the release namespace,
+which the dashboard filters on. These additions come only through the chart's own
+Prometheus ConfigMap, so with `prometheus.server.configMapOverrideName` cleared, add
+the watcher scrape job, keep those kube-state-metrics series, and label the quarantine
+series with the release namespace in your own scrape config. The embedded Prometheus
+does not load PrometheusRules, so the alerts need Prometheus Operator or the rules loaded into your
 Prometheus some other way. The "Union Dataplane: GPU Fault Handling" Grafana
 dashboard ships with either feature and shows quarantined and held nodes, critical
 faults by node and GPU, and watcher availability. It shows one release namespace at a

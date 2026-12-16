@@ -577,10 +577,11 @@ extras has no extra field.
 
 {{/*
 The chart's own non-preempting class, used when gpuFaultWatcher.priorityClassName
-names no existing class.
+names no existing class. A PriorityClass is cluster-scoped, so its name carries the
+release namespace, which holds one watcher only.
 */}}
 {{- define "gpuFaultWatcher.priorityClassName" -}}
-{{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Name | lower | trunc 63 | trimSuffix "-") -}}
+{{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Namespace | lower | trunc 63 | trimSuffix "-") -}}
 {{- end -}}
 
 {{/*

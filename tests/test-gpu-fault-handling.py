@@ -168,6 +168,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
             {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": "25%"}},
         )
         self.assertTrue(pod["hostPID"])
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/os": "linux"})
         terms = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
         keys = {term["matchExpressions"][0]["key"] for term in terms["nodeSelectorTerms"]}
         self.assertIn("nvidia.com/gpu.present", keys)
@@ -184,6 +185,36 @@ class GpuFaultWatcherTest(unittest.TestCase):
         )
         self.assertEqual(config["metricsBindAddress"], ":9096")
         self.assertEqual(container["ports"][0]["containerPort"], 9096)
+
+    def test_cluster_scoped_names_carry_the_release_namespace(self):
+        # Two dataplanes in different namespaces can both run the watcher.
+        cluster_scoped = {
+            "PriorityClass",
+            "ClusterRole",
+            "ClusterRoleBinding",
+            "ValidatingAdmissionPolicy",
+            "ValidatingAdmissionPolicyBinding",
+        }
+        values = {**WATCHER, "singleNamespace": False}
+        docs = {
+            namespace: [
+                d
+                for d in watcher_docs(render(values, namespace=namespace))
+                if d["kind"] in cluster_scoped
+            ]
+            for namespace in ("team-a", "team-b")
+        }
+        names = {
+            namespace: {(d["kind"], d["metadata"]["name"]) for d in found}
+            for namespace, found in docs.items()
+        }
+        self.assertEqual({kind for kind, _ in names["team-a"]}, cluster_scoped)
+        self.assertFalse(names["team-a"] & names["team-b"])
+        for d in docs["team-a"]:
+            if d["kind"] == "ValidatingAdmissionPolicyBinding":
+                self.assertEqual(d["spec"]["policyName"], d["metadata"]["name"])
+            if d["kind"] == "ClusterRoleBinding":
+                self.assertEqual(d["roleRef"]["name"], d["metadata"]["name"])
 
     def test_config_reaches_legacy_and_combined_readers(self):
         # cloud 082c7b54 (2026.9.7): LoadConfig uses ghodss/yaml.Unmarshal
@@ -550,7 +581,9 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
             with self.subTest(namespace=namespace):
                 docs = render(self.SINGLE, namespace=namespace)
                 events = find(
-                    docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-events"
+                    docs,
+                    "ValidatingAdmissionPolicy",
+                    f"{namespace}-gpufaultwatcher-own-node-events",
                 )["spec"]
                 variables = {v["name"]: v["expression"] for v in events["variables"]}
                 self.assertIn("object.involvedObject.kind", variables["target"])
@@ -792,6 +825,14 @@ class GpuMonitoringTest(unittest.TestCase):
                 "UnionDPGPUFaultUnresolved",
                 "UnionDPGPUFaultWatcherUnavailable",
             },
+        )
+
+    def test_quarantine_alone_keeps_the_unresolved_alert(self):
+        # The controller acts on a GPUXidCritical condition that is already set, and
+        # the unresolved alert reads only kube-state-metrics.
+        self.assertEqual(
+            set(gpu_alerts(render({**QUARANTINE, **ALERTING}))),
+            {"UnionDPGPUFaultUnresolved", "UnionDPGPUQuarantineHeld"},
         )
 
     def test_quarantine_adds_the_held_alert_and_the_release_instruction(self):
@@ -1340,8 +1381,9 @@ PROMTOOL_CASES = [
 # the range, a new one, one more on an old series, Xid and SXid faults with the same
 # code, a new series that never counted a fault, a new series that counts five
 # faults, restarts in place and counts one more with the same labels, a new series
-# scraped once before its node went, and an old series whose scrapes stopped for 20
-# minutes over the start of the range.
+# scraped once before its node went, an old series whose scrapes stopped for 20
+# minutes over the start of the range, and an old series at 6 whose watcher restarts
+# in place at the start of the range and counts one new fault.
 FAULT_TABLE_SERIES = [
     faults("old", "1x180"),
     faults("replaced", "_x100 1x10 stale"),
@@ -1353,6 +1395,7 @@ FAULT_TABLE_SERIES = [
     faults("restarted", "_x100 1+1x4 5x5 stale _x4 1x40"),
     faults("single-scrape", "_x140 1 stale"),
     faults("gap", "1x80 _x20 1x50"),
+    faults("boundary-restart", "6x85 _x5 1x60"),
 ]
 FAULT_TABLE_ROWS = [
     ("replaced", "xid", 1),
@@ -1365,6 +1408,8 @@ FAULT_TABLE_ROWS = [
     # by half a scrape interval over the 50 minutes the series was sampled.
     ("restarted", "xid", 1 + 5 * 91 / 90),
     ("single-scrape", "xid", 1),
+    # increase() sees only the flat 1s after the restart, so the first value counts.
+    ("boundary-restart", "xid", 1),
 ]
 
 
