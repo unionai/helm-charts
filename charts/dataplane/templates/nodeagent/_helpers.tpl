@@ -25,12 +25,13 @@ true
 
 {{- /*
 helm upgrade --reuse-values keeps the values of the release, so a setting that a newer
-chart added is missing there, and a null removes a default the same way. A template
-that reads it then fails with a nil pointer or renders an empty value. So every
-setting that the agent's shape reads must be set, also to an empty map or list, and a
-missing one fails here, before any template reads it. The watcher alone takes the
-gpuFaultWatcher placement, priority, budget and resources, and any other shape the
-unionNodeAgent ones.
+chart added is missing there, and a null removes a default the same way. Each setting
+below breaks the render or the pod's safety when it is missing, so it fails here,
+before any template reads it. The scalars may also not be empty. The watcher alone
+takes the gpuFaultWatcher settings, and any other shape the unionNodeAgent ones: an
+unset watcher affinity would put the privileged watcher on every node. The priority
+value counts only when the chart creates the class. Settings that the templates read
+with a default are left out.
 */}}
 {{- define "nodeAgent.requireSettings" -}}
 {{- $components := (.Values.unionNodeAgent | default dict).components | default dict -}}
@@ -38,27 +39,26 @@ unionNodeAgent ones.
 {{- range $name := list "readiness" "broker" "gpuFaultWatcher" -}}
 {{- $_ := set $on $name (eq (toString (index $components $name | default dict).enabled) "true") -}}
 {{- end -}}
-{{- $settings := list "priorityClassName" "priorityClass.value" "maxUnavailable" "podAnnotations" "affinity" "tolerations" "resources" -}}
-{{- $paths := list "unionNodeAgent.podAnnotations" "unionNodeAgent.serviceAccountAnnotations" -}}
-{{- if and $on.gpuFaultWatcher (not $on.readiness) (not $on.broker) -}}
-{{- range concat $settings (list "startupFailureThreshold") -}}
-{{- $paths = append $paths (printf "gpuFaultWatcher.%s" .) -}}
+{{- $shape := ternary "gpuFaultWatcher" "unionNodeAgent" (and $on.gpuFaultWatcher (not $on.readiness) (not $on.broker)) -}}
+{{- $scalars := list (printf "%s.maxUnavailable" $shape) -}}
+{{- $collections := list (printf "%s.tolerations" $shape) (printf "%s.resources" $shape) -}}
+{{- if not (index .Values $shape | default dict).priorityClassName -}}
+{{- $scalars = append $scalars (printf "%s.priorityClass.value" $shape) -}}
 {{- end -}}
-{{- else -}}
-{{- range concat $settings (list "nodeSelector") -}}
-{{- $paths = append $paths (printf "unionNodeAgent.%s" .) -}}
-{{- end -}}
+{{- if eq $shape "gpuFaultWatcher" -}}
+{{- $scalars = append $scalars "gpuFaultWatcher.startupFailureThreshold" -}}
+{{- $collections = append $collections "gpuFaultWatcher.affinity" -}}
 {{- end -}}
 {{- if $on.gpuFaultWatcher -}}
-{{- $paths = concat $paths (list "gpuFaultWatcher.metricsPort" "gpuFaultWatcher.config.kmsgPath" "gpuFaultWatcher.config.podResourcesSocket") -}}
+{{- $scalars = concat $scalars (list "gpuFaultWatcher.metricsPort" "gpuFaultWatcher.config.kmsgPath" "gpuFaultWatcher.config.podResourcesSocket") -}}
 {{- end -}}
-{{- range $path := $paths -}}
+{{- range $path := concat $scalars $collections -}}
 {{- $value := $.Values -}}
 {{- range $key := splitList "." $path -}}
 {{- $value = index (ternary $value dict (kindIs "map" $value)) $key -}}
 {{- end -}}
-{{- if kindIs "invalid" $value -}}
-{{- fail (printf "%s is unset, and the Union node agent reads it. helm upgrade --reuse-values keeps the values of the release, which may not have this setting: upgrade with --reset-then-reuse-values, or set it." $path) -}}
+{{- if or (kindIs "invalid" $value) (and (has $path $scalars) (eq (toString $value) "")) -}}
+{{- fail (printf "%s is unset or empty, and the Union node agent needs it. helm upgrade --reuse-values keeps the values of the release, which may not have this setting: upgrade with --reset-then-reuse-values, or set it." $path) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -84,17 +84,6 @@ readiness broker gpuFaultWatcher
 
 {{- define "nodeAgent.broker.enabled" -}}
 {{- include "nodeAgent.componentEnabled" (dict "ctx" . "name" "broker") -}}
-{{- end -}}
-
-{{- /*
-A host directory mounted into a privileged pod must be absolute and not the node's
-root, which would hand the pod the whole node.
-*/}}
-{{- define "dataplane.hostDir" -}}
-{{- $dir := toString .path -}}
-{{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
-{{- fail (printf "%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" .key $dir) -}}
-{{- end -}}
 {{- end -}}
 
 {{- /* The broker's host directories, in either shape. */}}
@@ -273,9 +262,7 @@ into a privileged pod, so it must be absolute and not the node's root.
 {{- define "nodeAgent.podResourcesDir" -}}
 {{- $socket := .Values.gpuFaultWatcher.config.podResourcesSocket -}}
 {{- $dir := $socket | trimPrefix "unix://" | dir -}}
-{{- if or (not (hasPrefix "/" $dir)) (eq $dir "/") -}}
-{{- fail (printf "gpuFaultWatcher.config.podResourcesSocket must be an absolute path to a socket inside a directory on the node, since that directory is mounted into a privileged pod; got %q" $socket) -}}
-{{- end -}}
+{{- include "dataplane.hostDir" (dict "key" (printf "the directory of gpuFaultWatcher.config.podResourcesSocket %q" $socket) "path" $dir) -}}
 {{- $dir -}}
 {{- end -}}
 

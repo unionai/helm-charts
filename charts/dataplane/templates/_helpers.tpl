@@ -608,6 +608,17 @@ of the minimum pass. Other tags, such as a commit SHA, are not checked.
 {{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" .minimum) $tag) }}true{{ end -}}
 {{- end -}}
 
+{{- /*
+A host directory mounted into a privileged pod must be absolute and not the node's
+root, which would hand the pod the whole node.
+*/}}
+{{- define "dataplane.hostDir" -}}
+{{- $dir := toString .path -}}
+{{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
+{{- fail (printf "%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" .key $dir) -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 The rendered chart workloads, hooks included, that run as .account, other than the one
 named .self, as "<names> also runs" or "<names> also run", or "" when there are none. Without
@@ -692,7 +703,7 @@ still make two of them the same.
 {{- /*
 Workloads in extraObjects, in the release namespace: every document of a string, split
 where Helm splits a manifest, and every item of a List or typed list such as PodList.
-A pod without an account runs as default.
+A list in a list fails. A pod without an account runs as default.
 */ -}}
 {{- range $value := .Values.extraObjects -}}
 {{- range $doc := regexSplit "(?:^|\\s*\n)---\\s*" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
@@ -700,8 +711,12 @@ A pod without an account runs as default.
 {{- if hasKey $object "Error" -}}
 {{- fail (printf "an extraObjects document does not parse, so the chart cannot check its service account: %s" $object.Error) -}}
 {{- end -}}
-{{- range $item := ternary ($object.items | default list) (list $object) (hasSuffix "List" (toString $object.kind)) -}}
+{{- $isList := hasSuffix "List" (toString $object.kind) -}}
+{{- range $item := ternary ($object.items | default list) (list $object) $isList -}}
 {{- $kind := toString $item.kind -}}
+{{- if and $isList (hasSuffix "List" $kind) -}}
+{{- fail "an extraObjects list holds another list, which the chart cannot check for service accounts. Put the inner items in the outer list." -}}
+{{- end -}}
 {{- $spec := $item.spec | default dict -}}
 {{- $pod := dict -}}
 {{- if eq $kind "Pod" -}}
@@ -757,7 +772,7 @@ entry: label, enabled, chart name, values, helper.
 {{- $webhooks := $operator.admissionWebhooks | default dict -}}
 {{- if and $monitoring.enabled $operator.enabled $webhooks.enabled ($webhooks.patch | default dict).enabled (not ($webhooks.certManager | default dict).enabled) (eq (tpl (default .Release.Namespace $monitoring.namespaceOverride) $ctx) .Release.Namespace) -}}
 {{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "monitoring") -}}
-{{- $accounts = append $accounts (dict "name" "the monitoring admission Jobs" "sa" (printf "%s-admission" (include "kube-prometheus-stack.fullname" $stack))) -}}
+{{- $accounts = append $accounts (dict "name" "the monitoring admission hook" "sa" (printf "%s-admission" (include "kube-prometheus-stack.fullname" $stack))) -}}
 {{- end -}}
 {{- $names := list -}}
 {{- range $accounts -}}

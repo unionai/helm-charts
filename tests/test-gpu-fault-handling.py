@@ -419,8 +419,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
     def test_invalid_config_fails(self):
         for config, expected in [
             ({"metricsBindAddress": ":1234"}, "gpuFaultWatcher.metricsPort"),
-            ({"podResourcesSocket": "kubelet.sock"}, "absolute path"),
-            ({"podResourcesSocket": "unix:///kubelet.sock"}, "absolute path"),
+            ({"podResourcesSocket": "kubelet.sock"}, "must be an absolute directory"),
+            ({"podResourcesSocket": "unix:///kubelet.sock"}, "must be an absolute directory"),
             ({"stateDir": "var/lib/union"}, "gpuFaultWatcher.config.stateDir"),
             ({"stateDir": "/"}, "gpuFaultWatcher.config.stateDir"),
             ({"stateDir": "//"}, "gpuFaultWatcher.config.stateDir"),
@@ -548,16 +548,31 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
     def test_unset_agent_settings_fail_with_the_upgrade_fix(self):
         # helm upgrade --reuse-values from a release without these keys leaves them out,
-        # and a null removes a default the same way. Each shape needs what it reads.
+        # and a null removes a default the same way. Each shape needs what it reads, and
+        # a scalar may also not be empty.
         everything = agent("readiness", "broker", "gpuFaultWatcher")
+        readiness = agent("readiness")["unionNodeAgent"]
         for values, path in (
-            ({**WATCHER, "gpuFaultWatcher": None}, "gpuFaultWatcher.priorityClassName"),
+            ({**WATCHER, "gpuFaultWatcher": None}, "gpuFaultWatcher.maxUnavailable"),
+            ({**WATCHER, "gpuFaultWatcher": {"metricsPort": ""}}, "gpuFaultWatcher.metricsPort"),
+            (
+                {**WATCHER, "gpuFaultWatcher": {"config": {"kmsgPath": ""}}},
+                "gpuFaultWatcher.config.kmsgPath",
+            ),
+            (
+                {**WATCHER, "gpuFaultWatcher": {"startupFailureThreshold": ""}},
+                "gpuFaultWatcher.startupFailureThreshold",
+            ),
+            (
+                {**WATCHER, "gpuFaultWatcher": {"priorityClass": {"value": ""}}},
+                "gpuFaultWatcher.priorityClass.value",
+            ),
             ({**WATCHER, "gpuFaultWatcher": {"affinity": None}}, "gpuFaultWatcher.affinity"),
             ({**WATCHER, "gpuFaultWatcher": {"config": None}}, "gpuFaultWatcher.config.kmsgPath"),
             (
                 agent(
                     "readiness",
-                    unionNodeAgent={**agent("readiness")["unionNodeAgent"], "priorityClass": None},
+                    unionNodeAgent={**readiness, "priorityClass": None},
                 ),
                 "unionNodeAgent.priorityClass.value",
             ),
@@ -573,8 +588,28 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 stderr = render(values, success=False)
                 self.assertIn(f"{path} is unset", stderr)
                 self.assertIn("--reset-then-reuse-values", stderr)
-        # The watcher-only budget is not read next to other components.
-        self.assertIsNotNone(render({**everything, "gpuFaultWatcher": {"maxUnavailable": None}}))
+        # The watcher-only budget is not read next to other components, and the priority
+        # value not when the values name an existing class.
+        for values in (
+            {**everything, "gpuFaultWatcher": {"maxUnavailable": None}},
+            agent(
+                "readiness",
+                unionNodeAgent={
+                    **readiness,
+                    "priorityClassName": "system-node-critical",
+                    "priorityClass": None,
+                },
+            ),
+            {
+                **WATCHER,
+                "gpuFaultWatcher": {
+                    "priorityClassName": "system-node-critical",
+                    "priorityClass": None,
+                },
+            },
+        ):
+            with self.subTest(values=values):
+                self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
 
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
@@ -1526,6 +1561,14 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertIsNotNone(
             render({**QUARANTINE, "extraObjects": [workload(namespace="elsewhere")]})
         )
+        # A list in a list fails rather than pass unchecked.
+        nested = {
+            "apiVersion": "v1",
+            "kind": "List",
+            "items": [{"apiVersion": "v1", "kind": "List", "items": [workload()]}],
+        }
+        stderr = render({**QUARANTINE, "extraObjects": [nested]}, success=False)
+        self.assertIn("an extraObjects list holds another list", stderr)
         # A document the check cannot read fails rather than pass unchecked.
         stderr = render({**QUARANTINE, "extraObjects": ["- not\n- an object\n"]}, success=False)
         self.assertIn("an extraObjects document does not parse", stderr)
@@ -1643,7 +1686,7 @@ class GpuQuarantineTest(unittest.TestCase):
                     "monitoring": {"enabled": True, "fullnameOverride": "", "nameOverride": ""},
                     "operator": {"serviceAccount": {"name": "gpu-test-monitoring-admission"}},
                 },
-                "the monitoring admission Jobs",
+                "the monitoring admission hook",
             ),
             (
                 {
@@ -1657,7 +1700,7 @@ class GpuQuarantineTest(unittest.TestCase):
                     "monitoring": {"enabled": True},
                     "operator": {"serviceAccount": {"name": "monitoring-admission"}},
                 },
-                "the monitoring admission Jobs",
+                "the monitoring admission hook",
             ),
             (
                 {
