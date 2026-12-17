@@ -684,6 +684,27 @@ still make two of them the same.
 {{- if include "serving.renderGateway" . -}}
 {{- $accounts = append $accounts (dict "name" "the Envoy gateway" "sa" "default") -}}
 {{- end -}}
+{{- /* Workloads in extraObjects, in the release namespace. A pod without an account runs as default. */ -}}
+{{- range $value := .Values.extraObjects -}}
+{{- $object := fromYaml (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -}}
+{{- $metadata := $object.metadata | default dict -}}
+{{- $spec := $object.spec | default dict -}}
+{{- $kind := toString $object.kind -}}
+{{- $workload := true -}}
+{{- $pod := dict -}}
+{{- if eq $kind "Pod" -}}
+{{- $pod = $spec -}}
+{{- else if eq $kind "CronJob" -}}
+{{- $pod = ((($spec.jobTemplate | default dict).spec | default dict).template | default dict).spec | default dict -}}
+{{- else if has $kind (list "Deployment" "StatefulSet" "DaemonSet" "ReplicaSet" "Job") -}}
+{{- $pod = ($spec.template | default dict).spec | default dict -}}
+{{- else -}}
+{{- $workload = false -}}
+{{- end -}}
+{{- if and $workload (eq ($metadata.namespace | default $ctx.Release.Namespace) $ctx.Release.Namespace) -}}
+{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s" $kind $metadata.name) "sa" ($pod.serviceAccountName | default "default")) -}}
+{{- end -}}
+{{- end -}}
 {{- /* Other subcharts take an account name from the values only when it is set. */ -}}
 {{- range $sub := list "dcgm-exporter" "opencost" "metrics-server" "ingress-nginx" -}}
 {{- $values := index $ctx.Values $sub | default dict -}}

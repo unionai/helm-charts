@@ -1026,6 +1026,23 @@ class NodeAgentTest(unittest.TestCase):
             (
                 agent(
                     "readiness",
+                    extraObjects=[
+                        {
+                            "apiVersion": "v1",
+                            "kind": "Pod",
+                            "metadata": {"name": "custom"},
+                            "spec": {
+                                "serviceAccountName": "union-node-agent",
+                                "containers": [{"name": "c"}],
+                            },
+                        }
+                    ],
+                ),
+                "extraObjects Pod custom also run as union-node-agent",
+            ),
+            (
+                agent(
+                    "readiness",
                     commonServiceAccount={"enabled": False},
                     operator={"serviceAccount": {"name": "union-node-agent"}},
                 ),
@@ -1367,6 +1384,29 @@ class GpuQuarantineTest(unittest.TestCase):
             "operator": {"serviceAccount": {"name": "knative-operator"}},
         }
         self.assertIsNotNone(find(render(values), "Deployment", "union-operator"))
+
+    def test_operator_account_shared_with_an_extra_object_fails(self):
+        def extra(namespace=None):
+            metadata = {"name": "custom"}
+            if namespace:
+                metadata["namespace"] = namespace
+            pod = {"serviceAccountName": "operator-system", "containers": [{"name": "c"}]}
+            return {
+                "extraObjects": [
+                    {
+                        "apiVersion": "apps/v1",
+                        "kind": "Deployment",
+                        "metadata": metadata,
+                        "spec": {"template": {"spec": pod}},
+                    }
+                ]
+            }
+
+        self.assertIn(
+            "extraObjects Deployment custom also run as operator-system",
+            render({**QUARANTINE, **extra()}, success=False),
+        )
+        self.assertIsNotNone(render({**QUARANTINE, **extra("elsewhere")}))
 
     def test_operator_account_shared_with_another_workload_fails(self):
         # Without commonServiceAccount the accounts are separate by default, but a name in
