@@ -703,13 +703,16 @@ still make two of them the same.
 {{- $accounts = append $accounts (dict "name" "the Envoy gateway" "sa" "default") -}}
 {{- end -}}
 {{- /*
-Workloads in extraObjects, in the release namespace: every document of a string and
-every item of a List or typed list such as PodList. A pod without an account runs as
-default.
+Workloads in extraObjects, in the release namespace: every document of a string, split
+where Helm splits a manifest, and every item of a List or typed list such as PodList.
+A pod without an account runs as default.
 */ -}}
 {{- range $value := .Values.extraObjects -}}
-{{- range $doc := regexSplit "(?m)^---[ \t]*(#.*)?$" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
+{{- range $doc := regexSplit "(?:^|\\s*\n)---\\s*" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
 {{- $object := fromYaml $doc -}}
+{{- if hasKey $object "Error" -}}
+{{- fail (printf "an extraObjects document does not parse, so the chart cannot check its service account: %s" $object.Error) -}}
+{{- end -}}
 {{- range $item := ternary ($object.items | default list) (list $object) (hasSuffix "List" (toString $object.kind)) -}}
 {{- $kind := toString $item.kind -}}
 {{- $spec := $item.spec | default dict -}}
@@ -806,6 +809,9 @@ workload that runs on it.
 {{- end -}}
 {{- if include "useCommonServiceAccount" . -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if eq (include "operator.serviceAccountName" .) "default" -}}
+{{- fail "config.gpuQuarantine.enabled needs the operator on its own service account, not default: every pod in the namespace that names no account, a Helm test pod for example, runs as default and would get the grant to patch any node. Set operator.serviceAccount.name to another account." -}}
 {{- end -}}
 {{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "the operator") -}}
 {{- if $shared -}}

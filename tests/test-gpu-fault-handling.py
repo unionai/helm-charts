@@ -1467,6 +1467,8 @@ class GpuQuarantineTest(unittest.TestCase):
             ([workload(field="serviceAccount")], "Deployment"),
             # Every document of a string and every item of a list counts.
             ([yaml.safe_dump(other) + "--- # next\n" + yaml.safe_dump(workload())], "Deployment"),
+            # Helm also splits where the next document starts on the separator line.
+            ([yaml.safe_dump(other) + "---" + yaml.safe_dump(workload())], "Deployment"),
             (
                 [{"apiVersion": "v1", "kind": "List", "items": [other, workload("DaemonSet")]}],
                 "DaemonSet",
@@ -1484,6 +1486,15 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertIsNotNone(
             render({**QUARANTINE, "extraObjects": [workload(namespace="elsewhere")]})
         )
+        # A document the check cannot read fails rather than pass unchecked.
+        stderr = render({**QUARANTINE, "extraObjects": ["- not\n- an object\n"]}, success=False)
+        self.assertIn("an extraObjects document does not parse", stderr)
+
+    def test_operator_on_the_default_account_fails(self):
+        # Every pod that names no account, a Helm test pod for example, runs as default.
+        values = {**QUARANTINE, "operator": {"serviceAccount": {"name": "default"}}}
+        stderr = render(values, success=False)
+        self.assertIn("needs the operator on its own service account, not default", stderr)
 
     def test_operator_account_shared_with_another_workload_fails(self):
         # Without commonServiceAccount the accounts are separate by default, but a name in
