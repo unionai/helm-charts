@@ -588,9 +588,13 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 stderr = render(values, success=False)
                 self.assertIn(f"{path} is unset", stderr)
                 self.assertIn("--reset-then-reuse-values", stderr)
+                # An empty list or map passes, so only a scalar can be "empty".
+                scalar = not path.endswith(("affinity", "tolerations", "resources"))
+                self.assertEqual(f"{path} is unset or empty" in stderr, scalar)
         # The watcher-only budget is not read next to other components, and the priority
-        # value not when the values name an existing class.
+        # value not when the values name an existing class. A null node cache is off.
         for values in (
+            agent("broker", uvolMountBroker={"enabled": False, "nodeCache": None}),
             {**everything, "gpuFaultWatcher": {"maxUnavailable": None}},
             agent(
                 "readiness",
@@ -610,6 +614,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
         ):
             with self.subTest(values=values):
                 self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
+        standalone = render({"uvolMountBroker": {"enabled": True, "nodeCache": None}})
+        self.assertIsNotNone(find(standalone, "DaemonSet", "union-uvol-broker"))
 
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
@@ -1565,7 +1571,12 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertIsNotNone(
             render({**QUARANTINE, "extraObjects": [workload(namespace="elsewhere")]})
         )
-        # A list in a list fails rather than pass unchecked.
+        # A list in a list fails rather than pass unchecked. A custom kind whose name ends
+        # in List but holds no items is an ordinary object.
+        custom = {"apiVersion": "resources.teleport.dev/v1", "kind": "TeleportAccessList"}
+        custom.update({"metadata": {"name": "x"}, "spec": {"title": "x"}})
+        listed = {"apiVersion": "v1", "kind": "List", "items": [custom]}
+        self.assertIsNotNone(render({**QUARANTINE, "extraObjects": [listed]}))
         nested = {
             "apiVersion": "v1",
             "kind": "List",

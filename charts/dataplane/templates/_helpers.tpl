@@ -608,6 +608,13 @@ of the minimum pass. Other tags, such as a commit SHA, are not checked.
 {{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" .minimum) $tag) }}true{{ end -}}
 {{- end -}}
 
+{{- /* "true" when .path is .dir or below it. */}}
+{{- define "dataplane.pathWithin" -}}
+{{- $dir := clean .dir | trimSuffix "/" -}}
+{{- $path := clean .path -}}
+{{- if or (eq $path $dir) (hasPrefix (printf "%s/" $dir) $path) }}true{{ end -}}
+{{- end -}}
+
 {{- /*
 A host directory mounted into a privileged pod must be absolute and not the node's
 root, which would hand the pod the whole node.
@@ -714,7 +721,7 @@ A list in a list fails. A pod without an account runs as default.
 {{- $isList := hasSuffix "List" (toString $object.kind) -}}
 {{- range $item := ternary ($object.items | default list) (list $object) $isList -}}
 {{- $kind := toString $item.kind -}}
-{{- if and $isList (hasSuffix "List" $kind) -}}
+{{- if and $isList (hasSuffix "List" $kind) (hasKey $item "items") -}}
 {{- fail "an extraObjects list holds another list, which the chart cannot check for service accounts. Put the inner items in the outer list." -}}
 {{- end -}}
 {{- $spec := $item.spec | default dict -}}

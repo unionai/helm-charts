@@ -23,11 +23,11 @@ Opt-in: disabled by default; enable per cluster with uvolMountBroker.enabled.
 {{- /* A mount nested in the Bidirectional kubelet mount propagates back to the host and doubles on every restart. The agent checks all its mounts in its own DaemonSet. */}}
 {{- $kubelet := clean .Values.uvolMountBroker.kubeletDir }}
 {{- $dirs := list .Values.uvolMountBroker.socketDir .Values.uvolMountBroker.stateDir }}
-{{- if .Values.uvolMountBroker.nodeCache.enabled }}
+{{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
 {{- $dirs = append $dirs .Values.uvolMountBroker.nodeCache.hostPath }}
 {{- end }}
 {{- range $dirs }}
-{{- if or (eq (clean .) $kubelet) (hasPrefix (printf "%s/" $kubelet) (clean .)) }}
+{{- if include "dataplane.pathWithin" (dict "path" . "dir" $kubelet) }}
 {{- fail (printf "the union-uvol-broker mount %s is inside its Bidirectional mount of uvolMountBroker.kubeletDir (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." . $kubelet . $kubelet) }}
 {{- end }}
 {{- end }}
@@ -108,7 +108,7 @@ spec:
           hostPath:
             path: /dev/fuse
             type: CharDevice
-        {{- if .Values.uvolMountBroker.nodeCache.enabled }}
+        {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
         # The node-shared chunk cache root. Task pods never mount this
         # themselves: the broker bind-mounts a per-namespace subtree into the
         # pod's CSI target (kind=node-cache), so the privilege stays here.
@@ -183,7 +183,7 @@ spec:
               mountPath: {{ .Values.uvolMountBroker.stateDir }}
             - name: dev-fuse
               mountPath: /dev/fuse
-            {{- if .Values.uvolMountBroker.nodeCache.enabled }}
+            {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
             - name: uvol-node-cache
               mountPath: {{ required "uvolMountBroker.nodeCache.hostPath is required when nodeCache is enabled" .Values.uvolMountBroker.nodeCache.hostPath }}
             {{- end }}

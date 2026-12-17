@@ -602,7 +602,9 @@ So the render fails with `commonServiceAccount.enabled`, and also when another c
 workload uses the operator's account by name (for example `proxy.serviceAccount.name`
 set to the operator's account). Splitting the accounts gives each component its own
 account, and each needs its own cloud identity binding first (see
-[docs/rbac/](docs/rbac/README.md)).
+[docs/rbac/](docs/rbac/README.md)). The render sees only the chart's manifests, not
+the pods that run now. So when you split a common account, give the operator a name
+that no running pod uses, or let the split roll out before you turn on quarantine.
 
 ```yaml
 unionNodeAgent:

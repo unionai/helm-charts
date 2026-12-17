@@ -58,7 +58,7 @@ with a default are left out.
 {{- $value = index (ternary $value dict (kindIs "map" $value)) $key -}}
 {{- end -}}
 {{- if or (kindIs "invalid" $value) (and (has $path $scalars) (eq (toString $value) "")) -}}
-{{- fail (printf "%s is unset or empty, and the Union node agent needs it. helm upgrade --reuse-values keeps the values of the release, which may not have this setting: upgrade with --reset-then-reuse-values, or set it." $path) -}}
+{{- fail (printf "%s is unset%s, and the Union node agent needs it. helm upgrade --reuse-values keeps the values of the release, which may not have this setting: upgrade with --reset-then-reuse-values, or set it." $path (ternary " or empty" "" (has $path $scalars))) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -285,9 +285,7 @@ true
 
 {{- /* "true" when the broker runs in the agent and .path is at or below its kubelet mount. */}}
 {{- define "nodeAgent.inBrokerKubeletDir" -}}
-{{- $kubeletDir := .ctx.Values.uvolMountBroker.kubeletDir | clean | trimSuffix "/" -}}
-{{- $path := clean .path -}}
-{{- if and (include "nodeAgent.broker.enabled" .ctx) (or (eq $path $kubeletDir) (hasPrefix (printf "%s/" $kubeletDir) $path)) }}true{{ end -}}
+{{- if and (include "nodeAgent.broker.enabled" .ctx) (include "dataplane.pathWithin" (dict "path" .path "dir" .ctx.Values.uvolMountBroker.kubeletDir)) }}true{{ end -}}
 {{- end -}}
 
 {{- /*
