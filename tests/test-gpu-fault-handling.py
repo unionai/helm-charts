@@ -1346,6 +1346,28 @@ class GpuQuarantineTest(unittest.TestCase):
             [{"kind": "ServiceAccount", "name": "operator-system", "namespace": "union"}],
         )
 
+    def test_operator_account_shared_with_legacy_knative_fails(self):
+        # The legacy subchart's accounts have fixed names and, by default, the release
+        # namespace.
+        legacy = {"zero_trust": {"enabled": False}, "gateway": {"enabled": False}}
+        for account in ("knative-operator", "operator-webhook"):
+            with self.subTest(account=account):
+                values = {
+                    **QUARANTINE,
+                    **legacy,
+                    "knative-operator": {"enabled": True},
+                    "operator": {"serviceAccount": {"name": account}},
+                }
+                self.assertIn(f"the legacy Knative {account}", render(values, success=False))
+        # In a namespace of its own the account is another one.
+        values = {
+            **QUARANTINE,
+            **legacy,
+            "knative-operator": {"enabled": True, "namespaceOverride": "knative-operator"},
+            "operator": {"serviceAccount": {"name": "knative-operator"}},
+        }
+        self.assertIsNotNone(find(render(values), "Deployment", "union-operator"))
+
     def test_operator_account_shared_with_another_workload_fails(self):
         # Without commonServiceAccount the accounts are separate by default, but a name in
         # the values can still give the operator's account to another workload, which

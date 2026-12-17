@@ -655,6 +655,13 @@ still make two of them the same.
 {{- $accounts = append $accounts (dict "name" (printf "the knative %s" $component) "sa" (include (printf "knative.%s.serviceAccountName" $component) $ctx)) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The legacy Knative subchart has fixed accounts, in the release namespace only if namespaceOverride resolves there. */ -}}
+{{- $legacy := index .Values "knative-operator" | default dict -}}
+{{- if and $legacy.enabled (eq (tpl (default "knative-operator" $legacy.namespaceOverride) $ctx) .Release.Namespace) -}}
+{{- range $sa := list "knative-operator" "operator-webhook" -}}
+{{- $accounts = append $accounts (dict "name" (printf "the legacy Knative %s" $sa) "sa" $sa) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.fluentbit.enabled -}}
 {{- $accounts = append $accounts (dict "name" "Fluent Bit" "sa" (include "fluentbit.serviceAccountName" .)) -}}
 {{- end -}}

@@ -485,7 +485,9 @@ run three components, each off by default:
 The broker in the agent reads its driver, directory, `nodeCache`, `block`, metrics,
 `config` and `podEnv` settings from `uvolMountBroker`. Its placement, resources,
 annotations, priority class and `maxUnavailable` come from `unionNodeAgent`, so move
-custom values of those before you move the broker.
+custom values of those before you move the broker. Copy the broker's priority class
+name to `unionNodeAgent.priorityClassName` only for a class managed outside this
+chart: the class that the chart creates for the broker is deleted with the broker.
 
 `unionNodeAgent.enabled` turns the agent on and needs at least one component. A
 component and its standalone DaemonSet do not both run: the render fails with both
