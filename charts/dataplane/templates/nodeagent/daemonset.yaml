@@ -26,6 +26,12 @@ container start. The render fails when one would.
 {{- $watcher := include "gpuFaultWatcher.enabled" . }}
 {{- $watcherOnly := include "nodeAgent.gpuFaultWatcherOnly" . }}
 {{- $usesAPI := include "nodeAgent.usesAPI" . }}
+{{- /*
+The operator finds Union workloads by their component id and has none for the agent
+itself, so the DaemonSet carries the id of its main component: the watcher, else the
+broker, else readiness.
+*/}}
+{{- $component := ternary "gpu-fault-watcher" (ternary "uvol-broker" "node-observer" (not (empty $broker))) (not (empty $watcher)) }}
 {{- $volumes := list (dict "name" "config" "configMap" (dict "name" "union-node-agent")) }}
 {{- $mounts := list (dict "name" "config" "mountPath" "/etc/union") }}
 {{- if $broker }}
@@ -74,7 +80,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "nodeAgent.labels" . | nindent 4 }}
-    {{- include "dataplane.componentLabel" "node-agent" | nindent 4 }}
+    {{- include "dataplane.componentLabel" $component | nindent 4 }}
 spec:
   selector:
     matchLabels:
@@ -108,7 +114,7 @@ spec:
         {{- . | trim | nindent 8 }}
         {{- end }}
         {{- include "nodeAgent.selectorLabels" . | nindent 8 }}
-        {{- include "dataplane.componentLabel" "node-agent" | nindent 8 }}
+        {{- include "dataplane.componentLabel" $component | nindent 8 }}
     spec:
       serviceAccountName: union-node-agent
       {{- if not $usesAPI }}
