@@ -2045,8 +2045,9 @@ PROMTOOL_CASES = [
 # code, a new series that never counted a fault, a new series that counts five
 # faults, restarts in place and counts one more with the same labels, a new series
 # scraped once before its node went, an old series whose scrapes stopped for 20
-# minutes over the start of the range, and an old series at 6 whose watcher restarts
-# in place at the start of the range and counts one new fault.
+# minutes over the start of the range, an old series at 6 whose watcher restarts
+# in place at the start of the range and counts one new fault, and an old series at 6
+# that counts one more fault in the first scrape of the range.
 FAULT_TABLE_SERIES = [
     faults("old", "1x180"),
     faults("replaced", "_x100 1x10 stale"),
@@ -2059,6 +2060,7 @@ FAULT_TABLE_SERIES = [
     faults("single-scrape", "_x140 1 stale"),
     faults("gap", "1x80 _x20 1x50"),
     faults("boundary-restart", "6x85 _x5 1x60"),
+    faults("boundary-step", "6x90 7x60"),
 ]
 FAULT_TABLE_ROWS = [
     ("replaced", "xid", 1),
@@ -2073,6 +2075,8 @@ FAULT_TABLE_ROWS = [
     ("single-scrape", "xid", 1),
     # increase() sees only the flat 1s after the restart, so the first value counts.
     ("boundary-restart", "xid", 1),
+    # increase() sees only the flat 7s, so the step from the 6 before the range counts.
+    ("boundary-step", "xid", 1),
 ]
 
 
