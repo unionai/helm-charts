@@ -609,6 +609,20 @@ class GpuFaultWatcherTest(unittest.TestCase):
         role = find(docs, "ClusterRole", "union-gpufaultwatcher")
         self.assertEqual(rules_for(role, "events"), {"create", "patch"})
 
+    def test_admission_policy_holds_readiness_node_updates_to_its_own_node(self):
+        # Readiness shares the account and updates its node to remove a startup taint.
+        docs = render(agent("readiness", "gpuFaultWatcher"), "1.30.0")
+        role = find(docs, "ClusterRole", "union-node-agent-cluster-write")
+        self.assertEqual(rules_for(role, "nodes"), {"update"})
+        status = find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-status")
+        rule = status["spec"]["matchConstraints"]["resourceRules"][0]
+        self.assertEqual(rule["operations"], ["UPDATE"])
+        self.assertEqual(rule["resources"], ["nodes", "nodes/status"])
+        self.assertEqual(
+            status["spec"]["validations"][0]["expression"],
+            'variables.node != "" && variables.node == object.metadata.name',
+        )
+
     def test_restrict_node_writes_is_on_unless_set_to_false(self):
         names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
         # A release upgraded with --reuse-values from a chart without the key has no

@@ -660,7 +660,8 @@ nodes:
 
 On Kubernetes 1.30 and later the chart also installs ValidatingAdmissionPolicies that
 let the watcher write the status of its own node only, and record only events reported
-from that node. The event check reads the event's reporter, not the pod the event is
+from that node. When readiness runs with the watcher, the same policy holds its node
+updates (the startup taint removal) to its own node. The event check reads the event's reporter, not the pod the event is
 about, so a watcher can still record an event about a pod on another node as long as
 it reports it from its own node. The policies refuse a watcher whose service account
 token names no node. Pod-bound tokens name it from Kubernetes 1.30
@@ -706,8 +707,10 @@ watcher. An offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. On the
 first install, when you turn the watcher on, and on uninstall, Helm applies the
 policies and their bindings last and removes them first, so for a few seconds the
-`nodes/status` grant is not held to the node of the agent. A normal upgrade keeps the
-policies in place, so there is no gap. The privileged, host-PID DaemonSet is the same
+node write grants are not held to the node of the agent. A normal upgrade keeps the
+policies in place, so there is no gap. If a rollout fails or applies only in part (Helm
+without `--atomic`, or a partial GitOps sync), check that the
+ValidatingAdmissionPolicies and their bindings exist before the agent runs. The privileged, host-PID DaemonSet is the same
 in both modes. GPU quarantine stays refused
 with `singleNamespace`.
 
