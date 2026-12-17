@@ -5458,7 +5458,7 @@ data:
       "annotations": {
         "list": []
       },
-      "description": "GPU fault handling for the Union dataplane: nodes the operator holds in GPU quarantine, critical GPU faults by node and GPU, and whether every GPU node runs a ready fault watcher. Shipped only when gpuFaultWatcher or config.gpuQuarantine is enabled.",
+      "description": "GPU fault handling for the Union dataplane: nodes the operator holds in GPU quarantine, critical GPU faults by node and GPU, and whether the Union node agent, which runs the fault watcher, is ready on its nodes. Shipped only when gpuFaultWatcher or config.gpuQuarantine is enabled.",
       "editable": true,
       "fiscalYearStartMonth": 0,
       "graphTooltip": 1,
@@ -5611,7 +5611,7 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "GPU nodes the fault watcher DaemonSet should run on that have no ready watcher pod, from kube-state-metrics. Faults on those nodes go unreported. Unavailable when kube-state-metrics reports no watcher DaemonSet, as after the DaemonSet was deleted.",
+          "description": "Nodes the union-node-agent DaemonSet, which runs the fault watcher, should run on that have no ready agent pod, from kube-state-metrics. Faults on those nodes go unreported. With the watcher alone the agent runs on GPU nodes only, and next to another component on every node, so CPU nodes count too. Unavailable when kube-state-metrics reports no agent DaemonSet, as after the DaemonSet was deleted.",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -5675,7 +5675,7 @@ data:
               "range": false
             }
           ],
-          "title": "GPU nodes without a ready watcher",
+          "title": "Nodes without a ready node agent",
           "type": "stat"
         },
         {
@@ -5748,7 +5748,7 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "GPU nodes the watcher DaemonSet should run on, and how many of them have a ready watcher.",
+          "description": "Nodes the union-node-agent DaemonSet, which runs the fault watcher, should run on, and how many of them have a ready agent. With the watcher alone these are GPU nodes, and next to another component every node.",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -5793,7 +5793,7 @@ data:
               },
               "expr": "max(kube_daemonset_status_desired_number_scheduled{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
               "refId": "A",
-              "legendFormat": "GPU nodes"
+              "legendFormat": "agent nodes"
             },
             {
               "datasource": {
@@ -5802,7 +5802,7 @@ data:
               },
               "expr": "max(kube_daemonset_status_number_ready{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
               "refId": "B",
-              "legendFormat": "ready watchers"
+              "legendFormat": "ready agents"
             }
           ],
           "title": "Fault watcher availability",
@@ -9690,6 +9690,16 @@ spec:
                 operator: Exists
             - matchExpressions:
               - key: kubernetes.azure.com/accelerator
+          # The watcher's /readyz also covers the broker's CSI registration, so a watcher
+          # whose informer never syncs makes the pod not ready in every shape. An
+          # unregistered driver fails every NodePublish.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: gpu-metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
                 operator: In
                 values:
                 - nvidia

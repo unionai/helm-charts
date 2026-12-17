@@ -24,8 +24,10 @@ both are set and disagree. Write these keys as unquoted booleans.
   that can be namespaced is namespaced.
 - Cluster-scoped reads come only from a fixed allowlist of reads that have no namespaced
   form: nodes, node and API server metrics, IngressClass, and Knative's informers.
-- Cluster-scoped writes are pinned to named objects. nodeobserver and node-bootstrap are the
-  exceptions, and both are off by default. Each removes a startup taint from its own node.
+- Cluster-scoped writes are pinned to named objects. The exceptions are all off by default:
+  nodeobserver, node-bootstrap and the node agent's readiness component update their own
+  node to remove a startup taint, and the node agent's GPU fault watcher patches
+  `nodes/status` of its own node.
 
 The mode does not make the whole chart namespace-bound. Third-party subcharts keep their own
 cluster RBAC, and the uvol mount broker creates a PriorityClass and a CSIDriver. An install

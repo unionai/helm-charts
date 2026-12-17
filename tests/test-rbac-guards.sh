@@ -2352,6 +2352,11 @@ expect-role-resource "the node write is in its own cluster role" \
 expect-role-resource "and stays outside singleNamespace" \
   present union-node-agent-cluster-write nodes "${NRD[@]}" --set singleNamespace=false \
   --set clusterresourcesync.enabled=true
+expect-rule "it records node events outside singleNamespace" present \
+  union-node-agent-cluster-write "core events create -" "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-rule "and not with singleNamespace, where it has no grant in default" absent \
+  union-node-agent-cluster-write "core events create -" "${NRD[@]}"
 expect-refusal "readiness and the standalone node observer do not both run" \
   "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true" \
   "${NRD[@]}" --set nodeobserver.enabled=true

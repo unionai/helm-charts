@@ -238,16 +238,15 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 self.assertEqual(d["roleRef"]["name"], d["metadata"]["name"])
 
     def test_config_reaches_the_agent_section(self):
-        # `nodeagent run` (2026.10.0 and later) reads one file with a section for each
-        # component, with the flytestdlib accessor that ignores unknown keys. Releases
-        # before 2026.11.3 ignore stateDir.
+        # `nodeagent run` reads one file with a section for each component, with the
+        # flytestdlib accessor that ignores unknown keys.
         settings = {
             "kmsgPath": "/dev/custom-kmsg",
             "podResourcesSocket": "unix:///run/custom-kubelet/pod-resources/kubelet.sock",
             "stateDir": "/var/lib/custom-watcher",
             "eventsPerSecondPerGPU": 2,
         }
-        for tag in ("2026.10.0", "v2026.10.0", "2026.10.0-beta.0", "66d3a483"):
+        for tag in ("2026.11.3", "v2026.11.3", "2026.12.0-beta.0", "66d3a483"):
             with self.subTest(tag=tag):
                 docs = render(
                     {
@@ -275,7 +274,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
                     container["ports"],
                     [{"name": "gpu-metrics", "containerPort": 9199, "protocol": "TCP"}],
                 )
-                for probe in ("startupProbe", "livenessProbe"):
+                for probe in ("startupProbe", "livenessProbe", "readinessProbe"):
                     self.assertEqual(container[probe]["httpGet"]["port"], "gpu-metrics")
                 service = find(docs, "Service", "union-gpufaultwatcher")
                 self.assertEqual(service["spec"]["ports"][0]["port"], 9199)
@@ -297,6 +296,21 @@ class GpuFaultWatcherTest(unittest.TestCase):
             with self.subTest(tag=tag):
                 stderr = render({**WATCHER, "image": {"union": {"tag": tag}}}, success=False)
                 self.assertIn("unionNodeAgent.enabled needs union image 2026.10.0 or later", stderr)
+
+    def test_watcher_needs_the_release_with_readyz(self):
+        # The readiness probe reads the watcher's /readyz, and UnionDPGPUFaultDetected
+        # reads union_gpufaultwatcher_last_fault_timestamp_seconds. Both came in 2026.11.3.
+        for tag in ("2026.10.0", "2026.11.2-2", "v2026.11.2"):
+            with self.subTest(tag=tag):
+                stderr = render({**WATCHER, "image": {"union": {"tag": tag}}}, success=False)
+                self.assertIn(
+                    "unionNodeAgent.components.gpuFaultWatcher.enabled needs union image "
+                    "2026.11.3 or later",
+                    stderr,
+                )
+        # The other components keep the agent's minimum.
+        docs = render(agent("readiness", "broker", image={"union": {"tag": "2026.10.0"}}))
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
 
     def test_config_change_restarts_the_watcher(self):
         def checksum(values):
@@ -762,10 +776,19 @@ def daemonset_containers(docs):
                 yield d["metadata"]["name"], d["spec"]["template"]["spec"], container
 
 
-def nested_in_bidirectional(container):
-    """The mounts of a container that sit inside one of its Bidirectional mounts."""
+TOKEN_MOUNT = {
+    "name": "the service account token",
+    "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+}
+
+
+def nested_in_bidirectional(pod, container):
+    """The mounts of a container, the token Kubernetes adds included, that sit inside
+    one of its Bidirectional mounts."""
     nested = []
     mounts = container.get("volumeMounts", [])
+    if pod.get("automountServiceAccountToken") is not False:
+        mounts = [*mounts, TOKEN_MOUNT]
     for outer in mounts:
         if outer.get("mountPropagation") != "Bidirectional":
             continue
@@ -788,6 +811,8 @@ AGENT_SHAPES = {
     "watcher only": agent("gpuFaultWatcher"),
     "broker only": agent("broker"),
     "readiness only": agent("readiness"),
+    "readiness and broker": agent("readiness", "broker"),
+    "readiness and watcher": agent("readiness", "gpuFaultWatcher"),
     "broker and watcher": agent("broker", "gpuFaultWatcher"),
     "readiness, broker and watcher": agent("readiness", "broker", "gpuFaultWatcher"),
     "broker and watcher, socket outside the kubelet dir": agent(
@@ -825,9 +850,9 @@ class NodeAgentTest(unittest.TestCase):
         # 32767 stacked pod-resources mounts and stopped containerd (unionai/cloud#20167).
         for shape, values in AGENT_SHAPES.items():
             docs = render(values)
-            for name, _, container in daemonset_containers(docs):
+            for name, pod, container in daemonset_containers(docs):
                 with self.subTest(shape=shape, daemonset=name):
-                    self.assertEqual(nested_in_bidirectional(container), [])
+                    self.assertEqual(nested_in_bidirectional(pod, container), [])
 
     def test_broker_and_watcher_share_the_kubelet_mount(self):
         for shape in ("broker and watcher", "readiness, broker and watcher"):
@@ -872,8 +897,36 @@ class NodeAgentTest(unittest.TestCase):
                     "broker" in components or "gpuFaultWatcher" in components,
                 )
                 self.assertTrue(security["readOnlyRootFilesystem"])
+                # Only the broker and the watcher open root-owned devices. Readiness alone
+                # runs as the image's non-root user.
+                if security.get("privileged"):
+                    self.assertEqual(security["runAsUser"], 0)
+                else:
+                    for context in (security, pod.get("securityContext", {})):
+                        self.assertNotIn("runAsUser", context)
+                        self.assertNotIn("runAsNonRoot", context)
                 if set(components) == {"readiness"}:
                     self.assertEqual([v for v in pod["volumes"] if "hostPath" in v], [])
+
+    def test_readiness_probe_follows_the_components(self):
+        # With the watcher, its /readyz also includes the broker's registration, so a
+        # watcher whose informer never syncs keeps the pod not ready in every shape.
+        for shape, port in (
+            ("watcher only", "gpu-metrics"),
+            ("broker and watcher", "gpu-metrics"),
+            ("readiness and watcher", "gpu-metrics"),
+            ("readiness, broker and watcher", "gpu-metrics"),
+            ("broker only", "metrics"),
+            ("readiness and broker", "metrics"),
+            ("readiness only", None),
+        ):
+            with self.subTest(shape=shape):
+                container = agent_pod(render(AGENT_SHAPES[shape]))["containers"][0]
+                probe = container.get("readinessProbe")
+                if port is None:
+                    self.assertIsNone(probe)
+                else:
+                    self.assertEqual(probe["httpGet"], {"path": "/readyz", "port": port})
 
     def test_watcher_only_takes_the_watcher_placement(self):
         pod = agent_pod(render(AGENT_SHAPES["watcher only"]))
@@ -883,7 +936,6 @@ class NodeAgentTest(unittest.TestCase):
         self.assertEqual(mixed["tolerations"], [{"operator": "Exists"}])
         self.assertEqual(mixed["priorityClassName"], "union-union-node-agent")
         self.assertNotIn("livenessProbe", mixed["containers"][0])
-        self.assertEqual(mixed["containers"][0]["readinessProbe"]["httpGet"]["port"], "metrics")
 
     def test_more_invalid_shapes_fail(self):
         for values, expected in (
@@ -901,6 +953,33 @@ class NodeAgentTest(unittest.TestCase):
                 agent("broker", "gpuFaultWatcher", gpuFaultWatcher={"metricsPort": 10254}),
                 "uvolMountBroker.profilerPort and gpuFaultWatcher.metricsPort are both 10254",
             ),
+            # Without the broker, readiness serves its profiler on 10254 by default.
+            (
+                agent("readiness", "gpuFaultWatcher", gpuFaultWatcher={"metricsPort": 10254}),
+                "nodeobserver.config.profilerPort and gpuFaultWatcher.metricsPort are both 10254",
+            ),
+            (
+                agent(
+                    "readiness",
+                    "gpuFaultWatcher",
+                    nodeobserver={"config": {"profilerPort": 9096}},
+                ),
+                "nodeobserver.config.profilerPort and gpuFaultWatcher.metricsPort are both 9096",
+            ),
+            (
+                agent(
+                    "broker", uvolMountBroker={"enabled": False, "kubeletDir": "var/lib/kubelet"}
+                ),
+                "uvolMountBroker.kubeletDir must be an absolute directory",
+            ),
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "kubeletDir": "/"}),
+                "uvolMountBroker.kubeletDir must be an absolute directory",
+            ),
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "socketDir": "uvol"}),
+                "uvolMountBroker.socketDir must be an absolute directory",
+            ),
             (
                 agent(
                     "broker",
@@ -914,6 +993,24 @@ class NodeAgentTest(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))
+        # Ports that differ, and readiness next to the broker, which binds no port then.
+        for values in (
+            agent(
+                "readiness",
+                "gpuFaultWatcher",
+                nodeobserver={"config": {"profilerPort": 0}},
+                gpuFaultWatcher={"metricsPort": 10254},
+            ),
+            agent(
+                "readiness",
+                "broker",
+                "gpuFaultWatcher",
+                uvolMountBroker={"enabled": False, "profilerPort": 10300},
+                gpuFaultWatcher={"metricsPort": 10254},
+            ),
+        ):
+            with self.subTest(values=values):
+                self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
 
     def test_agent_account_and_reserved_keys(self):
         shared = {
@@ -1018,6 +1115,22 @@ class NodeAgentTest(unittest.TestCase):
         write = find(docs, "ClusterRole", "union-node-agent-cluster-write")
         self.assertEqual(rules_for(write, "nodes"), {"update"})
         self.assertIsNone(find(docs, "DaemonSet", "union-nodeobserver"))
+        # A Warning event on its node when the MIG layout fails. Node events go to
+        # default, so with singleNamespace there is no grant and the event is only logged.
+        # With the watcher, its ClusterRole has the grant.
+        for components, single, expected in (
+            (("readiness",), False, {"create"}),
+            (("readiness",), True, set()),
+            (("readiness", "gpuFaultWatcher"), False, set()),
+        ):
+            with self.subTest(components=components, singleNamespace=single):
+                docs = render(agent(*components, singleNamespace=single))
+                write = find(docs, "ClusterRole", "union-node-agent-cluster-write")
+                self.assertEqual(rules_for(write, "events"), expected)
+        docs = render(agent("readiness", "gpuFaultWatcher", singleNamespace=False))
+        self.assertIn(
+            "create", rules_for(find(docs, "ClusterRole", "union-gpufaultwatcher"), "events")
+        )
 
     def test_invalid_shapes_fail(self):
         for values, expected in (
@@ -1045,8 +1158,56 @@ class NodeAgentTest(unittest.TestCase):
                 ),
                 "is inside the Bidirectional mount kubelet-dir",
             ),
+            # Kubernetes adds the token mount when the pod calls the API.
+            (
+                agent(
+                    "readiness",
+                    "broker",
+                    uvolMountBroker={"enabled": False, "kubeletDir": "/var/run/secrets"},
+                ),
+                "the service account token (/var/run/secrets/kubernetes.io/serviceaccount) "
+                "is inside the Bidirectional mount kubelet-dir",
+            ),
         ):
             with self.subTest(expected=expected):
+                self.assertIn(expected, render(values, success=False))
+        # The broker alone has no token, so nothing is nested.
+        values = agent(
+            "broker", uvolMountBroker={"enabled": False, "kubeletDir": "/var/run/secrets"}
+        )
+        self.assertFalse(agent_pod(render(values))["automountServiceAccountToken"])
+
+    def test_readiness_takes_the_observer_mounts(self):
+        sentinel = "/home/kubernetes/union-node-bootstrap"
+        observer = {
+            "config": {"waitForFiles": [f"{sentinel}/node-ready"]},
+            "additionalVolumes": [
+                {"name": "bootstrap", "hostPath": {"path": sentinel, "type": "DirectoryOrCreate"}}
+            ],
+            "additionalVolumeMounts": [
+                {"name": "bootstrap", "mountPath": '{{ "' + sentinel + '" }}', "readOnly": True}
+            ],
+        }
+        container = agent_pod(render(agent("readiness", nodeobserver=observer)))["containers"][0]
+        self.assertIn(
+            {"name": "bootstrap", "mountPath": sentinel, "readOnly": True},
+            container["volumeMounts"],
+        )
+        # Without readiness the observer's mounts stay out of the agent.
+        pod = agent_pod(render(agent("broker", nodeobserver=observer)))
+        self.assertNotIn("bootstrap", {v["name"] for v in pod["volumes"]})
+        # The mount guards hold for them too.
+        for mount_path, expected in (
+            ("/etc/union", "both use /etc/union"),
+            ("/var/lib/kubelet/bootstrap", "is inside the Bidirectional mount kubelet-dir"),
+        ):
+            with self.subTest(mount_path=mount_path):
+                mounts = [{"name": "bootstrap", "mountPath": mount_path}]
+                values = agent(
+                    "readiness",
+                    "broker",
+                    nodeobserver={**observer, "additionalVolumeMounts": mounts},
+                )
                 self.assertIn(expected, render(values, success=False))
 
 
@@ -1411,8 +1572,8 @@ class GpuMonitoringTest(unittest.TestCase):
                     self.assertTrue(target["instant"])
                     self.assertFalse(target["range"])
                 self.assertNotEqual(panel["fieldConfig"]["defaults"].get("noValue"), "0")
-        # A deleted watcher DaemonSet shows as unavailable, not as zero.
-        watcher = next(p for p in stats.values() if "watcher" in p["title"])
+        # A deleted agent DaemonSet shows as unavailable, not as zero.
+        watcher = next(p for p in stats.values() if "node agent" in p["title"])
         self.assertEqual(watcher["fieldConfig"]["defaults"]["noValue"], "Unavailable")
 
 

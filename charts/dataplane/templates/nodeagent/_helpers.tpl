@@ -79,13 +79,23 @@ config file with a section for each component.
 {{- end -}}
 
 {{- /*
+The first union release whose watcher serves /readyz, which the readiness probe of the
+agent reads, and union_gpufaultwatcher_last_fault_timestamp_seconds, which
+UnionDPGPUFaultDetected reads.
+*/}}
+{{- define "nodeAgent.gpuFaultWatcherMinVersion" -}}
+2026.11.3
+{{- end -}}
+
+{{- /*
 The render checks, run once from the DaemonSet:
 - Each component switch is a YAML boolean, also with the agent off.
 - gpuFaultWatcher.enabled is the switch of the standalone watcher, which the chart no
   longer has. A value that turns it on fails with the new switches spelled out.
 - A component name the agent does not run fails, so a typo does not change the shape.
 - The agent with no component would crash at start.
-- The broker and the watcher share the pod network, so their ports must differ.
+- The components share the pod network, so the ports they bind must differ.
+- The broker's host directories must be absolute and not the node's root.
 - With the broker in the agent, the readiness list may not wait for union-uvol-broker,
   which no longer exists.
 - No other workload may run as union-node-agent while the agent calls the API, and the
@@ -93,8 +103,9 @@ The render checks, run once from the DaemonSet:
 - A component that is on in both shapes fails. Two brokers on one node rebind the same
   kubelet CSI socket and write the same journal. Two readiness components race to
   remove the same taint.
-- An image release older than nodeAgent.minVersion has no `nodeagent run`. Tags that
-  are not SemVer 2.0.0, such as a commit SHA, are not checked.
+- An image release older than nodeAgent.minVersion has no `nodeagent run`, and one
+  older than nodeAgent.gpuFaultWatcherMinVersion has no watcher /readyz. Tags that are
+  not SemVer 2.0.0, such as a commit SHA, are not checked.
 */}}
 {{- define "nodeAgent.validate" -}}
 {{- $known := include "nodeAgent.componentNames" . | splitList " " -}}
@@ -117,8 +128,27 @@ The render checks, run once from the DaemonSet:
 {{- if and (include "nodeAgent.broker.enabled" .) .Values.uvolMountBroker.enabled -}}
 {{- fail "uvolMountBroker.enabled and unionNodeAgent.components.broker.enabled are both true. Two brokers on one node rebind the same kubelet CSI socket and write the same journal, which breaks the Volumes mounted through them. Move the broker in two upgrades: drain the task pods that use Volumes, set uvolMountBroker.enabled to false and wait until no union-uvol-broker pod is left, then turn the broker component on (README, Union node agent)." -}}
 {{- end -}}
-{{- if and (include "nodeAgent.broker.enabled" .) (include "gpuFaultWatcher.enabled" .) (eq (int .Values.uvolMountBroker.profilerPort) (int .Values.gpuFaultWatcher.metricsPort)) -}}
-{{- fail (printf "uvolMountBroker.profilerPort and gpuFaultWatcher.metricsPort are both %d. The broker and the watcher share the pod network of the agent, so they need different ports." (int .Values.gpuFaultWatcher.metricsPort)) -}}
+{{- $ports := list -}}
+{{- if include "nodeAgent.broker.enabled" . -}}
+{{- $ports = append $ports (dict "key" "uvolMountBroker.profilerPort" "port" (int .Values.uvolMountBroker.profilerPort)) -}}
+{{- else if include "nodeAgent.readiness.enabled" . -}}
+{{- /* Next to the broker, readiness binds no port of its own (nodeagent/pkg/cli/cli.go in unionai/cloud). 0 turns its profiler off. */}}
+{{- $readiness := fromYaml (tpl (toYaml (.Values.nodeobserver.config | default dict)) $) -}}
+{{- $ports = append $ports (dict "key" "nodeobserver.config.profilerPort" "port" (int (dig "profilerPort" 10254 $readiness))) -}}
+{{- end -}}
+{{- if include "gpuFaultWatcher.enabled" . -}}
+{{- $ports = append $ports (dict "key" "gpuFaultWatcher.metricsPort" "port" (int .Values.gpuFaultWatcher.metricsPort)) -}}
+{{- end -}}
+{{- if and (eq (len $ports) 2) (gt (index $ports 0).port 0) (eq (index $ports 0).port (index $ports 1).port) -}}
+{{- fail (printf "%s and %s are both %d. The components of the agent share the pod network, so they need different ports." (index $ports 0).key (index $ports 1).key (index $ports 1).port) -}}
+{{- end -}}
+{{- if include "nodeAgent.broker.enabled" . -}}
+{{- range $key := list "kubeletDir" "socketDir" -}}
+{{- $dir := toString (index $.Values.uvolMountBroker $key) -}}
+{{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
+{{- fail (printf "uvolMountBroker.%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" $key $dir) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if and (include "nodeAgent.broker.enabled" .) (or (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled) -}}
 {{- range (fromYaml (tpl (toYaml (.Values.nodeobserver.config | default dict)) $)).criticalDaemonSets -}}
@@ -144,6 +174,10 @@ The render checks, run once from the DaemonSet:
 {{- $minimum := include "nodeAgent.minVersion" . -}}
 {{- if include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum) -}}
 {{- fail (printf "unionNodeAgent.enabled needs union image %s or later: image %s has no `nodeagent run`. Set image.union.tag to a newer release." $minimum (include "dataplane.unionTag" .)) -}}
+{{- end -}}
+{{- $minimum = include "nodeAgent.gpuFaultWatcherMinVersion" . -}}
+{{- if and (include "gpuFaultWatcher.enabled" .) (include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum)) -}}
+{{- fail (printf "unionNodeAgent.components.gpuFaultWatcher.enabled needs union image %s or later: the watcher in image %s has no /readyz for the readiness probe and no union_gpufaultwatcher_last_fault_timestamp_seconds for the alerts. Set image.union.tag to a newer release." $minimum (include "dataplane.unionTag" .)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -22,8 +22,8 @@
   components turned on under `unionNodeAgent.components`: `readiness` (in place of
   the `union-nodeobserver` DaemonSet, settings from `nodeobserver.config`), `broker`
   (in place of the `union-uvol-broker` DaemonSet, settings from `uvolMountBroker`) and
-  `gpuFaultWatcher`. Each is off by default, and the standalone DaemonSets do not
-  change.
+  `gpuFaultWatcher` (union 2026.11.3 or later). Each is off by default, and the
+  standalone DaemonSets do not change.
 - The render fails when a component and its standalone DaemonSet are both on. Move
   the broker in two upgrades: first turn `uvolMountBroker.enabled` off and wait until
   no `union-uvol-broker` pod is left, then turn the broker component on (README,
@@ -34,6 +34,8 @@
   own. The render fails if any mount of the agent is at or below a Bidirectional
   mount, since such a mount propagates back to the host and stacks on every container
   start.
+- With the watcher, the readiness probe reads the watcher's `/readyz`, so a watcher
+  whose pod informer never syncs keeps the pod not ready, also next to the broker.
 
 ### GPU fault detection and quarantine (opt-in)
 
@@ -54,22 +56,24 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   off, release the quarantined nodes (README, "Turning quarantine off").
 - With `monitoring.serviceMonitors.enabled`, the watcher is scraped. With
   `monitoring.alerting.enabled`, four alerts are added: a recent critical fault, a
-  fault unresolved for 1h, a node held in quarantine for 1h and GPU nodes without a
-  ready watcher for 30m. With `monitoring.dashboards.enabled`, a GPU faults dashboard
+  fault unresolved for 1h, a node held in quarantine for 1h and nodes without a
+  ready node agent for 30m. With `monitoring.dashboards.enabled`, a GPU faults dashboard
   is added.
 
 ### GPU fault watcher with singleNamespace
 
 - The watcher renders with `singleNamespace` (the default). In that mode the agent
   gets `get` on nodes and `list` and `watch` on pods (ClusterRole
-  `<namespace>-union-node-agent-cluster-read`), `patch` on `nodes/status`
-  (`<namespace>-union-node-agent-cluster-write`), and events in the release namespace
+  `<namespace>-node-agent-cluster-read`), `patch` on `nodes/status`
+  (`<namespace>-node-agent-cluster-write`), and events in the release namespace
   only. The single-namespace RBAC allowlist names these grants.
-- With `singleNamespace`, the DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so
-  the watcher records no events on nodes. A fault that no pod held is only logged, and
-  a critical one still sets `GPUXidCritical`. The own-node events admission policy
-  also refuses events about a node in this mode, so an older watcher that ignores the
-  setting records none either.
+- With `singleNamespace`, the watcher records no events on nodes. It gets no grant in
+  `default`, where node events go, and the own-node events admission policy refuses
+  events about a node. The DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a
+  Union release with unionai/cloud#21288 logs a fault that no pod held in place of a
+  node event. Older releases ignore the variable, so the API server refuses the node
+  event and `union_gpufaultwatcher_events_dropped_total` goes up. A critical fault
+  still sets `GPUXidCritical`.
 - With `singleNamespace`, the render fails with `gpuFaultWatcher.restrictNodeWrites:
   false` and on a cluster that does not serve ValidatingAdmissionPolicy, because the
   own-node admission policies hold the node status and event writes to the node of the

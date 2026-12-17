@@ -174,16 +174,16 @@ spec:
               {{- end }}
         {{- if (include "gpuFaultWatcher.enabled" $) }}
 
-        # The watcher runs in the union-node-agent DaemonSet. A new GPU node counts as
-        # unavailable until its agent is ready, so this fires
-        # only when, for 30m, there were more unavailable watchers than GPU nodes created
-        # in the last 10m whose watcher is not ready yet. Only a node with a watcher pod
-        # scheduled to it counts, so new nodes in a CPU-only pool do not, and neither does
-        # a new node whose watcher is already ready. A fleet that keeps adding GPU nodes then
-        # does not page, and at least one watcher was missing for 30m on a node at least
-        # 10m old. It also fires when
-        # kube-state-metrics reports no watcher DaemonSet at all, as after the DaemonSet
-        # was deleted; one with no GPU nodes to run on still reports 0 unavailable.
+        # The watcher runs in the union-node-agent DaemonSet, and the counts are of agent
+        # pods. With the watcher alone the agent runs on GPU nodes only. Next to another
+        # component it runs on every node, so CPU nodes count too. A new node counts as
+        # unavailable until its agent is ready, so this fires only when, for 30m, there
+        # were more unavailable agents than nodes created in the last 10m whose agent is
+        # not ready yet. Only a node with an agent pod scheduled to it counts, and not a
+        # new node whose agent is already ready. A fleet that keeps adding nodes then does
+        # not page, and at least one agent was missing for 30m on a node at least 10m old.
+        # It also fires when kube-state-metrics reports no agent DaemonSet at all, as after
+        # the DaemonSet was deleted; one with no node to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             (
@@ -210,15 +210,16 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "GPU nodes without a ready GPU fault watcher for 30m"
+            summary: "Nodes without a ready Union node agent for 30m"
             description: >-
               For 30 minutes some node at least 10 minutes old had no ready Union node
               agent, which runs the GPU fault watcher, or kube-state-metrics reported no
               union-node-agent DaemonSet. GPU faults on those nodes are not reported and
-              do not set GPUXidCritical. As the only component of the agent, the watcher
-              requests no resources and never preempts, so the usual causes are eviction
-              under memory pressure, a node at its pod limit leaving the pod Pending, or a
-              crash loop. Find the node with kubectl get pods -n
+              do not set GPUXidCritical. Next to another component the agent runs on
+              every node, so the node can also be a CPU node. As the only component of
+              the agent, the watcher requests no resources and never preempts, so the
+              usual causes are eviction under memory pressure, a node at its pod limit
+              leaving the pod Pending, or a crash loop. Find the node with kubectl get pods -n
               {{ .Release.Namespace }} -o wide -l app.kubernetes.io/name=union-node-agent.
         {{- end }}
         {{- if $quarantine }}

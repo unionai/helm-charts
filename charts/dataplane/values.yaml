@@ -2373,7 +2373,7 @@ unionNodeAgent:
 # needs restrictNodeWrites and a cluster that serves ValidatingAdmissionPolicy. See
 # "GPU fault handling" in the chart README.
 gpuFaultWatcher:
-  # -- Port serving /metrics and /healthz.
+  # -- Port serving /metrics, /healthz and /readyz.
   metricsPort: 9096
   # -- Startup probe failure threshold at a 10s period: how long the watcher may take
   # to sync its pod informer and start reading the kernel log before it is restarted.
@@ -3059,9 +3059,10 @@ prometheus:
 #   code that needs it: node reads, node and API server metrics, and Knative's
 #   informers while app serving is on, among others. SCOPE_ALLOWLIST in
 #   tests/test-rbac-guards.sh is the list; docs/rbac/README.md covers the rest.
-# - Cluster-scoped writes are pinned to named objects. nodeobserver and
-#   node-bootstrap, both off by default, are the exceptions: each removes a
-#   startup taint from its own node.
+# - Cluster-scoped writes are pinned to named objects. The exceptions are all off
+#   by default: nodeobserver, node-bootstrap and the node agent's readiness
+#   component update their own node to remove a startup taint, and the node
+#   agent's GPU fault watcher patches nodes/status of its own node.
 #
 # At `singleNamespace: false`, Union's components reach each work namespace through
 # a RoleBinding there to the `<release-ns>-work-ns` ClusterRole. clusterresourcesync

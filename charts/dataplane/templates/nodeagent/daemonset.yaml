@@ -7,7 +7,8 @@ component never gets a privilege because it shares a pod with another one:
     /dev/fuse) and the GPU watcher (/dev/kmsg). The runtime's device allowlist denies
     both devices short of privileged mode, and both are root-owned.
   - hostPID: the GPU watcher only, to read the cgroup of a faulting process.
-  - readiness alone gets neither, and no host mount.
+  - readiness alone gets neither, and no host mount other than
+    nodeobserver.additionalVolumes.
 The root filesystem is read-only in every shape. Every path the components write is a
 host mount.
 
@@ -60,6 +61,11 @@ broker, else readiness.
 {{- $stateDir := include "gpuFaultWatcher.stateDir" . }}
 {{- $volumes = append $volumes (dict "name" "gpu-state" "hostPath" (dict "path" $stateDir "type" "DirectoryOrCreate")) }}
 {{- $mounts = append $mounts (dict "name" "gpu-state" "mountPath" $stateDir) }}
+{{- end }}
+{{- if include "nodeAgent.readiness.enabled" . }}
+{{- /* The standalone observer's extra mounts, for example a host file that nodeobserver.config.waitForFiles names. */}}
+{{- $volumes = concat $volumes (fromYamlArray (tpl (toYaml (.Values.nodeobserver.additionalVolumes | default list)) $)) }}
+{{- $mounts = concat $mounts (fromYamlArray (tpl (toYaml (.Values.nodeobserver.additionalVolumeMounts | default list)) $)) }}
 {{- end }}
 {{- $paths := dict }}
 {{- range $mounts }}
@@ -210,13 +216,14 @@ spec:
               protocol: TCP
             {{- end }}
           {{- end }}
-          {{- if $broker }}
-          # Ready means kubelet has acknowledged the CSI registration. An unregistered
-          # driver fails every NodePublish.
+          {{- if or $broker $watcher }}
+          # The watcher's /readyz also covers the broker's CSI registration, so a watcher
+          # whose informer never syncs makes the pod not ready in every shape. An
+          # unregistered driver fails every NodePublish.
           readinessProbe:
             httpGet:
               path: /readyz
-              port: metrics
+              port: {{ ternary "gpu-metrics" "metrics" (not (empty $watcher)) }}
             initialDelaySeconds: 2
             periodSeconds: 5
             failureThreshold: 3

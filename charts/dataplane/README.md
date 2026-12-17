@@ -518,10 +518,19 @@ uvolMountBroker:
 
 The pod gets the host access of the components that are on, and no more. The broker
 and the watcher make it privileged, the watcher adds the host PID namespace, and with
-readiness alone it is not privileged and has no host mounts. The broker never calls
-the Kubernetes API, so with the broker alone the pod gets no API token. The agent's
-cluster grants are the union of its components' grants, on the `union-node-agent`
-service account.
+readiness alone it is not privileged and has no host mounts other than
+`nodeobserver.additionalVolumes`. The broker never calls the Kubernetes API, so with
+the broker alone the pod gets no API token. The agent's cluster grants are the union
+of its components' grants, on the `union-node-agent` service account. Readiness may
+record a Warning event on its node when the node's MIG layout fails, so with
+`singleNamespace: false` and no watcher it gets `create` on events. With
+`singleNamespace` it gets no grant in `default`, where node events go, and the event
+is only logged.
+
+With the watcher, the readiness probe reads the watcher's `/readyz`, which also
+includes the broker's CSI registration when the broker runs. A watcher whose pod
+informer never syncs keeps the pod not ready. With the broker and no watcher, the probe
+reads the broker's `/readyz`.
 
 With the watcher alone, the agent keeps the watcher's placement (GPU nodes only), its
 probes, resources, `maxUnavailable` and its `<namespace>-gpufaultwatcher` priority
@@ -548,7 +557,8 @@ containerd could not start containers. So:
   read-only mount.
 - The render fails if any other mount of the agent is at or below a Bidirectional
   mount, for example a `uvolMountBroker.socketDir` or a `gpuFaultWatcher.config.stateDir`
-  inside the kubelet directory.
+  inside the kubelet directory, or a `kubeletDir` that holds the service account token
+  at `/var/run/secrets/kubernetes.io/serviceaccount`.
 
 ## GPU fault handling
 
@@ -572,7 +582,7 @@ pod appears in the run's logs with its other Kubernetes events.
 
 ### Enabling
 
-The watcher needs union 2026.10.0 or later and quarantine needs 2026.12.3 or later.
+The watcher needs union 2026.11.3 or later and quarantine needs 2026.12.3 or later.
 The render fails for an older release tag. Both need cluster permissions, so the render
 fails with `config.operator.disableClusterPermissions`. Quarantine also needs the
 permissions that `singleNamespace` (the default) takes away, so its render fails in
@@ -663,10 +673,10 @@ agent's `union-node-agent` service account. The RBAC guard
 
 | Permission | Scope | Why |
 | --- | --- | --- |
-| `get` on nodes | ClusterRole `<namespace>-union-node-agent-cluster-read` | The watcher reads its node before it writes `GPUXidCritical`. |
-| `list`, `watch` on pods | ClusterRole `<namespace>-union-node-agent-cluster-read` | The pod informer finds the pod that holds a GPU. It lists only the pods on its node, with a `spec.nodeName` field selector, but the API server authorizes that list at cluster scope. |
-| `patch` on `nodes/status` | ClusterRole `<namespace>-union-node-agent-cluster-write` | Sets `GPUXidCritical`. The own-node admission policy holds the patch to the node of the watcher. |
-| `create`, `patch` on events | Role `<namespace>-union-node-agent-comp-ns-write` in the release namespace | Events on the pods that held the faulting GPU. In this mode the workloads run in the release namespace. |
+| `get` on nodes | ClusterRole `<namespace>-node-agent-cluster-read` | The watcher reads its node before it writes `GPUXidCritical`. |
+| `list`, `watch` on pods | ClusterRole `<namespace>-node-agent-cluster-read` | The pod informer finds the pod that holds a GPU. It lists only the pods on its node, with a `spec.nodeName` field selector, but the API server authorizes that list at cluster scope. |
+| `patch` on `nodes/status` | ClusterRole `<namespace>-node-agent-cluster-write` | Sets `GPUXidCritical`. The own-node admission policy holds the patch to the node of the watcher. |
+| `create`, `patch` on events | Role `<namespace>-node-agent-comp-ns-write` in the release namespace | Events on the pods that held the faulting GPU. In this mode the workloads run in the release namespace. |
 
 The watcher gets no cluster-wide event grant in this mode. The API server refuses an
 event about a pod in another namespace, and the watcher counts it in
@@ -674,13 +684,13 @@ event about a pod in another namespace, and the watcher counts it in
 still record the fault.
 
 The watcher also records no events on nodes in this mode. Kubernetes keeps the events
-of a node in `default`, and the watcher gets no grant there. The DaemonSet sets
-`GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a fault that no pod held is only logged, and
-a critical one still sets `GPUXidCritical`. The own-node events admission policy also
-refuses events about a node in this mode. This applies also when the release namespace
-is `default`, where the event grant of the watcher meets the events of nodes. A watcher
-build without that setting still tries the node event, and the API server refuses it.
-That event counts in `union_gpufaultwatcher_events_dropped_total`.
+of a node in `default`, and the watcher gets no grant there. The own-node events
+admission policy also refuses events about a node in this mode, also when the release
+namespace is `default`. The DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`. A
+Union release with unionai/cloud#21288 then logs a fault that no pod held in place of a
+node event. Older releases ignore the variable, so the API server refuses the node
+event and `union_gpufaultwatcher_events_dropped_total` goes up. A critical fault still
+sets `GPUXidCritical`.
 
 In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, and on a
 cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
@@ -696,9 +706,7 @@ mounted read-write so a restart picks up where it stopped. The default is differ
 each release namespace, so two releases that watch the same node do not share a
 checkpoint. It must be an absolute path other than `/`, and with the broker in the
 agent it must be outside `uvolMountBroker.kubeletDir`. The container's root filesystem
-and its other host mounts stay read-only. Releases before 2026.11.3 do not read
-`stateDir`, so with them a restarted watcher starts again from the kernel log's current
-end.
+and its other host mounts stay read-only.
 
 Image requirements: the agent runs `nodeagent run --config /etc/union/agent.yaml`
 from the union operator image, which has it from 2026.10.0. The file has one section
@@ -710,11 +718,9 @@ newer image:
 
 - Quarantine needs union 2026.12.3 or later. The operator rejects config keys it does
   not know, so an older operator fails to start with `config.gpuQuarantine.enabled`.
-- The `UUID` and `gpu` labels on `union_gpufaultwatcher_faults_total`, the per-pod
-  `union_gpufaultwatcher_pod_faults_total`, and
-  `union_gpufaultwatcher_last_fault_timestamp_seconds` come with the watcher in 2026.11.3.
-  With an older one the dashboard lists faults by node with the GPU columns empty, and
-  `UnionDPGPUFaultDetected` does not fire.
+- The watcher needs union 2026.11.3 or later. Its `/readyz` is the readiness probe of
+  the agent, and `UnionDPGPUFaultDetected` reads its
+  `union_gpufaultwatcher_last_fault_timestamp_seconds`.
 
 ### Alerts
 
@@ -726,7 +732,7 @@ whichever of the two features are on:
 | `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. It reads only kube-state-metrics, so it also comes with quarantine alone. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
-| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more watchers were unavailable than there are GPU nodes created in the last 10 minutes whose watcher is not ready yet, so some GPU node at least 10 minutes old had no ready watcher and faults there go unreported, or kube-state-metrics reported no watcher DaemonSet. Nodes still coming up do not page. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
+| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more `union-node-agent` pods were unavailable than there are nodes created in the last 10 minutes whose agent is not ready yet, so some node at least 10 minutes old had no ready agent and faults there go unreported, or kube-state-metrics reported no agent DaemonSet. Nodes still coming up do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
 
 The alerts read `kube_node_status_condition`, `kube_node_created`, `kube_node_info`,
 `kube_pod_info`, `kube_pod_status_ready` and `kube_daemonset_status_number_unavailable`
