@@ -171,6 +171,18 @@ class InlineLeaseworker(unittest.TestCase):
                     "FLYTE_AWS_SECRET_ACCESS_KEY": "SK",
                     "AWS_REGION": "us-east-1",
                 },
+                ("FLYTE_AWS_S3_ADDRESSING_STYLE",),
+            ),
+            "compat-virtual-hosted": (
+                [
+                    "storage.provider=compat",
+                    "storage.endpoint=https://object.example.com",
+                    "storage.s3ForcePathStyle=false",
+                ],
+                {
+                    "FLYTE_AWS_ENDPOINT": "https://object.example.com",
+                    "FLYTE_AWS_S3_ADDRESSING_STYLE": "virtual",
+                },
                 (),
             ),
             "aws-iam": (
