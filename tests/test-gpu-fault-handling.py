@@ -1190,7 +1190,7 @@ class NodeAgentTest(unittest.TestCase):
                     "gpuFaultWatcher",
                     gpuFaultWatcher={"config": {"stateDir": "/var/lib/kubelet/gpu-state"}},
                 ),
-                "is inside uvolMountBroker.kubeletDir",
+                "mount gpu-state (/var/lib/kubelet/gpu-state) is inside the Bidirectional mount",
             ),
             (
                 agent(
@@ -1376,6 +1376,12 @@ class GpuQuarantineTest(unittest.TestCase):
                     "operator": {"serviceAccount": {"name": account}},
                 }
                 self.assertIn(f"the legacy Knative {account}", render(values, success=False))
+        # The KnativeServing that the chart renders runs upstream Serving in the release
+        # namespace: activator as activator, the rest as controller.
+        for account in ("controller", "activator"):
+            with self.subTest(account=account):
+                values = {**QUARANTINE, **legacy, "operator": {"serviceAccount": {"name": account}}}
+                self.assertIn(f"Knative Serving {account}", render(values, success=False))
         # In a namespace of its own the account is another one.
         values = {
             **QUARANTINE,
@@ -1386,27 +1392,39 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertIsNotNone(find(render(values), "Deployment", "union-operator"))
 
     def test_operator_account_shared_with_an_extra_object_fails(self):
-        def extra(namespace=None):
+        def workload(kind="Deployment", namespace=None, field="serviceAccountName"):
             metadata = {"name": "custom"}
             if namespace:
                 metadata["namespace"] = namespace
-            pod = {"serviceAccountName": "operator-system", "containers": [{"name": "c"}]}
+            pod = {field: "operator-system", "containers": [{"name": "c"}]}
             return {
-                "extraObjects": [
-                    {
-                        "apiVersion": "apps/v1",
-                        "kind": "Deployment",
-                        "metadata": metadata,
-                        "spec": {"template": {"spec": pod}},
-                    }
-                ]
+                "apiVersion": "apps/v1",
+                "kind": kind,
+                "metadata": metadata,
+                "spec": {"template": {"spec": pod}},
             }
 
-        self.assertIn(
-            "extraObjects Deployment custom also run as operator-system",
-            render({**QUARANTINE, **extra()}, success=False),
+        other = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "other"}}
+        for objects, kind in (
+            ([workload()], "Deployment"),
+            ([workload("ReplicationController")], "ReplicationController"),
+            # The deprecated pod field still sets the account.
+            ([workload(field="serviceAccount")], "Deployment"),
+            # Every document of a string and every item of a List counts.
+            ([yaml.safe_dump(other) + "---\n" + yaml.safe_dump(workload())], "Deployment"),
+            (
+                [{"apiVersion": "v1", "kind": "List", "items": [other, workload("DaemonSet")]}],
+                "DaemonSet",
+            ),
+        ):
+            with self.subTest(objects=objects):
+                self.assertIn(
+                    f"extraObjects {kind} custom also run as operator-system",
+                    render({**QUARANTINE, "extraObjects": objects}, success=False),
+                )
+        self.assertIsNotNone(
+            render({**QUARANTINE, "extraObjects": [workload(namespace="elsewhere")]})
         )
-        self.assertIsNotNone(render({**QUARANTINE, **extra("elsewhere")}))
 
     def test_operator_account_shared_with_another_workload_fails(self):
         # Without commonServiceAccount the accounts are separate by default, but a name in
@@ -1445,6 +1463,21 @@ class GpuQuarantineTest(unittest.TestCase):
                     }
                 },
                 "monitoring.prometheusOperator",
+            ),
+            # Names that the monitoring charts generate count too.
+            (
+                {
+                    "monitoring": {"enabled": True},
+                    "operator": {"serviceAccount": {"name": "monitoring-kube-state-metrics"}},
+                },
+                "monitoring.kube-state-metrics",
+            ),
+            (
+                {
+                    "monitoring": {"enabled": True},
+                    "operator": {"serviceAccount": {"name": "gpu-test-grafana"}},
+                },
+                "monitoring.grafana",
             ),
             # Accounts the chart names itself: kube-state-metrics and a hook.
             (
@@ -2108,8 +2141,9 @@ PROMTOOL_CASES = [
 # faults, restarts in place and counts one more with the same labels, a new series
 # scraped once before its node went, an old series whose scrapes stopped for 20
 # minutes over the start of the range, an old series at 6 whose watcher restarts
-# in place at the start of the range and counts one new fault, and an old series at 6
-# that counts one more fault in the first scrape of the range.
+# in place at the start of the range and counts one new fault, an old series at 6
+# that counts one more fault in the first scrape of the range, the same with only that
+# scrape in the range, and one that also restarts in place within the range.
 FAULT_TABLE_SERIES = [
     faults("old", "1x180"),
     faults("replaced", "_x100 1x10 stale"),
@@ -2123,6 +2157,8 @@ FAULT_TABLE_SERIES = [
     faults("gap", "1x80 _x20 1x50"),
     faults("boundary-restart", "6x85 _x5 1x60"),
     faults("boundary-step", "6x90 7x60"),
+    faults("boundary-step-single", "6x90 7 stale"),
+    faults("boundary-step-reset", "6x90 7x10 1x49"),
 ]
 FAULT_TABLE_ROWS = [
     ("replaced", "xid", 1),
@@ -2139,6 +2175,10 @@ FAULT_TABLE_ROWS = [
     ("boundary-restart", "xid", 1),
     # increase() sees only the flat 7s, so the step from the 6 before the range counts.
     ("boundary-step", "xid", 1),
+    ("boundary-step-single", "xid", 1),
+    # With a reset in the range the first value is not known, so only the fault after
+    # the restart counts, extrapolated like bumped. The rise at the start is lost.
+    ("boundary-step-reset", "xid", 60 / 59),
 ]
 
 

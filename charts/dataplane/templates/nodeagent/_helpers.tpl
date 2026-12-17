@@ -250,16 +250,12 @@ The host directory where the watcher keeps its place in the kernel log. The defa
 is one directory for each release namespace, so two releases that watch the same
 node never share a checkpoint. An explicit gpuFaultWatcher.config.stateDir is used as
 it is. It is the one read-write host mount of the watcher, in a privileged pod, so it
-must be absolute and not the node's root. It must also not be under the broker's
-Bidirectional kubelet mount, for the reason in nodeAgent.podResourcesMount.
+must be absolute and not the node's root.
 */}}
 {{- define "gpuFaultWatcher.stateDir" -}}
 {{- $stateDir := .Values.gpuFaultWatcher.config.stateDir | default (printf "/var/lib/union/gpufaultwatcher/%s" .Release.Namespace) -}}
 {{- if or (not (hasPrefix "/" $stateDir)) (eq (clean $stateDir) "/") -}}
 {{- fail (printf "gpuFaultWatcher.config.stateDir must be an absolute directory on the node other than its root, since it is mounted read-write into a privileged pod; got %q" $stateDir) -}}
-{{- end -}}
-{{- if include "nodeAgent.inBrokerKubeletDir" (dict "ctx" . "path" $stateDir) -}}
-{{- fail (printf "gpuFaultWatcher.config.stateDir %q is inside uvolMountBroker.kubeletDir %q. With the broker in the same agent that directory is a Bidirectional mount, and a mount nested in it doubles on the host on every restart. Choose a directory outside it." $stateDir .Values.uvolMountBroker.kubeletDir) -}}
 {{- end -}}
 {{- clean $stateDir -}}
 {{- end -}}

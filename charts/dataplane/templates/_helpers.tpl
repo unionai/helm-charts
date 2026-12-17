@@ -662,6 +662,12 @@ still make two of them the same.
 {{- $accounts = append $accounts (dict "name" (printf "the legacy Knative %s" $sa) "sa" $sa) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The KnativeServing that the chart renders for the legacy operator runs in the release namespace, with the upstream Serving accounts. */ -}}
+{{- if include "serving.useKnativeOperator" . -}}
+{{- range $sa := list "controller" "activator" -}}
+{{- $accounts = append $accounts (dict "name" (printf "Knative Serving %s" $sa) "sa" $sa) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.fluentbit.enabled -}}
 {{- $accounts = append $accounts (dict "name" "Fluent Bit" "sa" (include "fluentbit.serviceAccountName" .)) -}}
 {{- end -}}
@@ -684,25 +690,28 @@ still make two of them the same.
 {{- if include "serving.renderGateway" . -}}
 {{- $accounts = append $accounts (dict "name" "the Envoy gateway" "sa" "default") -}}
 {{- end -}}
-{{- /* Workloads in extraObjects, in the release namespace. A pod without an account runs as default. */ -}}
+{{- /*
+Workloads in extraObjects, in the release namespace: every document of a string and
+every item of a List. A pod without an account runs as default.
+*/ -}}
 {{- range $value := .Values.extraObjects -}}
-{{- $object := fromYaml (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -}}
-{{- $metadata := $object.metadata | default dict -}}
-{{- $spec := $object.spec | default dict -}}
-{{- $kind := toString $object.kind -}}
-{{- $workload := true -}}
+{{- range $doc := regexSplit "(?m)^---[ \t]*$" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
+{{- $object := fromYaml $doc -}}
+{{- range $item := ternary ($object.items | default list) (list $object) (eq (toString $object.kind) "List") -}}
+{{- $kind := toString $item.kind -}}
+{{- $spec := $item.spec | default dict -}}
 {{- $pod := dict -}}
 {{- if eq $kind "Pod" -}}
 {{- $pod = $spec -}}
 {{- else if eq $kind "CronJob" -}}
-{{- $pod = ((($spec.jobTemplate | default dict).spec | default dict).template | default dict).spec | default dict -}}
-{{- else if has $kind (list "Deployment" "StatefulSet" "DaemonSet" "ReplicaSet" "Job") -}}
-{{- $pod = ($spec.template | default dict).spec | default dict -}}
-{{- else -}}
-{{- $workload = false -}}
+{{- $pod = dig "jobTemplate" "spec" "template" "spec" dict $spec -}}
+{{- else if has $kind (list "Deployment" "StatefulSet" "DaemonSet" "ReplicaSet" "ReplicationController" "Job") -}}
+{{- $pod = dig "template" "spec" dict $spec -}}
 {{- end -}}
-{{- if and $workload (eq ($metadata.namespace | default $ctx.Release.Namespace) $ctx.Release.Namespace) -}}
-{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s" $kind $metadata.name) "sa" ($pod.serviceAccountName | default "default")) -}}
+{{- if and $pod (eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace) -}}
+{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s" $kind (dig "metadata" "name" "" $item)) "sa" ($pod.serviceAccountName | default $pod.serviceAccount | default "default")) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* Other subcharts take an account name from the values only when it is set. */ -}}
@@ -714,11 +723,22 @@ still make two of them the same.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /*
+Monitoring workloads, with the names their own charts give them, generated or set.
+The helpers are global, so call them with each chart's values.
+*/ -}}
 {{- $monitoring := .Values.monitoring | default dict -}}
 {{- if $monitoring.enabled -}}
-{{- range $sub := list "prometheusOperator" "prometheus" "alertmanager" "thanosRuler" "grafana" "kube-state-metrics" "prometheus-node-exporter" -}}
-{{- with ((index $monitoring $sub | default dict).serviceAccount | default dict).name -}}
-{{- $accounts = append $accounts (dict "name" (printf "monitoring.%s" $sub) "sa" .) -}}
+{{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "kube-prometheus-stack") -}}
+{{- range $key, $helper := dict "prometheusOperator" "operator" "prometheus" "prometheus" "alertmanager" "alertmanager" "thanosRuler" "thanosRuler" -}}
+{{- if (index $monitoring $key | default dict).enabled -}}
+{{- $accounts = append $accounts (dict "name" (printf "monitoring.%s" $key) "sa" (include (printf "kube-prometheus-stack.%s.serviceAccountName" $helper) $stack | trim)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" -}}
+{{- if (index $monitoring $key | default dict).enabled -}}
+{{- $chart := dict "Values" (index $monitoring $sub) "Release" $ctx.Release "Chart" (dict "Name" $sub) -}}
+{{- $accounts = append $accounts (dict "name" (printf "monitoring.%s" $sub) "sa" (include (printf "%s.serviceAccountName" $sub) $chart | trim)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

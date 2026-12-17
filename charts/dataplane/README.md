@@ -703,8 +703,12 @@ In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, 
 cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
 because the admission policies hold the node status and event writes to the node of the
 watcher. An offline `helm template` needs
-`--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. The
-privileged, host-PID DaemonSet is the same in both modes. GPU quarantine stays refused
+`--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. On the
+first install, when you turn the watcher on, and on uninstall, Helm applies the
+policies and their bindings last and removes them first, so for a few seconds the
+`nodes/status` grant is not held to the node of the agent. A normal upgrade keeps the
+policies in place, so there is no gap. The privileged, host-PID DaemonSet is the same
+in both modes. GPU quarantine stays refused
 with `singleNamespace`.
 
 The watcher keeps its place in the kernel log in `gpuFaultWatcher.config.stateDir`
