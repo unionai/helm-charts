@@ -1107,6 +1107,15 @@ class NodeAgentTest(unittest.TestCase):
             (agent("readiness", **shared), "the operator proxy also runs as union-node-agent"),
             # The broker alone calls no API, but it still creates the account.
             (agent("broker", **shared), "the operator proxy also runs as union-node-agent"),
+            # Fluent Bit runs as the account its own values name, also with common accounts.
+            (
+                agent(
+                    "readiness",
+                    commonServiceAccount={"enabled": True},
+                    fluentbit={"enabled": True, "serviceAccount": {"name": "union-node-agent"}},
+                ),
+                "Fluent Bit also runs as union-node-agent",
+            ),
             (
                 agent("gpuFaultWatcher", singleNamespace=True, **shared),
                 "the operator proxy also runs as union-node-agent",

@@ -673,9 +673,6 @@ still make two of them the same.
 {{- $accounts = append $accounts (dict "name" (printf "Knative Serving %s" $sa) "sa" $sa) -}}
 {{- end -}}
 {{- end -}}
-{{- if .Values.fluentbit.enabled -}}
-{{- $accounts = append $accounts (dict "name" "Fluent Bit" "sa" (include "fluentbit.serviceAccountName" .)) -}}
-{{- end -}}
 {{- if .Values.prometheus.enabled -}}
 {{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
 {{- $accounts = append $accounts (dict "name" "kube-state-metrics" "sa" (include "prometheus.kubeStateMetricsServiceAccountName" .)) -}}
@@ -731,6 +728,7 @@ entry: label, enabled, chart name, values, helper.
 {{- $values := index $ctx.Values $sub | default dict -}}
 {{- $subcharts = append $subcharts (list $sub $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
+{{- $subcharts = append $subcharts (list "Fluent Bit" .Values.fluentbit.enabled "fluentbit" .Values.fluentbit "fluent-bit.serviceAccountName") -}}
 {{- if .Values.prometheus.enabled -}}
 {{- range $sub := list "alertmanager" "prometheus-pushgateway" "prometheus-node-exporter" -}}
 {{- $values := index $ctx.Values.prometheus $sub | default dict -}}
