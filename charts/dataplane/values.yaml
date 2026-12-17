@@ -2310,20 +2310,25 @@ unionNodeAgent:
   components:
     readiness:
       # -- Remove the node's startup taint once the critical DaemonSets are ready.
-      # Reads nodeobserver.config. Replaces nodeobserver.enabled, which must be false.
+      # Reads nodeobserver.config, nodeobserver.additionalVolumes and
+      # nodeobserver.additionalVolumeMounts. Replaces nodeobserver.enabled, which must
+      # be false.
       enabled: false
     broker:
       # -- The uvol mount broker: a CSI node driver that premounts FUSE channels for
-      # task pods. Reads every other uvolMountBroker setting. Replaces
+      # task pods. Reads the uvolMountBroker driver, directory, nodeCache, block,
+      # metrics, profilerPort, config and podEnv settings. Placement, resources,
+      # annotations, priority class and maxUnavailable come from unionNodeAgent, so
+      # move custom values of those before you switch. Replaces
       # uvolMountBroker.enabled, which must be false.
       enabled: false
     gpuFaultWatcher:
-      # -- The GPU fault watcher, configured by gpuFaultWatcher. As the only component,
-      # the agent runs on GPU nodes only, with the watcher's affinity, tolerations,
-      # priority class, resources and rolling update budget. Next to another
-      # component, the agent keeps its own placement, and every agent pod then gets
-      # hostPID and the /dev/kmsg mount, also on CPU nodes where the watcher stays
-      # idle.
+      # -- The GPU fault watcher, configured by gpuFaultWatcher. Needs union image
+      # 2026.11.3 or later. As the only component, the agent runs on GPU nodes only,
+      # with the watcher's affinity, tolerations, priority class, resources and
+      # rolling update budget. Next to another component, the agent keeps its own
+      # placement, and every agent pod then gets hostPID and the /dev/kmsg mount, also
+      # on CPU nodes where the watcher stays idle.
       enabled: false
   # -- Existing PriorityClass for the agent. Empty runs it at a class the chart
   # creates, <release namespace>-union-node-agent. Not used when gpuFaultWatcher is the

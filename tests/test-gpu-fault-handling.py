@@ -300,7 +300,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
     def test_watcher_needs_the_release_with_readyz(self):
         # The readiness probe reads the watcher's /readyz, and UnionDPGPUFaultDetected
         # reads union_gpufaultwatcher_last_fault_timestamp_seconds. Both came in 2026.11.3.
-        for tag in ("2026.10.0", "2026.11.2-2", "v2026.11.2"):
+        for tag in ("2026.10.0", "2026.11.2", "2026.11.2-2", "v2026.11.2"):
             with self.subTest(tag=tag):
                 stderr = render({**WATCHER, "image": {"union": {"tag": tag}}}, success=False)
                 self.assertIn(
@@ -308,6 +308,9 @@ class GpuFaultWatcherTest(unittest.TestCase):
                     "2026.11.3 or later",
                     stderr,
                 )
+        # A prerelease of 2026.11.3 passes, like every gate of the chart.
+        docs = render({**WATCHER, "image": {"union": {"tag": "2026.11.3-rc.0"}}})
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
         # The other components keep the agent's minimum.
         docs = render(agent("readiness", "broker", image={"union": {"tag": "2026.10.0"}}))
         self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
@@ -898,13 +901,14 @@ class NodeAgentTest(unittest.TestCase):
                 )
                 self.assertTrue(security["readOnlyRootFilesystem"])
                 # Only the broker and the watcher open root-owned devices. Readiness alone
-                # runs as the image's non-root user.
+                # runs as the image's non-root user (65532).
                 if security.get("privileged"):
                     self.assertEqual(security["runAsUser"], 0)
+                    self.assertNotIn("runAsNonRoot", security)
                 else:
+                    self.assertIs(security["runAsNonRoot"], True)
                     for context in (security, pod.get("securityContext", {})):
                         self.assertNotIn("runAsUser", context)
-                        self.assertNotIn("runAsNonRoot", context)
                 if set(components) == {"readiness"}:
                     self.assertEqual([v for v in pod["volumes"] if "hostPath" in v], [])
 
@@ -1020,6 +1024,14 @@ class NodeAgentTest(unittest.TestCase):
         for values, expected in (
             (agent("readiness", **shared), "the operator proxy also run as union-node-agent"),
             (
+                agent(
+                    "readiness",
+                    commonServiceAccount={"enabled": False},
+                    operator={"serviceAccount": {"name": "union-node-agent"}},
+                ),
+                "the operator also run as union-node-agent",
+            ),
+            (
                 agent("readiness", nodeobserver={"config": {"enabled": False}}),
                 "nodeobserver.config sets enabled",
             ),
@@ -1027,6 +1039,18 @@ class NodeAgentTest(unittest.TestCase):
                 agent("broker", uvolMountBroker={"enabled": False, "config": {"enabled": False}}),
                 "uvolMountBroker.config sets enabled",
             ),
+            # The probe, the scrape and the port check follow uvolMountBroker.profilerPort.
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "config": {"profilerPort": 1}}),
+                "uvolMountBroker.config sets profilerPort, which the chart writes from "
+                "uvolMountBroker.profilerPort",
+            ),
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "config": {"blockAllow": []}}),
+                "uvolMountBroker.config sets blockAllow, which the chart writes from "
+                "uvolMountBroker.block.allow",
+            ),
+            (watcher(config={"enabled": False}), "gpuFaultWatcher.config sets enabled"),
             (
                 watcher(config={"stateDir": "/var/lib/kubelet/pod-resources"}),
                 "both use /var/lib/kubelet/pod-resources",
@@ -1209,6 +1233,26 @@ class NodeAgentTest(unittest.TestCase):
                     nodeobserver={**observer, "additionalVolumeMounts": mounts},
                 )
                 self.assertIn(expected, render(values, success=False))
+        # A mount that takes the name of the Bidirectional mount is still checked.
+        mounts = [
+            {
+                "name": "kubelet-dir",
+                "mountPath": "/var/lib/kubelet/plugins/extra",
+                "subPath": "plugins",
+            }
+        ]
+        values = agent("readiness", "broker", nodeobserver={"additionalVolumeMounts": mounts})
+        self.assertIn(
+            "the union-node-agent mount kubelet-dir (/var/lib/kubelet/plugins/extra) is inside "
+            "the Bidirectional mount kubelet-dir",
+            render(values, success=False),
+        )
+        # A volume may not take the name of one of the agent's own volumes.
+        volumes = [{"name": "config", "emptyDir": {}}]
+        values = agent("readiness", nodeobserver={"additionalVolumes": volumes})
+        self.assertIn(
+            "the union-node-agent has two volumes named config", render(values, success=False)
+        )
 
 
 class GpuQuarantineTest(unittest.TestCase):
@@ -1330,6 +1374,15 @@ class GpuQuarantineTest(unittest.TestCase):
             (
                 {"opencost": {"enabled": True, "serviceAccount": {"name": "operator-system"}}},
                 "opencost",
+            ),
+            (
+                {
+                    "monitoring": {
+                        "enabled": True,
+                        "prometheusOperator": {"serviceAccount": {"name": "operator-system"}},
+                    }
+                },
+                "monitoring.prometheusOperator",
             ),
             # Accounts the chart names itself: kube-state-metrics and a hook.
             (

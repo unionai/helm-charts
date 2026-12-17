@@ -7,8 +7,8 @@ component never gets a privilege because it shares a pod with another one:
     /dev/fuse) and the GPU watcher (/dev/kmsg). The runtime's device allowlist denies
     both devices short of privileged mode, and both are root-owned.
   - hostPID: the GPU watcher only, to read the cgroup of a faulting process.
-  - readiness alone gets neither, and no host mount other than
-    nodeobserver.additionalVolumes.
+  - readiness alone gets neither, runs as the image's non-root user, and has no host
+    mount other than nodeobserver.additionalVolumes.
 The root filesystem is read-only in every shape. Every path the components write is a
 host mount.
 
@@ -67,6 +67,13 @@ broker, else readiness.
 {{- $volumes = concat $volumes (fromYamlArray (tpl (toYaml (.Values.nodeobserver.additionalVolumes | default list)) $)) }}
 {{- $mounts = concat $mounts (fromYamlArray (tpl (toYaml (.Values.nodeobserver.additionalVolumeMounts | default list)) $)) }}
 {{- end }}
+{{- $names := dict }}
+{{- range $volumes }}
+{{- if hasKey $names .name }}
+{{- fail (printf "the union-node-agent has two volumes named %s. Kubernetes refuses a pod with two volumes of one name: rename the one in nodeobserver.additionalVolumes." .name) }}
+{{- end }}
+{{- $_ := set $names .name true }}
+{{- end }}
 {{- $paths := dict }}
 {{- range $mounts }}
 {{- $path := .mountPath | clean }}
@@ -85,7 +92,8 @@ broker, else readiness.
 {{- $root := $outer.mountPath | clean | trimSuffix "/" }}
 {{- range $inner := $checked }}
 {{- $path := $inner.mountPath | clean }}
-{{- if and (ne $inner.name $outer.name) (or (eq $path $root) (hasPrefix (printf "%s/" $root) $path)) }}
+{{- $self := and (eq $inner.name $outer.name) (eq $path $root) }}
+{{- if and (not $self) (or (eq $path $root) (hasPrefix (printf "%s/" $root) $path)) }}
 {{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}
 {{- end }}
 {{- end }}
@@ -199,6 +207,8 @@ spec:
             {{- if or $broker $watcher }}
             privileged: true
             runAsUser: 0
+            {{- else }}
+            runAsNonRoot: true
             {{- end }}
             readOnlyRootFilesystem: true
             seccompProfile:
@@ -217,9 +227,9 @@ spec:
             {{- end }}
           {{- end }}
           {{- if or $broker $watcher }}
-          # The watcher's /readyz also covers the broker's CSI registration, so a watcher
-          # whose informer never syncs makes the pod not ready in every shape. An
-          # unregistered driver fails every NodePublish.
+          # With the watcher, its /readyz also covers the broker's CSI registration, so a
+          # watcher whose informer never syncs makes the pod not ready. Without it, the
+          # broker's /readyz: an unregistered driver fails every NodePublish.
           readinessProbe:
             httpGet:
               path: /readyz
@@ -263,8 +273,8 @@ spec:
               value: {{ .Values.logging.level | quote }}
             {{- if and $watcher (include "singleNamespace" .) }}
             # In singleNamespace mode the watcher may not write events in default,
-            # where Kubernetes keeps the events of a node. A fault that no pod held is
-            # then only logged. Pod events and GPUXidCritical do not change.
+            # where Kubernetes keeps the events of a node. Releases with
+            # unionai/cloud#21288 then only log a fault that no pod held.
             - name: GPU_FAULT_WATCHER_NODE_EVENTS
               value: "false"
             {{- end }}

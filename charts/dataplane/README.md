@@ -482,6 +482,11 @@ run three components, each off by default:
 | uvol mount broker | `unionNodeAgent.components.broker.enabled` | The `union-uvol-broker` DaemonSet (`uvolMountBroker.enabled`, on by default) | `uvolMountBroker` |
 | GPU fault watcher | `unionNodeAgent.components.gpuFaultWatcher.enabled` | Nothing: the watcher runs only in the agent | `gpuFaultWatcher` |
 
+The broker in the agent reads its driver, directory, `nodeCache`, `block`, metrics,
+`config` and `podEnv` settings from `uvolMountBroker`. Its placement, resources,
+annotations, priority class and `maxUnavailable` come from `unionNodeAgent`, so move
+custom values of those before you move the broker.
+
 `unionNodeAgent.enabled` turns the agent on and needs at least one component. A
 component and its standalone DaemonSet do not both run: the render fails with both
 `uvolMountBroker.enabled` and the broker component, or with both `nodeobserver.enabled`
@@ -732,7 +737,7 @@ whichever of the two features are on:
 | `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. It reads only kube-state-metrics, so it also comes with quarantine alone. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
-| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more `union-node-agent` pods were unavailable than there are nodes created in the last 10 minutes whose agent is not ready yet, so some node at least 10 minutes old had no ready agent and faults there go unreported, or kube-state-metrics reported no agent DaemonSet. Nodes still coming up do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | The watcher reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
+| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, more `union-node-agent` pods were unavailable than there are nodes created in the last 10 minutes whose agent is not ready yet, so some node at least 10 minutes old had no ready agent and faults there go unreported, or kube-state-metrics reported no agent DaemonSet. Nodes still coming up do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | With the watcher alone, the agent reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop. Next to another component, it requests `unionNodeAgent.resources` and runs at the agent's priority class, so look first for a crash loop or a component that is not ready: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
 
 The alerts read `kube_node_status_condition`, `kube_node_created`, `kube_node_info`,
 `kube_pod_info`, `kube_pod_status_ready` and `kube_daemonset_status_number_unavailable`

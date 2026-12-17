@@ -619,7 +619,7 @@ still make two of them the same.
 {{- $self := .self -}}
 {{- $ctx := .ctx -}}
 {{- with .ctx -}}
-{{- $accounts := list (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
+{{- $accounts := list (dict "name" "the operator" "sa" (include "operator.serviceAccountName" .)) (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
 {{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
 {{- $accounts = append $accounts (dict "name" "the leaseworker" "sa" (include "leaseworker.serviceAccountName" .)) -}}
 {{- end -}}
@@ -686,6 +686,14 @@ still make two of them the same.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- $monitoring := .Values.monitoring | default dict -}}
+{{- if $monitoring.enabled -}}
+{{- range $sub := list "prometheusOperator" "prometheus" "alertmanager" "thanosRuler" "grafana" "kube-state-metrics" "prometheus-node-exporter" -}}
+{{- with ((index $monitoring $sub | default dict).serviceAccount | default dict).name -}}
+{{- $accounts = append $accounts (dict "name" (printf "monitoring.%s" $sub) "sa" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $names := list -}}
 {{- range $accounts -}}
 {{- if and (eq .sa $account) (ne .name $self) -}}
@@ -726,7 +734,7 @@ workload that runs on it.
 {{- if include "useCommonServiceAccount" . -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
 {{- end -}}
-{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "") -}}
+{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "the operator") -}}
 {{- if $shared -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account, but %s also run as %s. The controller may patch any node, and every workload on that account would get the grant. Give the operator a service account that no other workload uses (operator.serviceAccount.name), or change the account of those workloads." $shared (include "operator.serviceAccountName" .)) -}}
 {{- end -}}

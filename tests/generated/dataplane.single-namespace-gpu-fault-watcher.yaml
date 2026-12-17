@@ -9740,9 +9740,9 @@ spec:
             - name: gpu-metrics
               containerPort: 9096
               protocol: TCP
-          # The watcher's /readyz also covers the broker's CSI registration, so a watcher
-          # whose informer never syncs makes the pod not ready in every shape. An
-          # unregistered driver fails every NodePublish.
+          # With the watcher, its /readyz also covers the broker's CSI registration, so a
+          # watcher whose informer never syncs makes the pod not ready. Without it, the
+          # broker's /readyz: an unregistered driver fails every NodePublish.
           readinessProbe:
             httpGet:
               path: /readyz
@@ -9784,8 +9784,8 @@ spec:
             - name: LOG_LEVEL
               value: "4"
             # In singleNamespace mode the watcher may not write events in default,
-            # where Kubernetes keeps the events of a node. A fault that no pod held is
-            # then only logged. Pod events and GPUXidCritical do not change.
+            # where Kubernetes keeps the events of a node. Releases with
+            # unionai/cloud#21288 then only log a fault that no pod held.
             - name: GPU_FAULT_WATCHER_NODE_EVENTS
               value: "false"
           volumeMounts:

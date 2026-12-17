@@ -98,8 +98,10 @@ The render checks, run once from the DaemonSet:
 - The broker's host directories must be absolute and not the node's root.
 - With the broker in the agent, the readiness list may not wait for union-uvol-broker,
   which no longer exists.
-- No other workload may run as union-node-agent while the agent calls the API, and the
-  component configs may not set enabled, which the agent reserves for its switches.
+- No other workload may run as union-node-agent while the agent calls the API.
+- The component configs may not set a key that the chart writes into the same section:
+  enabled, the broker settings that its mounts, probe and scrape follow, and the
+  watcher's metricsBindAddress.
 - A component that is on in both shapes fails. Two brokers on one node rebind the same
   kubelet CSI socket and write the same journal. Two readiness components race to
   remove the same taint.
@@ -163,9 +165,16 @@ The render checks, run once from the DaemonSet:
 {{- fail (printf "%s also run as union-node-agent, the service account of the Union node agent, and would get its node grants. Give them another service account." $shared) -}}
 {{- end -}}
 {{- end -}}
-{{- range $component := list (dict "on" (include "nodeAgent.readiness.enabled" .) "key" "nodeobserver.config" "value" .Values.nodeobserver.config) (dict "on" (include "nodeAgent.broker.enabled" .) "key" "uvolMountBroker.config" "value" .Values.uvolMountBroker.config) -}}
-{{- if and $component.on (hasKey (fromYaml (tpl (toYaml ($component.value | default dict)) $)) "enabled") -}}
-{{- fail (printf "%s sets enabled, which the Union node agent reserves for its component switch. Remove it and use unionNodeAgent.components instead." $component.key) -}}
+{{- $switch := dict "enabled" "unionNodeAgent.components" -}}
+{{- $brokerKeys := merge (dict "driverName" "uvolMountBroker.driverName" "kubeletDir" "uvolMountBroker.kubeletDir" "socketDir" "uvolMountBroker.socketDir" "stateDir" "uvolMountBroker.stateDir" "nodeCacheDir" "uvolMountBroker.nodeCache.hostPath" "blockAllow" "uvolMountBroker.block.allow" "blockFreezeMax" "uvolMountBroker.block.freezeMax" "metricsScope" "uvolMountBroker.metricsScope" "profilerPort" "uvolMountBroker.profilerPort") $switch -}}
+{{- range $component := list (dict "on" (include "nodeAgent.readiness.enabled" .) "key" "nodeobserver.config" "value" .Values.nodeobserver.config "reserved" $switch) (dict "on" (include "nodeAgent.broker.enabled" .) "key" "uvolMountBroker.config" "value" .Values.uvolMountBroker.config "reserved" $brokerKeys) (dict "on" (include "gpuFaultWatcher.enabled" .) "key" "gpuFaultWatcher.config" "value" (.Values.gpuFaultWatcher | default dict).config "reserved" (merge (dict "metricsBindAddress" "gpuFaultWatcher.metricsPort") $switch)) -}}
+{{- if $component.on -}}
+{{- $config := fromYaml (tpl (toYaml ($component.value | default dict)) $) -}}
+{{- range $key, $source := $component.reserved -}}
+{{- if hasKey $config $key -}}
+{{- fail (printf "%s sets %s, which the chart writes from %s, so the agent's mounts, probes and switches agree with it. Remove it and use %s instead." $component.key $key $source $source) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if and (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled -}}
