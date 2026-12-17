@@ -584,7 +584,6 @@ two namespaces.
 {{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Namespace | lower) -}}
 {{- end -}}
 
-
 {{/*
 The first union release whose operator has the GPU quarantine controller. Earlier
 releases reject the gpuQuarantine config section.
@@ -593,23 +592,30 @@ releases reject the gpuQuarantine config section.
 2026.12.3
 {{- end -}}
 
+{{- define "dataplane.unionTag" -}}
+{{- .Values.image.union.tag | default .Chart.AppVersion | toString -}}
+{{- end -}}
+
 {{/*
-The chart workloads that run as the operator's service account, as a comma-separated
-list, or "" when there are none. Without commonServiceAccount each workload has its own
-account, but a name in the values can still make two of them the same: the proxy, the
-node observer, BuildKit, Fluent Bit and the subcharts take theirs from the values, and so
-does the operator. Each workload counts only when it renders.
+"true" when the union image tag is a SemVer 2.0.0 release below .minimum. Pre-releases
+of the minimum pass. Other tags, such as a commit SHA, are not checked.
 */}}
-{{- define "gpuQuarantine.operatorAccountSharers" -}}
-{{- include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "") -}}
+{{- define "dataplane.unionTagBelow" -}}
+{{- $tag := include "dataplane.unionTag" .ctx -}}
+{{- $number := `(0|[1-9][0-9]*)` -}}
+{{- $identifier := `(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)` -}}
+{{- $release := printf `^v?%s\.%s\.%s(-%s(\.%s)*)?$` $number $number $number $identifier $identifier -}}
+{{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" .minimum) $tag) }}true{{ end -}}
 {{- end -}}
 
 {{/*
 The rendered chart workloads, hooks included, that run as .account, other than the one
-named .self, as a comma-separated list, or "" when there are none.
+named .self, as a comma-separated list, or "" when there are none. Without
+commonServiceAccount each workload has its own account, but a name in the values can
+still make two of them the same.
 */}}
 {{- define "dataplane.accountSharers" -}}
-{{- $operator := .account -}}
+{{- $account := .account -}}
 {{- $self := .self -}}
 {{- $ctx := .ctx -}}
 {{- with .ctx -}}
@@ -682,7 +688,7 @@ named .self, as a comma-separated list, or "" when there are none.
 {{- end -}}
 {{- $names := list -}}
 {{- range $accounts -}}
-{{- if and (eq .sa $operator) (ne .name $self) -}}
+{{- if and (eq .sa $account) (ne .name $self) -}}
 {{- $names = append $names .name -}}
 {{- end -}}
 {{- end -}}
@@ -720,18 +726,13 @@ workload that runs on it.
 {{- if include "useCommonServiceAccount" . -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
 {{- end -}}
-{{- $shared := include "gpuQuarantine.operatorAccountSharers" . -}}
+{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "") -}}
 {{- if $shared -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account, but %s also run as %s. The controller may patch any node, and every workload on that account would get the grant. Give the operator a service account that no other workload uses (operator.serviceAccount.name), or change the account of those workloads." $shared (include "operator.serviceAccountName" .)) -}}
 {{- end -}}
-{{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}
-{{- /* SemVer 2.0.0 numbers and pre-release identifiers. A tag outside it is not checked. */ -}}
-{{- $number := `(0|[1-9][0-9]*)` -}}
-{{- $identifier := `(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)` -}}
-{{- $release := printf `^v?%s\.%s\.%s(-%s(\.%s)*)?$` $number $number $number $identifier $identifier -}}
-{{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" $minimum) $tag) -}}
-{{- fail (printf "config.gpuQuarantine.enabled needs union operator %s or later: operator %s rejects the gpuQuarantine config section and would not start. Set image.union.tag to a newer release." $minimum $tag) -}}
+{{- if include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum) -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs union operator %s or later: operator %s rejects the gpuQuarantine config section and would not start. Set image.union.tag to a newer release." $minimum (include "dataplane.unionTag" .)) -}}
 {{- end -}}
 true
 {{- end -}}

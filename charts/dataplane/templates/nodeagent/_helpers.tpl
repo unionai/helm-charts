@@ -141,13 +141,9 @@ The render checks, run once from the DaemonSet:
 {{- if and (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled -}}
 {{- fail "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true. Set nodeobserver.enabled to false: the readiness component replaces it and reads nodeobserver.config." -}}
 {{- end -}}
-{{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "nodeAgent.minVersion" . -}}
-{{- $number := `(0|[1-9][0-9]*)` -}}
-{{- $identifier := `(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)` -}}
-{{- $release := printf `^v?%s\.%s\.%s(-%s(\.%s)*)?$` $number $number $number $identifier $identifier -}}
-{{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" $minimum) $tag) -}}
-{{- fail (printf "unionNodeAgent.enabled needs union image %s or later: image %s has no `nodeagent run`. Set image.union.tag to a newer release." $minimum $tag) -}}
+{{- if include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum) -}}
+{{- fail (printf "unionNodeAgent.enabled needs union image %s or later: image %s has no `nodeagent run`. Set image.union.tag to a newer release." $minimum (include "dataplane.unionTag" .)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -193,12 +189,17 @@ through the broker's mount.
 */}}
 {{- define "nodeAgent.podResourcesMount" -}}
 {{- if include "gpuFaultWatcher.enabled" . -}}
-{{- $dir := include "nodeAgent.podResourcesDir" . -}}
-{{- $kubeletDir := .Values.uvolMountBroker.kubeletDir | clean | trimSuffix "/" -}}
-{{- if not (and (include "nodeAgent.broker.enabled" .) (or (eq $dir $kubeletDir) (hasPrefix (printf "%s/" $kubeletDir) $dir))) -}}
+{{- if not (include "nodeAgent.inBrokerKubeletDir" (dict "ctx" . "path" (include "nodeAgent.podResourcesDir" .))) -}}
 true
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- /* "true" when the broker runs in the agent and .path is at or below its kubelet mount. */}}
+{{- define "nodeAgent.inBrokerKubeletDir" -}}
+{{- $kubeletDir := .ctx.Values.uvolMountBroker.kubeletDir | clean | trimSuffix "/" -}}
+{{- $path := clean .path -}}
+{{- if and (include "nodeAgent.broker.enabled" .ctx) (or (eq $path $kubeletDir) (hasPrefix (printf "%s/" $kubeletDir) $path)) }}true{{ end -}}
 {{- end -}}
 
 {{- /*
@@ -214,8 +215,7 @@ Bidirectional kubelet mount, for the reason in nodeAgent.podResourcesMount.
 {{- if or (not (hasPrefix "/" $stateDir)) (eq (clean $stateDir) "/") -}}
 {{- fail (printf "gpuFaultWatcher.config.stateDir must be an absolute directory on the node other than its root, since it is mounted read-write into a privileged pod; got %q" $stateDir) -}}
 {{- end -}}
-{{- $kubeletDir := .Values.uvolMountBroker.kubeletDir | clean | trimSuffix "/" -}}
-{{- if and (include "nodeAgent.broker.enabled" .) (or (eq (clean $stateDir) $kubeletDir) (hasPrefix (printf "%s/" $kubeletDir) (clean $stateDir))) -}}
+{{- if include "nodeAgent.inBrokerKubeletDir" (dict "ctx" . "path" $stateDir) -}}
 {{- fail (printf "gpuFaultWatcher.config.stateDir %q is inside uvolMountBroker.kubeletDir %q. With the broker in the same agent that directory is a Bidirectional mount, and a mount nested in it doubles on the host on every restart. Choose a directory outside it." $stateDir .Values.uvolMountBroker.kubeletDir) -}}
 {{- end -}}
 {{- clean $stateDir -}}

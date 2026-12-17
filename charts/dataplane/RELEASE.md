@@ -41,18 +41,17 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 
 - `unionNodeAgent.components.gpuFaultWatcher.enabled: true` (with
   `unionNodeAgent.enabled: true`) runs the GPU fault watcher in the Union node agent.
-  With the watcher alone, the agent runs only on NVIDIA GPU nodes. It reads Xid and SXid faults from the kernel log, sets the
-  `GPUXidCritical` condition of the node and records warning events on the pods that
-  use the faulting GPU. On Kubernetes 1.30 and later, admission policies hold its
+  With the watcher alone, the agent runs only on NVIDIA GPU nodes. It reads Xid and
+  SXid faults from the kernel log, sets the `GPUXidCritical` condition of the node and
+  records warning events on the pods that use the faulting GPU. On Kubernetes 1.30 and later, admission policies hold its
   writes to its own node (`gpuFaultWatcher.restrictNodeWrites`, default true).
 - `config.gpuQuarantine.enabled: true` turns on the quarantine controller in the
   operator. After a critical fault it taints and cordons the node until the
   `union.ai/gpu-quarantine-release` annotation releases it. `dryRun` is true by
   default, so the controller only reports. Quarantine needs `singleNamespace: false`,
   `commonServiceAccount.enabled: false`, an operator service account that no other
-  chart workload uses, and operator 2026.12.3 or later. Before you
-  turn quarantine off, release the quarantined nodes (README, "Turning quarantine
-  off").
+  chart workload uses, and operator 2026.12.3 or later. Before you turn quarantine
+  off, release the quarantined nodes (README, "Turning quarantine off").
 - With `monitoring.serviceMonitors.enabled`, the watcher is scraped. With
   `monitoring.alerting.enabled`, four alerts are added: a recent critical fault, a
   fault unresolved for 1h, a node held in quarantine for 1h and GPU nodes without a

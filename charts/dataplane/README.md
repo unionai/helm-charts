@@ -565,29 +565,27 @@ failed. Both are off by default.
   `GPUXidCritical` turns true on a GPU node, it taints the node
   `union.ai/gpu-quarantine:NoSchedule` and cordons it, so retries and new work go to
   healthy GPUs. It evicts nothing: pods on the node's other GPUs finish or fail on their
-  own.
-  The node stays out of scheduling until you release or replace it.
+  own. The node stays out of scheduling until you release or replace it.
 
 A GPU fault on a run also shows on that run in Union: the watcher's event on the task
 pod appears in the run's logs with its other Kubernetes events.
 
 ### Enabling
 
-The watcher runs in the Union node agent, which needs union 2026.10.0 or later, and
-the render fails for an older release tag. Quarantine needs union 2026.12.3 or
-later, the first release whose operator has the controller, and the render fails for
-an older release tag. Both need cluster permissions, so the render fails with
-`config.operator.disableClusterPermissions`. Quarantine also needs the permissions that
-`singleNamespace` (the default) takes away, so its render fails in that mode. The
-watcher renders in that mode with narrow grants (see
+The watcher needs union 2026.10.0 or later and quarantine needs 2026.12.3 or later.
+The render fails for an older release tag. Both need cluster permissions, so the render
+fails with `config.operator.disableClusterPermissions`. Quarantine also needs the
+permissions that `singleNamespace` (the default) takes away, so its render fails in
+that mode. The watcher renders in that mode with narrow grants (see
 [The watcher with singleNamespace](#the-watcher-with-singlenamespace)).
+
 Quarantine also needs the operator on its own service account, since the controller
 may patch any node and every workload that runs on that account would get the grant.
 So the render fails with `commonServiceAccount.enabled`, and also when another chart
 workload uses the operator's account by name (for example `proxy.serviceAccount.name`
-set to the operator's account).
-Splitting the accounts gives each component its own account, and each needs its own
-cloud identity binding first (see [docs/rbac/](docs/rbac/README.md)).
+set to the operator's account). Splitting the accounts gives each component its own
+account, and each needs its own cloud identity binding first (see
+[docs/rbac/](docs/rbac/README.md)).
 
 ```yaml
 unionNodeAgent:
@@ -659,8 +657,8 @@ ValidatingAdmissionPolicy, so an offline `helm template` needs
 ### The watcher with singleNamespace
 
 With `singleNamespace` (the default), the watcher gets only the grants below, on the
-agent's `union-node-agent` service account. The RBAC
-guard (`tests/test-rbac-guards.sh`) compares them with its single-namespace allowlist.
+agent's `union-node-agent` service account. The RBAC guard
+(`tests/test-rbac-guards.sh`) compares them with its single-namespace allowlist.
 `<namespace>` is the release namespace.
 
 | Permission | Scope | Why |
@@ -692,26 +690,26 @@ watcher. An offline `helm template` needs
 privileged, host-PID DaemonSet is the same in both modes. GPU quarantine stays refused
 with `singleNamespace`.
 
-Checkpoint-capable watcher builds keep their place in the kernel log in `gpuFaultWatcher.config.stateDir`
-(default `/var/lib/union/gpufaultwatcher/<release namespace>`), a host directory mounted
-read-write so a restart picks up where it stopped. The default is different for each
-release namespace, so two releases that watch the same node do not share a checkpoint. It must be an absolute path other than `/`,
-and with the broker in the agent it must be outside `uvolMountBroker.kubeletDir`. The
-container's root filesystem and its other host mounts stay read-only. Releases
-before 2026.11.3 do not read `stateDir`, so with them a restarted watcher starts again
-from the kernel log's current end.
+The watcher keeps its place in the kernel log in `gpuFaultWatcher.config.stateDir`
+(default `/var/lib/union/gpufaultwatcher/<release namespace>`), a host directory
+mounted read-write so a restart picks up where it stopped. The default is different for
+each release namespace, so two releases that watch the same node do not share a
+checkpoint. It must be an absolute path other than `/`, and with the broker in the
+agent it must be outside `uvolMountBroker.kubeletDir`. The container's root filesystem
+and its other host mounts stay read-only. Releases before 2026.11.3 do not read
+`stateDir`, so with them a restarted watcher starts again from the kernel log's current
+end.
 
 Image requirements: the agent runs `nodeagent run --config /etc/union/agent.yaml`
 from the union operator image, which has it from 2026.10.0. The file has one section
 for each component (`nodeReadiness`, `uvolBroker`, `gpuFaultWatcher`), and a component
-that is off gets only `enabled: false`. The loader ignores unknown keys. Commit tags
-and other tags that are not SemVer 2.0.0 are not checked against 2026.10.0.
-Two parts need a newer image:
+that is off gets only `enabled: false`. The loader ignores unknown keys. The render
+checks only release tags against a minimum version: commit tags and other tags that are
+not SemVer 2.0.0 (such as `2026.12.3-internal_build`) are not checked. Two parts need a
+newer image:
 
 - Quarantine needs union 2026.12.3 or later. The operator rejects config keys it does
-  not know, so an older operator fails to start with `config.gpuQuarantine.enabled`,
-  and the render fails for an older release tag. Commit tags and other tags that are
-  not SemVer 2.0.0 (such as `2026.12.3-internal_build`) are not checked.
+  not know, so an older operator fails to start with `config.gpuQuarantine.enabled`.
 - The `UUID` and `gpu` labels on `union_gpufaultwatcher_faults_total`, the per-pod
   `union_gpufaultwatcher_pod_faults_total`, and
   `union_gpufaultwatcher_last_fault_timestamp_seconds` come with the watcher in 2026.11.3.
@@ -734,19 +732,19 @@ The alerts read `kube_node_status_condition`, `kube_node_created`, `kube_node_in
 `kube_pod_info`, `kube_pod_status_ready` and `kube_daemonset_status_number_unavailable`
 from kube-state-metrics, `union_gpufaultwatcher_last_fault_timestamp_seconds` from the
 watcher, and `union_gpuquarantine_node_quarantined` and `union_gpuquarantine_held_nodes`
-from the operator. With `monitoring.serviceMonitors.enabled`, the `union-gpufaultwatcher` ServiceMonitor
-scrapes the watcher and adds the node it runs on as `node`, and `union-service-monitor`
-already scrapes the operator. The embedded Prometheus (`prometheus.enabled`) gets a
-`gpufaultwatcher` scrape job with the watcher on. With it, the
-kube-state-metrics job also keeps `kube_node_created`, `kube_pod_status_ready` and the
+from the operator. With `monitoring.serviceMonitors.enabled`, the
+`union-gpufaultwatcher` ServiceMonitor scrapes the watcher and adds the node it runs on
+as `node`, and `union-service-monitor` already scrapes the operator. The embedded
+Prometheus (`prometheus.enabled`) gets a `gpufaultwatcher` scrape job with the watcher
+on. With it, the kube-state-metrics job also keeps `kube_node_created`, `kube_pod_status_ready` and the
 DaemonSet series the dashboard reads, and with `config.gpuQuarantine.enabled` the
 `union-services` job gives the operator's quarantine series the release namespace,
 which the dashboard filters on. These additions come only through the chart's own
 Prometheus ConfigMap, so with `prometheus.server.configMapOverrideName` cleared, add
 the watcher scrape job, keep those kube-state-metrics series, and label the quarantine
 series with the release namespace in your own scrape config. The embedded Prometheus
-does not load PrometheusRules, so the alerts need Prometheus Operator or the rules loaded into your
-Prometheus some other way. The "Union Dataplane: GPU Fault Handling" Grafana
+does not load PrometheusRules, so the alerts need Prometheus Operator or the rules
+loaded into your Prometheus some other way. The "Union Dataplane: GPU Fault Handling" Grafana
 dashboard ships with either feature and shows quarantined and held nodes, critical
 faults by node and GPU, and watcher availability. It shows one release namespace at a
 time.
@@ -797,8 +795,8 @@ fi
 ```
 
 Go on only once it prints that no node carries the taint. If `kubectl` fails it prints
-its error instead, which is no answer. A release also uncordons the node when the controller
-cordoned it. If the controller is already gone, release a node whose GPU was fixed by
+its error instead, which is no answer. A release also uncordons the node when the
+controller cordoned it. If the controller is already gone, release a node whose GPU was fixed by
 hand: remove the taint, uncordon the node only if it carries the
 `union.ai/gpu-quarantine-cordoned` annotation (otherwise someone else cordoned it), and
 remove the controller's annotations:
@@ -830,9 +828,10 @@ quarantines the node again.
 
 To alert on new faults yourself, compare `union_gpufaultwatcher_last_fault_timestamp_seconds`
 with `time()` as `UnionDPGPUFaultDetected` does. Take its `max_over_time` over a window
-longer than the alert's, since the watcher keeps the gauge in memory and a restart drops it. The counter is a poor signal for this: a
-series appears with its first fault already counted, which `increase()` misses, and every
-series looks new after Prometheus restarts with empty storage.
+longer than the alert's, since the watcher keeps the gauge in memory and a restart
+drops it. The counter is a poor signal for this: a series appears with its first fault
+already counted, which `increase()` misses, and every series looks new after Prometheus
+restarts with empty storage.
 
 ## RBAC
 
