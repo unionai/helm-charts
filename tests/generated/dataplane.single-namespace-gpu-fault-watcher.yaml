@@ -9690,16 +9690,6 @@ spec:
                 operator: Exists
             - matchExpressions:
               - key: kubernetes.azure.com/accelerator
-          # The watcher's /readyz also covers the broker's CSI registration, so a watcher
-          # whose informer never syncs makes the pod not ready in every shape. An
-          # unregistered driver fails every NodePublish.
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: gpu-metrics
-            initialDelaySeconds: 2
-            periodSeconds: 5
-            failureThreshold: 3
                 operator: In
                 values:
                 - nvidia
@@ -9750,6 +9740,16 @@ spec:
             - name: gpu-metrics
               containerPort: 9096
               protocol: TCP
+          # The watcher's /readyz also covers the broker's CSI registration, so a watcher
+          # whose informer never syncs makes the pod not ready in every shape. An
+          # unregistered driver fails every NodePublish.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: gpu-metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
           # /healthz is true only while the kernel log reader runs. The startup probe
           # bounds how long the pod informer may take to sync, so a watcher that never
           # reaches its reader is restarted rather than reported healthy. Next to
