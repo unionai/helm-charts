@@ -1416,7 +1416,10 @@ class GpuQuarantineTest(unittest.TestCase):
                 [{"apiVersion": "v1", "kind": "List", "items": [other, workload("DaemonSet")]}],
                 "DaemonSet",
             ),
-            ([{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": [workload()]}], "Deployment"),
+            (
+                [{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": [workload()]}],
+                "Deployment",
+            ),
         ):
             with self.subTest(objects=objects):
                 self.assertIn(
