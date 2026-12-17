@@ -2,10 +2,10 @@
 """Generate a chart's values.schema.json from `# @schema` annotations in values.yaml.
 
 The chart packages a *partial, open* JSON Schema: it declares only the paths
-that carry an annotation, and never emits `additionalProperties`, `required`
-or `$ref`. Helm validates every consumer's merged values against a packaged
-schema, so a schema that typed every key, or closed any mapping, would change
-install behaviour for existing deployments. Union Fleet's admission check, on
+that carry an annotation, and never emits `required` or `$ref`. By default
+objects stay open so existing deployments are unaffected, though an object
+annotation may opt in to `additionalProperties: false` when the block is passed
+through verbatim to a strict-decoding component. Union Fleet's admission check, on
 the other hand, accepts a rendered path only when values.yaml has it or the
 packaged schema declares it. Annotating the paths that Fleet's templates set
 but values.yaml does not contain is what this generator is for.
@@ -52,8 +52,17 @@ MARKER = "# @schema"
 ROOT_MARKER = "# @schema.root"
 
 # JSON Schema keywords an annotation may use. Everything else is rejected so
-# the generated schema stays open and self-contained.
-ALLOWED_KEYS = {"type", "title", "description", "enum", "items", "properties", "$comment"}
+# the generated schema stays self-contained and open by default.
+ALLOWED_KEYS = {
+    "type",
+    "title",
+    "description",
+    "enum",
+    "items",
+    "properties",
+    "additionalProperties",
+    "$comment",
+}
 # The type names Fleet's path check understands (cluster/fleet/validate/paths.go schemaKinds).
 ALLOWED_TYPES = {"string", "boolean", "number", "integer", "object", "array", "null"}
 
@@ -221,6 +230,17 @@ def _validate_node(node: object, where: str, line_no: int) -> dict:
             raise AnnotationError(f"line {line_no}: `{where}` {text_key} must be a string")
     if "enum" in node and (not isinstance(node["enum"], list) or not node["enum"]):
         raise AnnotationError(f"line {line_no}: `{where}` enum must be a non-empty list")
+    if "additionalProperties" in node:
+        if not isinstance(node["additionalProperties"], bool):
+            raise AnnotationError(
+                f"line {line_no}: `{where}` additionalProperties must be a boolean"
+            )
+        declared_type = node.get("type", "object")
+        if declared_type != "object":
+            raise AnnotationError(
+                f"line {line_no}: `{where}` declares additionalProperties but type {declared_type}"
+            )
+        node["type"] = "object"
     if "items" in node:
         node["items"] = _validate_node(node["items"], f"{where}.items", line_no)
     if "properties" in node:

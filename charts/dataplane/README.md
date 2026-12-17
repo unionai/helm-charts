@@ -368,6 +368,69 @@ For full setup instructions including IAM policy examples, see [Persistent logs]
 
 ---
 
+## Node pool publishing (Karpenter)
+
+The operator can read the cluster's Karpenter NodePools and publish each one to the
+control plane as a node group, so resource-aware scheduling places tasks on shapes the
+cluster can provision. It is off by default:
+
+```yaml
+config:
+  operator:
+    nodepoolScrape:
+      enabled: true
+```
+
+Turning it on adds `get`, `list` and `watch` on `karpenter.sh` nodepools,
+`karpenter.k8s.aws` ec2nodeclasses and `nvidia.com` clusterpolicies (for the
+MIG partition strategy) to the operator's cluster-read ClusterRole.
+
+### Required versions
+
+- **Operator image:** `2026.11.15` or later (`image.union.tag` or chart `appVersion`).
+  The operator decodes its config strictly: enabling `nodepoolScrape` on an older
+  operator image causes the operator to reject the unknown config block and
+  crash-loop on startup. (`reconcileInterval` and `eventDebounce` are not in
+  `2026.11.15`–`2026.12.3` and require a later operator image once released.)
+- **Control plane:** `2026.11.12` or later for customer-managed (BYOK / Fleet)
+  clusters (includes multi-shape `NodeGroup.shapes` and `UpsertSpecKeepingNodeGroups`,
+  which keeps provisioning from overwriting node groups). Union-provisioned (BYOC)
+  clusters also require the control-plane change allowing the cluster's own operator
+  to call `SetNodeGroups` (not yet in a tagged release as of `2026.12.3`) and
+  provisioning's node-group write disabled.
+
+### IAM
+
+The operator reads instance types from EC2. The IAM role on its service account
+(`commonServiceAccount`, or `operator.serviceAccount` when the common account is off)
+needs:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["ec2:DescribeInstanceTypes", "ec2:DescribeInstanceTypeOfferings"],
+  "Resource": "*"
+}
+```
+
+Without it, the operator logs the denied call and publishes nothing.
+
+### One writer per cluster
+
+Enabling `nodepoolScrape` makes the operator the sole writer of the cluster's node
+groups: each push replaces the full set unconditionally through
+`ManagedClusterService.SetNodeGroups` (with no generation check). Use either the
+scraper or the CLI / Terraform / node-group API for a cluster, not both: the scraper
+overwrites other writers' edits within `reconcileInterval` (default 1h).
+
+### One GPU type per NodePool
+
+A node group carries one accelerator. Pin each GPU NodePool to a single GPU type, for
+example with a `karpenter.k8s.aws/instance-gpu-name` requirement. The operator skips a
+NodePool whose instance types have different GPUs and reports it as `mixed_accelerators`.
+
+---
+
 ## Monitoring & Observability
 
 The dataplane ships with two separate [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) instances, each with a distinct responsibility:
