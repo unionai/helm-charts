@@ -692,12 +692,13 @@ still make two of them the same.
 {{- end -}}
 {{- /*
 Workloads in extraObjects, in the release namespace: every document of a string and
-every item of a List. A pod without an account runs as default.
+every item of a List or typed list such as PodList. A pod without an account runs as
+default.
 */ -}}
 {{- range $value := .Values.extraObjects -}}
-{{- range $doc := regexSplit "(?m)^---[ \t]*$" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
+{{- range $doc := regexSplit "(?m)^---[ \t]*(#.*)?$" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
 {{- $object := fromYaml $doc -}}
-{{- range $item := ternary ($object.items | default list) (list $object) (eq (toString $object.kind) "List") -}}
+{{- range $item := ternary ($object.items | default list) (list $object) (hasSuffix "List" (toString $object.kind)) -}}
 {{- $kind := toString $item.kind -}}
 {{- $spec := $item.spec | default dict -}}
 {{- $pod := dict -}}
@@ -714,33 +715,37 @@ every item of a List. A pod without an account runs as default.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* Other subcharts take an account name from the values only when it is set. */ -}}
+{{- /*
+Subchart workloads in the release namespace, with the account that each chart's own
+helper gives them, generated or set. The helpers are global, so each is called with
+its chart's values. Each entry: label, enabled, chart name, values, helper.
+*/ -}}
+{{- $subcharts := list -}}
 {{- range $sub := list "dcgm-exporter" "opencost" "metrics-server" "ingress-nginx" -}}
 {{- $values := index $ctx.Values $sub | default dict -}}
-{{- if $values.enabled -}}
-{{- with ($values.serviceAccount | default dict).name -}}
-{{- $accounts = append $accounts (dict "name" $sub "sa" .) -}}
+{{- $subcharts = append $subcharts (list $sub $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
-{{- end -}}
-{{- end -}}
-{{- /*
-Monitoring workloads, with the names their own charts give them, generated or set.
-The helpers are global, so call them with each chart's values.
-*/ -}}
 {{- $monitoring := .Values.monitoring | default dict -}}
 {{- if $monitoring.enabled -}}
-{{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "kube-prometheus-stack") -}}
 {{- range $key, $helper := dict "prometheusOperator" "operator" "prometheus" "prometheus" "alertmanager" "alertmanager" "thanosRuler" "thanosRuler" -}}
-{{- if (index $monitoring $key | default dict).enabled -}}
-{{- $accounts = append $accounts (dict "name" (printf "monitoring.%s" $key) "sa" (include (printf "kube-prometheus-stack.%s.serviceAccountName" $helper) $stack | trim)) -}}
-{{- end -}}
+{{- $subcharts = append $subcharts (list (printf "monitoring.%s" $key) (index $monitoring $key | default dict).enabled "kube-prometheus-stack" $monitoring (printf "kube-prometheus-stack.%s.serviceAccountName" $helper)) -}}
 {{- end -}}
 {{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" -}}
-{{- if (index $monitoring $key | default dict).enabled -}}
-{{- $chart := dict "Values" (index $monitoring $sub) "Release" $ctx.Release "Chart" (dict "Name" $sub) -}}
-{{- $accounts = append $accounts (dict "name" (printf "monitoring.%s" $sub) "sa" (include (printf "%s.serviceAccountName" $sub) $chart | trim)) -}}
+{{- $subcharts = append $subcharts (list (printf "monitoring.%s" $sub) (index $monitoring $key | default dict).enabled $sub (index $monitoring $sub | default dict) (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
 {{- end -}}
+{{- range $subcharts -}}
+{{- $chart := dict "Values" (index . 3) "Release" $ctx.Release "Chart" (dict "Name" (index . 2)) -}}
+{{- if and (index . 1) (eq (tpl (default $ctx.Release.Namespace $chart.Values.namespaceOverride) $ctx) $ctx.Release.Namespace) -}}
+{{- $accounts = append $accounts (dict "name" (index . 0) "sa" (include (index . 4) $chart | trim)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The Prometheus Operator's admission hook Jobs run as <fullname>-admission. */ -}}
+{{- $operator := $monitoring.prometheusOperator | default dict -}}
+{{- $webhooks := $operator.admissionWebhooks | default dict -}}
+{{- if and $monitoring.enabled $operator.enabled $webhooks.enabled ($webhooks.patch | default dict).enabled (not ($webhooks.certManager | default dict).enabled) (eq (tpl (default .Release.Namespace $monitoring.namespaceOverride) $ctx) .Release.Namespace) -}}
+{{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "kube-prometheus-stack") -}}
+{{- $accounts = append $accounts (dict "name" "the monitoring admission Jobs" "sa" (printf "%s-admission" (include "kube-prometheus-stack.fullname" $stack))) -}}
 {{- end -}}
 {{- $names := list -}}
 {{- range $accounts -}}

@@ -1410,12 +1410,13 @@ class GpuQuarantineTest(unittest.TestCase):
             ([workload("ReplicationController")], "ReplicationController"),
             # The deprecated pod field still sets the account.
             ([workload(field="serviceAccount")], "Deployment"),
-            # Every document of a string and every item of a List counts.
-            ([yaml.safe_dump(other) + "---\n" + yaml.safe_dump(workload())], "Deployment"),
+            # Every document of a string and every item of a list counts.
+            ([yaml.safe_dump(other) + "--- # next\n" + yaml.safe_dump(workload())], "Deployment"),
             (
                 [{"apiVersion": "v1", "kind": "List", "items": [other, workload("DaemonSet")]}],
                 "DaemonSet",
             ),
+            ([{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": [workload()]}], "Deployment"),
         ):
             with self.subTest(objects=objects):
                 self.assertIn(
@@ -1464,7 +1465,21 @@ class GpuQuarantineTest(unittest.TestCase):
                 },
                 "monitoring.prometheusOperator",
             ),
-            # Names that the monitoring charts generate count too.
+            # Names that the subcharts generate count too.
+            (
+                {
+                    "metrics-server": {"enabled": True},
+                    "operator": {"serviceAccount": {"name": "gpu-test-metrics-server"}},
+                },
+                "metrics-server",
+            ),
+            (
+                {
+                    "monitoring": {"enabled": True},
+                    "operator": {"serviceAccount": {"name": "monitoring-admission"}},
+                },
+                "the monitoring admission Jobs",
+            ),
             (
                 {
                     "monitoring": {"enabled": True},
