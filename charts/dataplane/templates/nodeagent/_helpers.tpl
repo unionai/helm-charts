@@ -17,7 +17,50 @@ says, so a string fails. A missing value reads as off.
 {{- end -}}
 
 {{- define "nodeAgent.enabled" -}}
-{{- include "nodeAgent.bool" (dict "value" (.Values.unionNodeAgent | default dict).enabled "key" "unionNodeAgent.enabled") -}}
+{{- if include "nodeAgent.bool" (dict "value" (.Values.unionNodeAgent | default dict).enabled "key" "unionNodeAgent.enabled") -}}
+{{- include "nodeAgent.requireSettings" . -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /*
+helm upgrade --reuse-values keeps the values of the release, so a setting that a newer
+chart added is missing there, and a null removes a default the same way. A template
+that reads it then fails with a nil pointer or renders an empty value. So every
+setting that the agent's shape reads must be set, also to an empty map or list, and a
+missing one fails here, before any template reads it. The watcher alone takes the
+gpuFaultWatcher placement, priority, budget and resources, and any other shape the
+unionNodeAgent ones.
+*/}}
+{{- define "nodeAgent.requireSettings" -}}
+{{- $components := (.Values.unionNodeAgent | default dict).components | default dict -}}
+{{- $on := dict -}}
+{{- range $name := list "readiness" "broker" "gpuFaultWatcher" -}}
+{{- $_ := set $on $name (eq (toString (index $components $name | default dict).enabled) "true") -}}
+{{- end -}}
+{{- $settings := list "priorityClassName" "priorityClass.value" "maxUnavailable" "podAnnotations" "affinity" "tolerations" "resources" -}}
+{{- $paths := list "unionNodeAgent.podAnnotations" "unionNodeAgent.serviceAccountAnnotations" -}}
+{{- if and $on.gpuFaultWatcher (not $on.readiness) (not $on.broker) -}}
+{{- range concat $settings (list "startupFailureThreshold") -}}
+{{- $paths = append $paths (printf "gpuFaultWatcher.%s" .) -}}
+{{- end -}}
+{{- else -}}
+{{- range concat $settings (list "nodeSelector") -}}
+{{- $paths = append $paths (printf "unionNodeAgent.%s" .) -}}
+{{- end -}}
+{{- end -}}
+{{- if $on.gpuFaultWatcher -}}
+{{- $paths = concat $paths (list "gpuFaultWatcher.metricsPort" "gpuFaultWatcher.config.kmsgPath" "gpuFaultWatcher.config.podResourcesSocket") -}}
+{{- end -}}
+{{- range $path := $paths -}}
+{{- $value := $.Values -}}
+{{- range $key := splitList "." $path -}}
+{{- $value = index (ternary $value dict (kindIs "map" $value)) $key -}}
+{{- end -}}
+{{- if kindIs "invalid" $value -}}
+{{- fail (printf "%s is unset, and the Union node agent reads it. helm upgrade --reuse-values keeps the values of the release, which may not have this setting: upgrade with --reset-then-reuse-values, or set it." $path) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- /*
@@ -41,6 +84,27 @@ readiness broker gpuFaultWatcher
 
 {{- define "nodeAgent.broker.enabled" -}}
 {{- include "nodeAgent.componentEnabled" (dict "ctx" . "name" "broker") -}}
+{{- end -}}
+
+{{- /*
+A host directory mounted into a privileged pod must be absolute and not the node's
+root, which would hand the pod the whole node.
+*/}}
+{{- define "dataplane.hostDir" -}}
+{{- $dir := toString .path -}}
+{{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
+{{- fail (printf "%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" .key $dir) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* The broker's host directories, in either shape. */}}
+{{- define "uvolBroker.validateDirs" -}}
+{{- range $key := list "kubeletDir" "socketDir" "stateDir" -}}
+{{- include "dataplane.hostDir" (dict "key" (printf "uvolMountBroker.%s" $key) "path" (index $.Values.uvolMountBroker $key)) -}}
+{{- end -}}
+{{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled -}}
+{{- include "dataplane.hostDir" (dict "key" "uvolMountBroker.nodeCache.hostPath" "path" .Values.uvolMountBroker.nodeCache.hostPath) -}}
+{{- end -}}
 {{- end -}}
 
 {{- /* "true" when the broker runs in either shape, for the objects both shapes need. */}}
@@ -145,17 +209,7 @@ The render checks, run once from the DaemonSet:
 {{- fail (printf "%s and %s are both %d. The components of the agent share the pod network, so they need different ports." (index $ports 0).key (index $ports 1).key (index $ports 1).port) -}}
 {{- end -}}
 {{- if include "nodeAgent.broker.enabled" . -}}
-{{- $dirs := dict "kubeletDir" .Values.uvolMountBroker.kubeletDir "socketDir" .Values.uvolMountBroker.socketDir "stateDir" .Values.uvolMountBroker.stateDir -}}
-{{- $cache := .Values.uvolMountBroker.nodeCache | default dict -}}
-{{- if $cache.enabled -}}
-{{- $_ := set $dirs "nodeCache.hostPath" $cache.hostPath -}}
-{{- end -}}
-{{- range $key, $value := $dirs -}}
-{{- $dir := toString $value -}}
-{{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
-{{- fail (printf "uvolMountBroker.%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" $key $dir) -}}
-{{- end -}}
-{{- end -}}
+{{- include "uvolBroker.validateDirs" . -}}
 {{- end -}}
 {{- if and (include "nodeAgent.broker.enabled" .) (or (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled) -}}
 {{- range (fromYaml (tpl (toYaml (.Values.nodeobserver.config | default dict)) $)).criticalDaemonSets -}}
@@ -164,10 +218,10 @@ The render checks, run once from the DaemonSet:
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* Every agent creates the account, also one that does not call the API, so a workload that names it would run as the agent's account. */ -}}
+{{- /* The chart creates this account for every agent, the broker alone included. Another workload that names it would share the agent's grants and token settings. */ -}}
 {{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" "union-node-agent" "self" "the Union node agent") -}}
 {{- if $shared -}}
-{{- fail (printf "%s also run as union-node-agent, the service account of the Union node agent, and would get its grants and token settings. Give them another service account." $shared) -}}
+{{- fail (printf "%s as union-node-agent, the service account of the Union node agent, and would get its grants and token settings. Give the other workloads accounts of their own." $shared) -}}
 {{- end -}}
 {{- $switch := dict "enabled" "unionNodeAgent.components" -}}
 {{- $brokerKeys := merge (dict "driverName" "uvolMountBroker.driverName" "kubeletDir" "uvolMountBroker.kubeletDir" "socketDir" "uvolMountBroker.socketDir" "stateDir" "uvolMountBroker.stateDir" "nodeCacheDir" "uvolMountBroker.nodeCache.hostPath" "blockAllow" "uvolMountBroker.block.allow" "blockFreezeMax" "uvolMountBroker.block.freezeMax" "metricsScope" "uvolMountBroker.metricsScope" "profilerPort" "uvolMountBroker.profilerPort") $switch -}}
@@ -258,8 +312,6 @@ must be absolute and not the node's root.
 */}}
 {{- define "gpuFaultWatcher.stateDir" -}}
 {{- $stateDir := .Values.gpuFaultWatcher.config.stateDir | default (printf "/var/lib/union/gpufaultwatcher/%s" .Release.Namespace) -}}
-{{- if or (not (hasPrefix "/" $stateDir)) (eq (clean $stateDir) "/") -}}
-{{- fail (printf "gpuFaultWatcher.config.stateDir must be an absolute directory on the node other than its root, since it is mounted read-write into a privileged pod; got %q" $stateDir) -}}
-{{- end -}}
+{{- include "dataplane.hostDir" (dict "key" "gpuFaultWatcher.config.stateDir" "path" $stateDir) -}}
 {{- clean $stateDir -}}
 {{- end -}}

@@ -546,18 +546,35 @@ class GpuFaultWatcherTest(unittest.TestCase):
         stderr = render({"gpuFaultWatcher": {"enabled": "false"}}, success=False)
         self.assertIn("gpuFaultWatcher.enabled must be a YAML boolean", stderr)
 
-    def test_unset_watcher_settings_fail_with_the_upgrade_fix(self):
-        # helm upgrade --reuse-values from a release without these keys leaves them out.
-        for settings, path in (
-            (None, "metricsPort"),
-            ({"config": None}, "config.kmsgPath"),
-            ({"metricsPort": None}, "metricsPort"),
-            ({"priorityClass": None}, "priorityClass.value"),
+    def test_unset_agent_settings_fail_with_the_upgrade_fix(self):
+        # helm upgrade --reuse-values from a release without these keys leaves them out,
+        # and a null removes a default the same way. Each shape needs what it reads.
+        everything = agent("readiness", "broker", "gpuFaultWatcher")
+        for values, path in (
+            ({**WATCHER, "gpuFaultWatcher": None}, "gpuFaultWatcher.priorityClassName"),
+            ({**WATCHER, "gpuFaultWatcher": {"affinity": None}}, "gpuFaultWatcher.affinity"),
+            ({**WATCHER, "gpuFaultWatcher": {"config": None}}, "gpuFaultWatcher.config.kmsgPath"),
+            (
+                agent(
+                    "readiness",
+                    unionNodeAgent={**agent("readiness")["unionNodeAgent"], "priorityClass": None},
+                ),
+                "unionNodeAgent.priorityClass.value",
+            ),
+            (
+                {
+                    **everything,
+                    "unionNodeAgent": {**everything["unionNodeAgent"], "maxUnavailable": None},
+                },
+                "unionNodeAgent.maxUnavailable",
+            ),
         ):
-            with self.subTest(settings=settings):
-                stderr = render({**WATCHER, "gpuFaultWatcher": settings}, success=False)
-                self.assertIn(f"gpuFaultWatcher.{path} is unset", stderr)
+            with self.subTest(path=path):
+                stderr = render(values, success=False)
+                self.assertIn(f"{path} is unset", stderr)
                 self.assertIn("--reset-then-reuse-values", stderr)
+        # The watcher-only budget is not read next to other components.
+        self.assertIsNotNone(render({**everything, "gpuFaultWatcher": {"maxUnavailable": None}}))
 
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
@@ -1025,6 +1042,20 @@ class NodeAgentTest(unittest.TestCase):
                 agent("broker", uvolMountBroker={"enabled": False, "stateDir": "/"}),
                 "uvolMountBroker.stateDir must be an absolute directory",
             ),
+            # The standalone broker has the same host directories.
+            (
+                {"uvolMountBroker": {"enabled": True, "stateDir": "/"}},
+                "uvolMountBroker.stateDir must be an absolute directory",
+            ),
+            (
+                {
+                    "uvolMountBroker": {
+                        "enabled": True,
+                        "nodeCache": {"enabled": True, "hostPath": "cache"},
+                    }
+                },
+                "uvolMountBroker.nodeCache.hostPath must be an absolute directory",
+            ),
             (
                 agent(
                     "broker",
@@ -1073,12 +1104,12 @@ class NodeAgentTest(unittest.TestCase):
             "proxy": {"serviceAccount": {"name": "union-node-agent"}},
         }
         for values, expected in (
-            (agent("readiness", **shared), "the operator proxy also run as union-node-agent"),
+            (agent("readiness", **shared), "the operator proxy also runs as union-node-agent"),
             # The broker alone calls no API, but it still creates the account.
-            (agent("broker", **shared), "the operator proxy also run as union-node-agent"),
+            (agent("broker", **shared), "the operator proxy also runs as union-node-agent"),
             (
                 agent("gpuFaultWatcher", singleNamespace=True, **shared),
-                "the operator proxy also run as union-node-agent",
+                "the operator proxy also runs as union-node-agent",
             ),
             (
                 agent(
@@ -1095,7 +1126,7 @@ class NodeAgentTest(unittest.TestCase):
                         }
                     ],
                 ),
-                "extraObjects Pod custom also run as union-node-agent",
+                "extraObjects Pod custom also runs as union-node-agent",
             ),
             (
                 agent(
@@ -1103,7 +1134,7 @@ class NodeAgentTest(unittest.TestCase):
                     commonServiceAccount={"enabled": False},
                     operator={"serviceAccount": {"name": "union-node-agent"}},
                 ),
-                "the operator also run as union-node-agent",
+                "the operator also runs as union-node-agent",
             ),
             (
                 agent("readiness", nodeobserver={"config": {"enabled": False}}),
@@ -1480,7 +1511,7 @@ class GpuQuarantineTest(unittest.TestCase):
         ):
             with self.subTest(objects=objects):
                 self.assertIn(
-                    f"extraObjects {kind} custom also run as operator-system",
+                    f"extraObjects {kind} custom also runs as operator-system",
                     render({**QUARANTINE, "extraObjects": objects}, success=False),
                 )
         self.assertIsNotNone(
@@ -1489,6 +1520,20 @@ class GpuQuarantineTest(unittest.TestCase):
         # A document the check cannot read fails rather than pass unchecked.
         stderr = render({**QUARANTINE, "extraObjects": ["- not\n- an object\n"]}, success=False)
         self.assertIn("an extraObjects document does not parse", stderr)
+
+    def test_service_account_in_additional_pod_spec_fails(self):
+        # It replaces the operator's account in its pod and every other Union pod's.
+        for key in ("serviceAccountName", "serviceAccount"):
+            with self.subTest(key=key):
+                values = {**QUARANTINE, "additionalPodSpec": {key: "custom"}}
+                stderr = render(values, success=False)
+                self.assertIn("a service account in additionalPodSpec", stderr)
+        # The node agent's account is checked the same way.
+        values = agent("readiness", additionalPodSpec={"serviceAccountName": "union-node-agent"})
+        self.assertIn(
+            "every Union pod, through additionalPodSpec, also runs as union-node-agent",
+            render(values, success=False),
+        )
 
     def test_operator_on_the_default_account_fails(self):
         # Every pod that names no account, a Helm test pod for example, runs as default.
@@ -1576,9 +1621,20 @@ class GpuQuarantineTest(unittest.TestCase):
                 },
                 "the monitoring.grafana test pod",
             ),
+            # With the alias as the chart name, as Helm renders the stack.
             (
-                {"additionalPodSpec": {"serviceAccountName": "operator-system"}},
-                "additionalPodSpec, on every Union pod,",
+                {
+                    "monitoring": {"enabled": True, "fullnameOverride": "", "nameOverride": ""},
+                    "operator": {"serviceAccount": {"name": "gpu-test-monitoring-operator"}},
+                },
+                "monitoring.prometheusOperator",
+            ),
+            (
+                {
+                    "monitoring": {"enabled": True, "fullnameOverride": "", "nameOverride": ""},
+                    "operator": {"serviceAccount": {"name": "gpu-test-monitoring-admission"}},
+                },
+                "the monitoring admission Jobs",
             ),
             (
                 {

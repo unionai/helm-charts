@@ -502,20 +502,10 @@ node status and event writes to the node of the watcher. For the same reason it 
 on a cluster that does not serve ValidatingAdmissionPolicy.
 The switches must be YAML booleans, since a quoted "false" is truthy. A missing
 unionNodeAgent map, as after helm upgrade --reuse-values from an older chart, reads as
-off. The same upgrade can leave out or null the watcher settings that the templates
-read, so an unset one fails here, before a template reads it.
+off.
 */}}
 {{- define "gpuFaultWatcher.enabled" -}}
 {{- if include "nodeAgent.componentEnabled" (dict "ctx" . "name" "gpuFaultWatcher") -}}
-{{- range $path := list "metricsPort" "startupFailureThreshold" "maxUnavailable" "priorityClass.value" "config.kmsgPath" "config.podResourcesSocket" -}}
-{{- $value := $.Values.gpuFaultWatcher -}}
-{{- range $key := splitList "." $path -}}
-{{- $value = index (ternary $value dict (kindIs "map" $value)) $key -}}
-{{- end -}}
-{{- if eq (toString $value) "<nil>" "" -}}
-{{- fail (printf "gpuFaultWatcher.%s is unset, and the GPU fault watcher needs it. helm upgrade --reuse-values from a release without this setting leaves it out: upgrade with --reset-then-reuse-values, or set it." $path) -}}
-{{- end -}}
-{{- end -}}
 {{- if include "gpu.clusterPermissionsDisabled" . -}}
 {{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
 {{- end -}}
@@ -620,7 +610,7 @@ of the minimum pass. Other tags, such as a commit SHA, are not checked.
 
 {{/*
 The rendered chart workloads, hooks included, that run as .account, other than the one
-named .self, as a comma-separated list, or "" when there are none. Without
+named .self, as "<names> also runs" or "<names> also run", or "" when there are none. Without
 commonServiceAccount each workload has its own account, but a name in the values can
 still make two of them the same.
 */}}
@@ -632,7 +622,7 @@ still make two of them the same.
 {{- $accounts := list (dict "name" "the operator" "sa" (include "operator.serviceAccountName" .)) (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
 {{- with .Values.additionalPodSpec -}}
 {{- with .serviceAccountName | default .serviceAccount -}}
-{{- $accounts = append $accounts (dict "name" "additionalPodSpec, on every Union pod," "sa" .) -}}
+{{- $accounts = append $accounts (dict "name" "every Union pod, through additionalPodSpec," "sa" .) -}}
 {{- end -}}
 {{- end -}}
 {{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
@@ -733,7 +723,8 @@ A pod without an account runs as default.
 {{- /*
 Subchart workloads in the release namespace, with the account that each chart's own
 helper gives them, generated or set. The helpers are global, so each is called with
-its chart's values. Each entry: label, enabled, chart name, values, helper.
+its chart's values, and with its alias as the chart name, as Helm renders it. Each
+entry: label, enabled, chart name, values, helper.
 */ -}}
 {{- $subcharts := list -}}
 {{- range $sub := list "dcgm-exporter" "opencost" "metrics-server" "ingress-nginx" -}}
@@ -749,7 +740,7 @@ its chart's values. Each entry: label, enabled, chart name, values, helper.
 {{- $monitoring := .Values.monitoring | default dict -}}
 {{- if $monitoring.enabled -}}
 {{- range $key, $helper := dict "prometheusOperator" "operator" "prometheus" "prometheus" "alertmanager" "alertmanager" "thanosRuler" "thanosRuler" -}}
-{{- $subcharts = append $subcharts (list (printf "monitoring.%s" $key) (index $monitoring $key | default dict).enabled "kube-prometheus-stack" $monitoring (printf "kube-prometheus-stack.%s.serviceAccountName" $helper)) -}}
+{{- $subcharts = append $subcharts (list (printf "monitoring.%s" $key) (index $monitoring $key | default dict).enabled "monitoring" $monitoring (printf "kube-prometheus-stack.%s.serviceAccountName" $helper)) -}}
 {{- end -}}
 {{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" -}}
 {{- $subcharts = append $subcharts (list (printf "monitoring.%s" $sub) (index $monitoring $key | default dict).enabled $sub (index $monitoring $sub | default dict) (printf "%s.serviceAccountName" $sub)) -}}
@@ -767,7 +758,7 @@ its chart's values. Each entry: label, enabled, chart name, values, helper.
 {{- $operator := $monitoring.prometheusOperator | default dict -}}
 {{- $webhooks := $operator.admissionWebhooks | default dict -}}
 {{- if and $monitoring.enabled $operator.enabled $webhooks.enabled ($webhooks.patch | default dict).enabled (not ($webhooks.certManager | default dict).enabled) (eq (tpl (default .Release.Namespace $monitoring.namespaceOverride) $ctx) .Release.Namespace) -}}
-{{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "kube-prometheus-stack") -}}
+{{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "monitoring") -}}
 {{- $accounts = append $accounts (dict "name" "the monitoring admission Jobs" "sa" (printf "%s-admission" (include "kube-prometheus-stack.fullname" $stack))) -}}
 {{- end -}}
 {{- $names := list -}}
@@ -776,7 +767,9 @@ its chart's values. Each entry: label, enabled, chart name, values, helper.
 {{- $names = append $names .name -}}
 {{- end -}}
 {{- end -}}
-{{- join ", " $names -}}
+{{- with $names -}}
+{{- printf "%s also %s" (join ", " .) (ternary "runs" "run" (eq (len .) 1)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -810,12 +803,16 @@ workload that runs on it.
 {{- if include "useCommonServiceAccount" . -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
 {{- end -}}
+{{- $podSpec := .Values.additionalPodSpec | default dict -}}
+{{- if or (hasKey $podSpec "serviceAccountName") (hasKey $podSpec "serviceAccount") -}}
+{{- fail "config.gpuQuarantine.enabled cannot be used with a service account in additionalPodSpec: it replaces the operator's account in its pod, so the operator would run without the quarantine grant, and every other Union pod would share that account. Remove serviceAccountName and serviceAccount from additionalPodSpec." -}}
+{{- end -}}
 {{- if eq (include "operator.serviceAccountName" .) "default" -}}
 {{- fail "config.gpuQuarantine.enabled needs the operator on its own service account, not default: every pod in the namespace that names no account, a Helm test pod for example, runs as default and would get the grant to patch any node. Set operator.serviceAccount.name to another account." -}}
 {{- end -}}
 {{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "the operator") -}}
 {{- if $shared -}}
-{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account, but %s also run as %s. The controller may patch any node, and every workload on that account would get the grant. Give the operator a service account that no other workload uses (operator.serviceAccount.name), or change the account of those workloads." $shared (include "operator.serviceAccountName" .)) -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account, but %s as %s. The controller may patch any node, and every workload on that account would get the grant. Give the operator a service account that no other workload uses (operator.serviceAccount.name), or give the other workloads accounts of their own." $shared (include "operator.serviceAccountName" .)) -}}
 {{- end -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}
 {{- if include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum) -}}

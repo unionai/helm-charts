@@ -525,8 +525,8 @@ uvolMountBroker:
 
 The pod gets the host access of the components that are on, and no more. The broker
 and the watcher make it privileged, the watcher adds the host PID namespace, and with
-readiness alone it meets the restricted Pod Security level and has no host mounts
-other than `nodeobserver.additionalVolumes`. The broker never calls the Kubernetes API, so with
+readiness alone it has no host mounts other than `nodeobserver.additionalVolumes`, and
+it meets the restricted Pod Security level unless those hold a hostPath. The broker never calls the Kubernetes API, so with
 the broker alone the pod gets no API token. The agent's cluster grants are the union
 of its components' grants, on the `union-node-agent` service account. Readiness may
 record a Warning event on its node when the node's MIG layout fails, so with
