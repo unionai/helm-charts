@@ -502,10 +502,20 @@ node status and event writes to the node of the watcher. For the same reason it 
 on a cluster that does not serve ValidatingAdmissionPolicy.
 The switches must be YAML booleans, since a quoted "false" is truthy. A missing
 unionNodeAgent map, as after helm upgrade --reuse-values from an older chart, reads as
-off.
+off. The same upgrade can leave out or null the watcher settings that the templates
+read, so an unset one fails here, before a template reads it.
 */}}
 {{- define "gpuFaultWatcher.enabled" -}}
 {{- if include "nodeAgent.componentEnabled" (dict "ctx" . "name" "gpuFaultWatcher") -}}
+{{- range $path := list "metricsPort" "startupFailureThreshold" "maxUnavailable" "priorityClass.value" "config.kmsgPath" "config.podResourcesSocket" -}}
+{{- $value := $.Values.gpuFaultWatcher -}}
+{{- range $key := splitList "." $path -}}
+{{- $value = index (ternary $value dict (kindIs "map" $value)) $key -}}
+{{- end -}}
+{{- if eq (toString $value) "<nil>" "" -}}
+{{- fail (printf "gpuFaultWatcher.%s is unset, and the GPU fault watcher needs it. helm upgrade --reuse-values from a release without this setting leaves it out: upgrade with --reset-then-reuse-values, or set it." $path) -}}
+{{- end -}}
+{{- end -}}
 {{- if include "gpu.clusterPermissionsDisabled" . -}}
 {{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
 {{- end -}}
@@ -620,6 +630,11 @@ still make two of them the same.
 {{- $ctx := .ctx -}}
 {{- with .ctx -}}
 {{- $accounts := list (dict "name" "the operator" "sa" (include "operator.serviceAccountName" .)) (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
+{{- with .Values.additionalPodSpec -}}
+{{- with .serviceAccountName | default .serviceAccount -}}
+{{- $accounts = append $accounts (dict "name" "additionalPodSpec, on every Union pod," "sa" .) -}}
+{{- end -}}
+{{- end -}}
 {{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
 {{- $accounts = append $accounts (dict "name" "the leaseworker" "sa" (include "leaseworker.serviceAccountName" .)) -}}
 {{- end -}}
@@ -674,9 +689,6 @@ still make two of them the same.
 {{- if .Values.prometheus.enabled -}}
 {{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
 {{- $accounts = append $accounts (dict "name" "kube-state-metrics" "sa" (include "prometheus.kubeStateMetricsServiceAccountName" .)) -}}
-{{- with ((index $ctx.Values.prometheus "prometheus-node-exporter" | default dict).serviceAccount | default dict).name -}}
-{{- $accounts = append $accounts (dict "name" "prometheus.prometheus-node-exporter" "sa" .) -}}
-{{- end -}}
 {{- end -}}
 {{- /* Hooks run on a later install or upgrade with the grants already bound. */ -}}
 {{- if and .Values.imagePrewarm.enabled .Values.global.imageMirrors -}}
@@ -725,6 +737,12 @@ its chart's values. Each entry: label, enabled, chart name, values, helper.
 {{- $values := index $ctx.Values $sub | default dict -}}
 {{- $subcharts = append $subcharts (list $sub $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
+{{- if .Values.prometheus.enabled -}}
+{{- range $sub := list "alertmanager" "prometheus-pushgateway" "prometheus-node-exporter" -}}
+{{- $values := index $ctx.Values.prometheus $sub | default dict -}}
+{{- $subcharts = append $subcharts (list (printf "prometheus.%s" $sub) $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
+{{- end -}}
+{{- end -}}
 {{- $monitoring := .Values.monitoring | default dict -}}
 {{- if $monitoring.enabled -}}
 {{- range $key, $helper := dict "prometheusOperator" "operator" "prometheus" "prometheus" "alertmanager" "alertmanager" "thanosRuler" "thanosRuler" -}}
@@ -733,6 +751,8 @@ its chart's values. Each entry: label, enabled, chart name, values, helper.
 {{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" -}}
 {{- $subcharts = append $subcharts (list (printf "monitoring.%s" $sub) (index $monitoring $key | default dict).enabled $sub (index $monitoring $sub | default dict) (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
+{{- $grafana := $monitoring.grafana | default dict -}}
+{{- $subcharts = append $subcharts (list "the monitoring.grafana test pod" (and $grafana.enabled ($grafana.testFramework | default dict).enabled) "grafana" $grafana "grafana.serviceAccountNameTest") -}}
 {{- end -}}
 {{- range $subcharts -}}
 {{- $chart := dict "Values" (index . 3) "Release" $ctx.Release "Chart" (dict "Name" (index . 2)) -}}

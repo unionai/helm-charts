@@ -98,7 +98,7 @@ The render checks, run once from the DaemonSet:
 - The broker's host directories must be absolute and not the node's root.
 - With the broker in the agent, the readiness list may not wait for union-uvol-broker,
   which no longer exists.
-- No other workload may run as union-node-agent while the agent calls the API.
+- No other workload may run as union-node-agent, which every agent creates.
 - The component configs may not set a key that the chart writes into the same section:
   enabled, the broker settings that its mounts, probe and scrape follow, and the
   watcher's metricsBindAddress.
@@ -145,8 +145,13 @@ The render checks, run once from the DaemonSet:
 {{- fail (printf "%s and %s are both %d. The components of the agent share the pod network, so they need different ports." (index $ports 0).key (index $ports 1).key (index $ports 1).port) -}}
 {{- end -}}
 {{- if include "nodeAgent.broker.enabled" . -}}
-{{- range $key := list "kubeletDir" "socketDir" -}}
-{{- $dir := toString (index $.Values.uvolMountBroker $key) -}}
+{{- $dirs := dict "kubeletDir" .Values.uvolMountBroker.kubeletDir "socketDir" .Values.uvolMountBroker.socketDir "stateDir" .Values.uvolMountBroker.stateDir -}}
+{{- $cache := .Values.uvolMountBroker.nodeCache | default dict -}}
+{{- if $cache.enabled -}}
+{{- $_ := set $dirs "nodeCache.hostPath" $cache.hostPath -}}
+{{- end -}}
+{{- range $key, $value := $dirs -}}
+{{- $dir := toString $value -}}
 {{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
 {{- fail (printf "uvolMountBroker.%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" $key $dir) -}}
 {{- end -}}
@@ -159,11 +164,10 @@ The render checks, run once from the DaemonSet:
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if include "nodeAgent.usesAPI" . -}}
+{{- /* Every agent creates the account, also one that does not call the API, so a workload that names it would run as the agent's account. */ -}}
 {{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" "union-node-agent" "self" "the Union node agent") -}}
 {{- if $shared -}}
-{{- fail (printf "%s also run as union-node-agent, the service account of the Union node agent, and would get its node grants. Give them another service account." $shared) -}}
-{{- end -}}
+{{- fail (printf "%s also run as union-node-agent, the service account of the Union node agent, and would get its grants and token settings. Give them another service account." $shared) -}}
 {{- end -}}
 {{- $switch := dict "enabled" "unionNodeAgent.components" -}}
 {{- $brokerKeys := merge (dict "driverName" "uvolMountBroker.driverName" "kubeletDir" "uvolMountBroker.kubeletDir" "socketDir" "uvolMountBroker.socketDir" "stateDir" "uvolMountBroker.stateDir" "nodeCacheDir" "uvolMountBroker.nodeCache.hostPath" "blockAllow" "uvolMountBroker.block.allow" "blockFreezeMax" "uvolMountBroker.block.freezeMax" "metricsScope" "uvolMountBroker.metricsScope" "profilerPort" "uvolMountBroker.profilerPort") $switch -}}

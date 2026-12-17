@@ -542,6 +542,22 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertIsNone(
             find(render({"gpuFaultWatcher": {"enabled": False}}), "DaemonSet", "union-node-agent")
         )
+        # A quoted "false" is truthy, so it is refused too.
+        stderr = render({"gpuFaultWatcher": {"enabled": "false"}}, success=False)
+        self.assertIn("gpuFaultWatcher.enabled must be a YAML boolean", stderr)
+
+    def test_unset_watcher_settings_fail_with_the_upgrade_fix(self):
+        # helm upgrade --reuse-values from a release without these keys leaves them out.
+        for settings, path in (
+            (None, "metricsPort"),
+            ({"config": None}, "config.kmsgPath"),
+            ({"metricsPort": None}, "metricsPort"),
+            ({"priorityClass": None}, "priorityClass.value"),
+        ):
+            with self.subTest(settings=settings):
+                stderr = render({**WATCHER, "gpuFaultWatcher": settings}, success=False)
+                self.assertIn(f"gpuFaultWatcher.{path} is unset", stderr)
+                self.assertIn("--reset-then-reuse-values", stderr)
 
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
@@ -920,7 +936,10 @@ class NodeAgentTest(unittest.TestCase):
                     self.assertEqual(security["runAsUser"], 0)
                     self.assertNotIn("runAsNonRoot", security)
                 else:
+                    # The restricted Pod Security level.
                     self.assertIs(security["runAsNonRoot"], True)
+                    self.assertIs(security["allowPrivilegeEscalation"], False)
+                    self.assertEqual(security["capabilities"], {"drop": ["ALL"]})
                     for context in (security, pod.get("securityContext", {})):
                         self.assertNotIn("runAsUser", context)
                 if set(components) == {"readiness"}:
@@ -999,6 +1018,24 @@ class NodeAgentTest(unittest.TestCase):
                 "uvolMountBroker.socketDir must be an absolute directory",
             ),
             (
+                agent("broker", uvolMountBroker={"enabled": False, "socketDir": "/"}),
+                "uvolMountBroker.socketDir must be an absolute directory",
+            ),
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "stateDir": "/"}),
+                "uvolMountBroker.stateDir must be an absolute directory",
+            ),
+            (
+                agent(
+                    "broker",
+                    uvolMountBroker={
+                        "enabled": False,
+                        "nodeCache": {"enabled": True, "hostPath": "/"},
+                    },
+                ),
+                "uvolMountBroker.nodeCache.hostPath must be an absolute directory",
+            ),
+            (
                 agent(
                     "broker",
                     unionNodeAgent={
@@ -1037,6 +1074,12 @@ class NodeAgentTest(unittest.TestCase):
         }
         for values, expected in (
             (agent("readiness", **shared), "the operator proxy also run as union-node-agent"),
+            # The broker alone calls no API, but it still creates the account.
+            (agent("broker", **shared), "the operator proxy also run as union-node-agent"),
+            (
+                agent("gpuFaultWatcher", singleNamespace=True, **shared),
+                "the operator proxy also run as union-node-agent",
+            ),
             (
                 agent(
                     "readiness",
@@ -1089,8 +1132,6 @@ class NodeAgentTest(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))
-        # The broker alone never calls the API, so no grant is at stake.
-        self.assertIsNotNone(render(agent("broker", **shared)))
 
     def test_readiness_may_not_wait_for_the_moved_broker(self):
         wait = {
@@ -1483,6 +1524,51 @@ class GpuQuarantineTest(unittest.TestCase):
                 "monitoring.prometheusOperator",
             ),
             # Names that the subcharts generate count too.
+            (
+                {
+                    "prometheus": {
+                        "alertmanager": {
+                            "enabled": True,
+                            "serviceAccount": {"create": False, "name": "operator-system"},
+                        }
+                    }
+                },
+                "prometheus.alertmanager",
+            ),
+            (
+                {
+                    "prometheus": {
+                        "prometheus-pushgateway": {
+                            "enabled": True,
+                            "serviceAccount": {"create": False, "name": "operator-system"},
+                        }
+                    }
+                },
+                "prometheus.prometheus-pushgateway",
+            ),
+            (
+                {
+                    "prometheus": {
+                        "prometheus-node-exporter": {
+                            "enabled": True,
+                            "fullnameOverride": "operator-system",
+                        }
+                    }
+                },
+                "prometheus.prometheus-node-exporter",
+            ),
+            ({"opencost": {"enabled": True, "fullnameOverride": "operator-system"}}, "opencost"),
+            (
+                {
+                    "monitoring": {"enabled": True},
+                    "operator": {"serviceAccount": {"name": "gpu-test-grafana-test"}},
+                },
+                "the monitoring.grafana test pod",
+            ),
+            (
+                {"additionalPodSpec": {"serviceAccountName": "operator-system"}},
+                "additionalPodSpec, on every Union pod,",
+            ),
             (
                 {
                     "metrics-server": {"enabled": True},
