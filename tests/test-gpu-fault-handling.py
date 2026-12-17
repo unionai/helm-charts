@@ -1079,6 +1079,10 @@ class NodeAgentTest(unittest.TestCase):
             ),
             # The standalone broker has the same host directories.
             (
+                {"uvolMountBroker": {"enabled": True, "stateDir": "/var/lib/kubelet/uvol"}},
+                "the union-uvol-broker mount /var/lib/kubelet/uvol is inside its Bidirectional mount",
+            ),
+            (
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/"}},
                 "uvolMountBroker.stateDir must be an absolute directory",
             ),
