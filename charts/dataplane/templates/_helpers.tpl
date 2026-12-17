@@ -597,8 +597,8 @@ releases reject the gpuQuarantine config section.
 The chart workloads that run as the operator's service account, as a comma-separated
 list, or "" when there are none. Without commonServiceAccount each workload has its own
 account, but a name in the values can still make two of them the same: the proxy, the
-node observer and BuildKit take theirs from the values, and so does the operator. Each
-workload counts only when it renders.
+node observer, BuildKit, Fluent Bit and the subcharts take theirs from the values, and so
+does the operator. Each workload counts only when it renders.
 */}}
 {{- define "gpuQuarantine.operatorAccountSharers" -}}
 {{- $operator := include "operator.serviceAccountName" . -}}
@@ -636,6 +636,26 @@ workload counts only when it renders.
 {{- if include "serving.useVendoredGateway" . -}}
 {{- range $component := list "controller" "webhook" "autoscaler" "activator" "kourier" -}}
 {{- $accounts = append $accounts (dict "name" (printf "the knative %s" $component) "sa" (include (printf "knative.%s.serviceAccountName" $component) $)) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.fluentbit.enabled -}}
+{{- $accounts = append $accounts (dict "name" "Fluent Bit" "sa" (include "fluentbit.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.prometheus.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
+{{- range $sub := list "kube-state-metrics" "prometheus-node-exporter" -}}
+{{- with ((index $.Values.prometheus $sub | default dict).serviceAccount | default dict).name -}}
+{{- $accounts = append $accounts (dict "name" (printf "prometheus.%s" $sub) "sa" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* Other subcharts take an account name from the values only when it is set. */ -}}
+{{- range $sub := list "dcgm-exporter" "opencost" "metrics-server" "ingress-nginx" -}}
+{{- $values := index $.Values $sub | default dict -}}
+{{- if $values.enabled -}}
+{{- with ($values.serviceAccount | default dict).name -}}
+{{- $accounts = append $accounts (dict "name" $sub "sa" .) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $names := list -}}
@@ -2013,6 +2033,15 @@ Returns the legacy webhook cleanup Job service account name, using the common SA
 {{- else -}}
 flyte-webhook-cleanup
 {{- end -}}
+{{- end -}}
+
+{{/*
+The service account the Prometheus server subchart runs as. templates/prometheus/rbac.yaml
+binds it, and the quarantine guard compares it with the operator's account.
+*/}}
+{{- define "prometheus.serverServiceAccountName" -}}
+{{- $prom := .Values.prometheus -}}
+{{- default ($prom.server.fullnameOverride | trunc 63 | trimSuffix "-") ((($prom.serviceAccounts).server).name) -}}
 {{- end -}}
 
 {{/*

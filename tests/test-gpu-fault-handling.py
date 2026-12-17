@@ -885,6 +885,65 @@ class NodeAgentTest(unittest.TestCase):
         self.assertNotIn("livenessProbe", mixed["containers"][0])
         self.assertEqual(mixed["containers"][0]["readinessProbe"]["httpGet"]["port"], "metrics")
 
+    def test_more_invalid_shapes_fail(self):
+        for values, expected in (
+            # A typo must not turn a watcher-only agent into a mixed one on CPU nodes.
+            (
+                {
+                    "unionNodeAgent": {
+                        **AGENT,
+                        "components": {**AGENT["components"], "borker": {"enabled": True}},
+                    }
+                },
+                "unionNodeAgent.components.borker is not a component",
+            ),
+            (
+                agent("broker", "gpuFaultWatcher", gpuFaultWatcher={"metricsPort": 10254}),
+                "uvolMountBroker.profilerPort and gpuFaultWatcher.metricsPort are both 10254",
+            ),
+            (
+                agent(
+                    "broker",
+                    unionNodeAgent={
+                        **agent("broker")["unionNodeAgent"],
+                        "nodeSelector": {"kubernetes.io/os": "windows"},
+                    },
+                ),
+                "unionNodeAgent.nodeSelector sets kubernetes.io/os",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, render(values, success=False))
+
+    def test_readiness_may_not_wait_for_the_moved_broker(self):
+        wait = {
+            "criticalDaemonSets": [
+                {"name": "union-uvol-broker", "namespace": "{{ .Release.Namespace }}"}
+            ]
+        }
+        for values in (
+            agent("readiness", "broker", nodeobserver={"config": wait}),
+            agent("broker", nodeobserver={"enabled": True, "config": wait}),
+        ):
+            with self.subTest(values=values):
+                self.assertIn("lists union-uvol-broker", render(values, success=False))
+        # The standalone broker still exists, so the wait stays valid there.
+        self.assertIsNotNone(render(agent("readiness", nodeobserver={"config": wait})))
+
+    def test_shapes_without_the_watcher_ignore_its_settings(self):
+        for components in (("broker",), ("readiness",)):
+            with self.subTest(components=components):
+                docs = render(agent(*components, gpuFaultWatcher=None))
+                self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
+        docs = render(agent("broker", gpuFaultWatcher={"config": {"metricsBindAddress": ":1"}}))
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
+
+    def test_node_selector_is_one_map_with_linux(self):
+        values = agent("broker")
+        values["unionNodeAgent"]["nodeSelector"] = {"kubernetes.io/os": "linux", "pool": "a"}
+        pod = agent_pod(render(values))
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/os": "linux", "pool": "a"})
+
     def test_component_label_is_one_the_operator_knows(self):
         # The operator has no id for the agent, so it reports the main component.
         for components, expected in (
@@ -1072,6 +1131,23 @@ class GpuQuarantineTest(unittest.TestCase):
             with self.subTest(workload=workload):
                 stderr = render({**QUARANTINE, **extra}, success=False)
                 self.assertIn("config.gpuQuarantine.enabled needs the operator on its own", stderr)
+                self.assertIn(workload, stderr)
+        for extra, workload in (
+            (
+                {"fluentbit": {"enabled": True, "serviceAccount": {"name": "operator-system"}}},
+                "Fluent Bit",
+            ),
+            (
+                {"prometheus": {"serviceAccounts": {"server": {"name": "operator-system"}}}},
+                "the Prometheus server",
+            ),
+            (
+                {"opencost": {"enabled": True, "serviceAccount": {"name": "operator-system"}}},
+                "opencost",
+            ),
+        ):
+            with self.subTest(workload=workload):
+                stderr = render({**QUARANTINE, **extra}, success=False)
                 self.assertIn(workload, stderr)
         # A proxy account with a name of its own passes.
         self.assertIsNotNone(

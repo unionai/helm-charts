@@ -30,6 +30,11 @@ when the agent is off, so a quoted value fails before anyone turns the agent on.
 {{- if and $switch (include "nodeAgent.enabled" .ctx) }}true{{ end -}}
 {{- end -}}
 
+{{- /* The components the agent runs. nodeAgent.validate refuses any other name. */}}
+{{- define "nodeAgent.componentNames" -}}
+readiness broker gpuFaultWatcher
+{{- end -}}
+
 {{- define "nodeAgent.readiness.enabled" -}}
 {{- include "nodeAgent.componentEnabled" (dict "ctx" . "name" "readiness") -}}
 {{- end -}}
@@ -46,12 +51,12 @@ when the agent is off, so a quoted value fails before anyone turns the agent on.
 {{- /*
 "true" when the GPU watcher is the only component. The pod is then the watcher in all
 but name, and it takes the watcher's placement, priority class, resources, probes and
-rolling update budget. Every other component counts, also one added later.
+rolling update budget. Every other component that the agent runs counts.
 */}}
 {{- define "nodeAgent.gpuFaultWatcherOnly" -}}
 {{- if include "gpuFaultWatcher.enabled" . -}}
 {{- $others := false -}}
-{{- range $name, $component := (.Values.unionNodeAgent.components | default dict) -}}
+{{- range $name := include "nodeAgent.componentNames" . | splitList " " -}}
 {{- if and (ne $name "gpuFaultWatcher") (include "nodeAgent.componentEnabled" (dict "ctx" $ "name" $name)) -}}
 {{- $others = true -}}
 {{- end -}}
@@ -78,7 +83,11 @@ The render checks, run once from the DaemonSet:
 - Each component switch is a YAML boolean, also with the agent off.
 - gpuFaultWatcher.enabled is the switch of the standalone watcher, which the chart no
   longer has. A value that turns it on fails with the new switches spelled out.
+- A component name the agent does not run fails, so a typo does not change the shape.
 - The agent with no component would crash at start.
+- The broker and the watcher share the pod network, so their ports must differ.
+- With the broker in the agent, the readiness list may not wait for union-uvol-broker,
+  which no longer exists.
 - A component that is on in both shapes fails. Two brokers on one node rebind the same
   kubelet CSI socket and write the same journal. Two readiness components race to
   remove the same taint.
@@ -86,8 +95,14 @@ The render checks, run once from the DaemonSet:
   are not SemVer 2.0.0, such as a commit SHA, are not checked.
 */}}
 {{- define "nodeAgent.validate" -}}
-{{- range $name := list "readiness" "broker" "gpuFaultWatcher" -}}
+{{- $known := include "nodeAgent.componentNames" . | splitList " " -}}
+{{- range $name := $known -}}
 {{- $_ := include "nodeAgent.componentEnabled" (dict "ctx" $ "name" $name) -}}
+{{- end -}}
+{{- range $name, $_ := (.Values.unionNodeAgent | default dict).components | default dict -}}
+{{- if not (has $name $known) -}}
+{{- fail (printf "unionNodeAgent.components.%s is not a component of the Union node agent. The components are %s." $name (join ", " $known)) -}}
+{{- end -}}
 {{- end -}}
 {{- $legacy := (.Values.gpuFaultWatcher | default dict).enabled -}}
 {{- if include "nodeAgent.bool" (dict "value" $legacy "key" "gpuFaultWatcher.enabled") -}}
@@ -98,7 +113,17 @@ The render checks, run once from the DaemonSet:
 {{- fail "unionNodeAgent.enabled is true but no component is. The agent does not start with nothing to run: set at least one of unionNodeAgent.components.readiness.enabled, unionNodeAgent.components.broker.enabled or unionNodeAgent.components.gpuFaultWatcher.enabled, or set unionNodeAgent.enabled to false." -}}
 {{- end -}}
 {{- if and (include "nodeAgent.broker.enabled" .) .Values.uvolMountBroker.enabled -}}
-{{- fail "uvolMountBroker.enabled and unionNodeAgent.components.broker.enabled are both true. Two brokers on one node rebind the same kubelet CSI socket and write the same journal, which breaks the Volumes mounted through them. Set uvolMountBroker.enabled to false, after you drain volume-using task pods from the nodes." -}}
+{{- fail "uvolMountBroker.enabled and unionNodeAgent.components.broker.enabled are both true. Two brokers on one node rebind the same kubelet CSI socket and write the same journal, which breaks the Volumes mounted through them. Move the broker in two upgrades: drain the task pods that use Volumes, set uvolMountBroker.enabled to false and wait until no union-uvol-broker pod is left, then turn the broker component on (README, Union node agent)." -}}
+{{- end -}}
+{{- if and (include "nodeAgent.broker.enabled" .) (include "gpuFaultWatcher.enabled" .) (eq (int .Values.uvolMountBroker.profilerPort) (int .Values.gpuFaultWatcher.metricsPort)) -}}
+{{- fail (printf "uvolMountBroker.profilerPort and gpuFaultWatcher.metricsPort are both %d. The broker and the watcher share the pod network of the agent, so they need different ports." (int .Values.gpuFaultWatcher.metricsPort)) -}}
+{{- end -}}
+{{- if and (include "nodeAgent.broker.enabled" .) (or (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled) -}}
+{{- range (fromYaml (tpl (toYaml (.Values.nodeobserver.config | default dict)) $)).criticalDaemonSets -}}
+{{- if and (eq (toString .name) "union-uvol-broker") (eq (toString .namespace) $.Release.Namespace) -}}
+{{- fail (printf "nodeobserver.config.criticalDaemonSets lists union-uvol-broker in %s, but the broker runs in the Union node agent, so that DaemonSet does not exist and new nodes would keep their startup taint. List union-node-agent instead." $.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if and (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled -}}
 {{- fail "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true. Set nodeobserver.enabled to false: the readiness component replaces it and reads nodeobserver.config." -}}

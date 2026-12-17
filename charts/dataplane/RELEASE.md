@@ -24,9 +24,10 @@
   (in place of the `union-uvol-broker` DaemonSet, settings from `uvolMountBroker`) and
   `gpuFaultWatcher`. Each is off by default, and the standalone DaemonSets do not
   change.
-- The render fails when a component and its standalone DaemonSet are both on, so to
-  move the broker into the agent, set `uvolMountBroker.enabled: false` in the same
-  upgrade.
+- The render fails when a component and its standalone DaemonSet are both on. Move
+  the broker in two upgrades: first turn `uvolMountBroker.enabled` off and wait until
+  no `union-uvol-broker` pod is left, then turn the broker component on (README,
+  "Union node agent"). Drain the task pods that use Volumes first.
 - The pod gets only the host access and grants of the components that are on. With
   the broker and the watcher together, the watcher reads the kubelet pod-resources
   socket through the broker's Bidirectional kubelet mount and gets no mount of its

@@ -485,8 +485,22 @@ run three components, each off by default:
 `unionNodeAgent.enabled` turns the agent on and needs at least one component. A
 component and its standalone DaemonSet do not both run: the render fails with both
 `uvolMountBroker.enabled` and the broker component, or with both `nodeobserver.enabled`
-and the readiness component. To move the broker into the agent, set
-`uvolMountBroker.enabled: false` with the broker component in the same upgrade.
+and the readiness component.
+
+Move the broker in two upgrades, so that the old and the new broker never run on a node
+at the same time. They use the same kubelet CSI socket and journal, and in one upgrade
+the new pods can start before the old ones exit.
+
+1. Drain the task pods that use Volumes, or wait until none run.
+2. Upgrade with `uvolMountBroker.enabled: false` and the broker component still off.
+   Wait until no `union-uvol-broker` pod is left.
+3. Upgrade with `unionNodeAgent.components.broker.enabled: true`. Check that every
+   `union-node-agent` pod is ready before you start Volume workloads again.
+
+To move the broker back, do the same steps in the other direction. If readiness waits
+for the broker (`nodeobserver.config.criticalDaemonSets`), list `union-node-agent` in
+place of `union-uvol-broker`. The render fails when the list still names
+`union-uvol-broker` and the broker runs in the agent.
 
 ```yaml
 unionNodeAgent:

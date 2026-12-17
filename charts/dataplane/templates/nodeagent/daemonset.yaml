@@ -88,7 +88,11 @@ spec:
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: {{ ternary .Values.gpuFaultWatcher.maxUnavailable .Values.unionNodeAgent.maxUnavailable (not (empty $watcherOnly)) }}
+      {{- if $watcherOnly }}
+      maxUnavailable: {{ .Values.gpuFaultWatcher.maxUnavailable }}
+      {{- else }}
+      maxUnavailable: {{ .Values.unionNodeAgent.maxUnavailable }}
+      {{- end }}
   template:
     metadata:
       annotations:
@@ -146,11 +150,13 @@ spec:
       tolerations:
         {{- toYaml .Values.gpuFaultWatcher.tolerations | nindent 8 }}
       {{- else }}
+      {{- $nodeSelector := .Values.unionNodeAgent.nodeSelector | default dict }}
+      {{- $os := index $nodeSelector "kubernetes.io/os" }}
+      {{- if and $os (ne (toString $os) "linux") }}
+      {{- fail (printf "unionNodeAgent.nodeSelector sets kubernetes.io/os to %q: the agent runs only on Linux nodes. Remove the key or set it to linux." (toString $os)) }}
+      {{- end }}
       nodeSelector:
-        kubernetes.io/os: linux
-        {{- with .Values.unionNodeAgent.nodeSelector }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+        {{- toYaml (merge (dict "kubernetes.io/os" "linux") (omit $nodeSelector "kubernetes.io/os")) | nindent 8 }}
       {{- with .Values.unionNodeAgent.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}

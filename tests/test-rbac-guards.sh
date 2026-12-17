@@ -2513,6 +2513,11 @@ union-node-bootstrap-cluster-write unpinned-write core nodes update
 union-node-agent-cluster-read read core nodes get
 union-node-agent-cluster-read read core pods list,watch
 union-node-agent-cluster-write unpinned-write core nodes/status patch
+# Node readiness in the Union node agent, with
+# unionNodeAgent.components.readiness.enabled: the grants of union-nodeobserver above,
+# on the agent's roles.
+union-node-agent-cluster-read read core pods list
+union-node-agent-cluster-write unpinned-write core nodes update
 
 dataplane-nginx-ingressclass read networking.k8s.io ingressclasses get,list,watch
 
@@ -2623,6 +2628,17 @@ if render "${max_features[@]}" --set zero_trust.enabled=true --set knative-opera
 else
   checks=$((checks + 1)); failures=$((failures + 1))
   echo "  FAILED   the max-features zero-trust render with app serving: $(grep -o 'Error:.*' "${MAX_ZT_APPS}" | head -c 300)"
+fi
+# The node agent with every component, in place of the standalone observer and broker.
+MAX_AGENT="${WORK_DIR}/max-node-agent.yaml"
+if render "${max_features[@]}" --set zero_trust.enabled=false \
+    --set nodeobserver.enabled=false --set uvolMountBroker.enabled=false \
+    --set unionNodeAgent.components.readiness.enabled=true \
+    --set unionNodeAgent.components.broker.enabled=true >"${MAX_AGENT}" 2>&1; then
+  scope_renders+=(--render "every component, readiness and the broker in the node agent=${MAX_AGENT}")
+else
+  checks=$((checks + 1)); failures=$((failures + 1))
+  echo "  FAILED   the max-features render with the full node agent: $(grep -o 'Error:.*' "${MAX_AGENT}" | head -c 300)"
 fi
 
 audit_status=0
