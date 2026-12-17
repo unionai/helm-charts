@@ -1,0 +1,184 @@
+{{- /*
+The Union node agent: one DaemonSet whose `nodeagent run` process runs the node
+components that the values turn on. The helpers return "true" or "", so call them
+with include.
+*/}}
+
+{{- /*
+A component switch must be a YAML boolean. A quoted "false" is truthy whatever it
+says, so a string fails. A missing value reads as off.
+*/}}
+{{- define "nodeAgent.bool" -}}
+{{- $value := .value -}}
+{{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) -}}
+{{- fail (printf "%s must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it." .key (toString $value)) -}}
+{{- end -}}
+{{- if $value }}true{{ end -}}
+{{- end -}}
+
+{{- define "nodeAgent.enabled" -}}
+{{- include "nodeAgent.bool" (dict "value" (.Values.unionNodeAgent | default dict).enabled "key" "unionNodeAgent.enabled") -}}
+{{- end -}}
+
+{{- /*
+A component runs only when the agent runs. Each switch is still checked for its type
+when the agent is off, so a quoted value fails before anyone turns the agent on.
+*/}}
+{{- define "nodeAgent.componentEnabled" -}}
+{{- $components := (.ctx.Values.unionNodeAgent | default dict).components | default dict -}}
+{{- $switch := include "nodeAgent.bool" (dict "value" (index $components .name | default dict).enabled "key" (printf "unionNodeAgent.components.%s.enabled" .name)) -}}
+{{- if and $switch (include "nodeAgent.enabled" .ctx) }}true{{ end -}}
+{{- end -}}
+
+{{- define "nodeAgent.readiness.enabled" -}}
+{{- include "nodeAgent.componentEnabled" (dict "ctx" . "name" "readiness") -}}
+{{- end -}}
+
+{{- define "nodeAgent.broker.enabled" -}}
+{{- include "nodeAgent.componentEnabled" (dict "ctx" . "name" "broker") -}}
+{{- end -}}
+
+{{- /* "true" when the broker runs in either shape, for the objects both shapes need. */}}
+{{- define "uvolBroker.runs" -}}
+{{- if or .Values.uvolMountBroker.enabled (include "nodeAgent.broker.enabled" .) }}true{{ end -}}
+{{- end -}}
+
+{{- /*
+"true" when the GPU watcher is the only component. The pod is then the watcher in all
+but name, and it takes the watcher's placement, priority class, resources, probes and
+rolling update budget. Every other component counts, also one added later.
+*/}}
+{{- define "nodeAgent.gpuFaultWatcherOnly" -}}
+{{- if include "gpuFaultWatcher.enabled" . -}}
+{{- $others := false -}}
+{{- range $name, $component := (.Values.unionNodeAgent.components | default dict) -}}
+{{- if and (ne $name "gpuFaultWatcher") (include "nodeAgent.componentEnabled" (dict "ctx" $ "name" $name)) -}}
+{{- $others = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $others }}true{{ end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* "true" when a component of the agent calls the Kubernetes API. The broker does not. */}}
+{{- define "nodeAgent.usesAPI" -}}
+{{- if or (include "nodeAgent.readiness.enabled" .) (include "gpuFaultWatcher.enabled" .) }}true{{ end -}}
+{{- end -}}
+
+{{- /*
+The first union release whose image runs the agent with `nodeagent run` and one
+config file with a section for each component.
+*/}}
+{{- define "nodeAgent.minVersion" -}}
+2026.10.0
+{{- end -}}
+
+{{- /*
+The render checks, run once from the DaemonSet:
+- Each component switch is a YAML boolean, also with the agent off.
+- gpuFaultWatcher.enabled is the switch of the standalone watcher, which the chart no
+  longer has. A value that turns it on fails with the new switches spelled out.
+- The agent with no component would crash at start.
+- A component that is on in both shapes fails. Two brokers on one node rebind the same
+  kubelet CSI socket and write the same journal. Two readiness components race to
+  remove the same taint.
+- An image release older than nodeAgent.minVersion has no `nodeagent run`. Tags that
+  are not SemVer 2.0.0, such as a commit SHA, are not checked.
+*/}}
+{{- define "nodeAgent.validate" -}}
+{{- range $name := list "readiness" "broker" "gpuFaultWatcher" -}}
+{{- $_ := include "nodeAgent.componentEnabled" (dict "ctx" $ "name" $name) -}}
+{{- end -}}
+{{- $legacy := (.Values.gpuFaultWatcher | default dict).enabled -}}
+{{- if include "nodeAgent.bool" (dict "value" $legacy "key" "gpuFaultWatcher.enabled") -}}
+{{- fail "gpuFaultWatcher.enabled is not supported: the GPU fault watcher runs as a component of the Union node agent. Remove gpuFaultWatcher.enabled and set unionNodeAgent.enabled and unionNodeAgent.components.gpuFaultWatcher.enabled to true. The other gpuFaultWatcher settings still configure the watcher." -}}
+{{- end -}}
+{{- if include "nodeAgent.enabled" . -}}
+{{- if not (or (include "nodeAgent.readiness.enabled" .) (include "nodeAgent.broker.enabled" .) (include "gpuFaultWatcher.enabled" .)) -}}
+{{- fail "unionNodeAgent.enabled is true but no component is. The agent does not start with nothing to run: set at least one of unionNodeAgent.components.readiness.enabled, unionNodeAgent.components.broker.enabled or unionNodeAgent.components.gpuFaultWatcher.enabled, or set unionNodeAgent.enabled to false." -}}
+{{- end -}}
+{{- if and (include "nodeAgent.broker.enabled" .) .Values.uvolMountBroker.enabled -}}
+{{- fail "uvolMountBroker.enabled and unionNodeAgent.components.broker.enabled are both true. Two brokers on one node rebind the same kubelet CSI socket and write the same journal, which breaks the Volumes mounted through them. Set uvolMountBroker.enabled to false, after you drain volume-using task pods from the nodes." -}}
+{{- end -}}
+{{- if and (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled -}}
+{{- fail "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true. Set nodeobserver.enabled to false: the readiness component replaces it and reads nodeobserver.config." -}}
+{{- end -}}
+{{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
+{{- $minimum := include "nodeAgent.minVersion" . -}}
+{{- $number := `(0|[1-9][0-9]*)` -}}
+{{- $identifier := `(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)` -}}
+{{- $release := printf `^v?%s\.%s\.%s(-%s(\.%s)*)?$` $number $number $number $identifier $identifier -}}
+{{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" $minimum) $tag) -}}
+{{- fail (printf "unionNodeAgent.enabled needs union image %s or later: image %s has no `nodeagent run`. Set image.union.tag to a newer release." $minimum $tag) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "nodeAgent.selectorLabels" -}}
+app.kubernetes.io/name: union-node-agent
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "nodeAgent.labels" -}}
+{{- include "nodeAgent.selectorLabels" . }}
+platform.union.ai/service-group: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- /* The agent's priority class when another component runs next to the watcher, or no watcher runs. */}}
+{{- define "nodeAgent.priorityClassName" -}}
+{{- .Values.unionNodeAgent.priorityClassName | default (printf "%s-union-node-agent" .Release.Namespace | lower) -}}
+{{- end -}}
+
+{{- /*
+The host directory that holds kubelet's pod-resources socket. The kubelet recreates
+the socket, so the watcher reaches it through its directory. The directory is mounted
+into a privileged pod, so it must be absolute and not the node's root.
+*/}}
+{{- define "nodeAgent.podResourcesDir" -}}
+{{- $socket := .Values.gpuFaultWatcher.config.podResourcesSocket -}}
+{{- $dir := $socket | trimPrefix "unix://" | dir -}}
+{{- if or (not (hasPrefix "/" $dir)) (eq $dir "/") -}}
+{{- fail (printf "gpuFaultWatcher.config.podResourcesSocket must be an absolute path to a socket inside a directory on the node, since that directory is mounted into a privileged pod; got %q" $socket) -}}
+{{- end -}}
+{{- $dir -}}
+{{- end -}}
+
+{{- /*
+"true" when the watcher needs its own pod-resources mount. It does not when the
+broker in the same container already mounts the kubelet directory that holds the
+socket. That mount is Bidirectional, so a second mount nested in it propagates back
+to the host and is copied onto every earlier copy on each container start (1, 3, 7,
+15 and so on). On a dogfood node this reached 32767 stacked mounts and stopped
+containerd from starting containers. The watcher reaches the socket at the same path
+through the broker's mount.
+*/}}
+{{- define "nodeAgent.podResourcesMount" -}}
+{{- if include "gpuFaultWatcher.enabled" . -}}
+{{- $dir := include "nodeAgent.podResourcesDir" . -}}
+{{- $kubeletDir := .Values.uvolMountBroker.kubeletDir | clean | trimSuffix "/" -}}
+{{- if not (and (include "nodeAgent.broker.enabled" .) (or (eq $dir $kubeletDir) (hasPrefix (printf "%s/" $kubeletDir) $dir))) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+The host directory where the watcher keeps its place in the kernel log. The default
+is one directory for each release namespace, so two releases that watch the same
+node never share a checkpoint. An explicit gpuFaultWatcher.config.stateDir is used as
+it is. It is the one read-write host mount of the watcher, in a privileged pod, so it
+must be absolute and not the node's root. It must also not be under the broker's
+Bidirectional kubelet mount, for the reason in nodeAgent.podResourcesMount.
+*/}}
+{{- define "gpuFaultWatcher.stateDir" -}}
+{{- $stateDir := .Values.gpuFaultWatcher.config.stateDir | default (printf "/var/lib/union/gpufaultwatcher/%s" .Release.Namespace) -}}
+{{- if or (not (hasPrefix "/" $stateDir)) (eq (clean $stateDir) "/") -}}
+{{- fail (printf "gpuFaultWatcher.config.stateDir must be an absolute directory on the node other than its root, since it is mounted read-write into a privileged pod; got %q" $stateDir) -}}
+{{- end -}}
+{{- $kubeletDir := .Values.uvolMountBroker.kubeletDir | clean | trimSuffix "/" -}}
+{{- if and (include "nodeAgent.broker.enabled" .) (or (eq (clean $stateDir) $kubeletDir) (hasPrefix (printf "%s/" $kubeletDir) (clean $stateDir))) -}}
+{{- fail (printf "gpuFaultWatcher.config.stateDir %q is inside uvolMountBroker.kubeletDir %q. With the broker in the same agent that directory is a Bidirectional mount, and a mount nested in it doubles on the host on every restart. Choose a directory outside it." $stateDir .Values.uvolMountBroker.kubeletDir) -}}
+{{- end -}}
+{{- clean $stateDir -}}
+{{- end -}}

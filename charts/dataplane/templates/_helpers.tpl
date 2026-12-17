@@ -489,33 +489,31 @@ An empty or null operator override reads as no override, as in that helper.
 {{- end -}}
 
 {{/*
-"true" when the GPU fault watcher renders. The watcher is a privileged DaemonSet in the
-host PID namespace that reads the pods on its node and writes the status of its node.
+"true" when the GPU fault watcher runs: as the gpuFaultWatcher component of the Union
+node agent (unionNodeAgent.enabled and unionNodeAgent.components.gpuFaultWatcher.enabled).
+The watcher runs privileged in the host PID namespace, reads the pods on its node and
+writes the status of its node.
 These are cluster-scoped grants, so the render fails with disableClusterPermissions,
 set in config.operator or in config.configOverrides.operator.
 In singleNamespace mode (low_privilege is the older name) the watcher gets only the
-narrow grants that gpufaultwatcher/serviceaccount.yaml declares. The render then also
+narrow grants that nodeagent/serviceaccount.yaml declares. The render then also
 fails with restrictNodeWrites false, because the admission policies are what hold the
 node status and event writes to the node of the watcher. For the same reason it fails
 on a cluster that does not serve ValidatingAdmissionPolicy.
-enabled must be a YAML boolean, since a quoted "false" is truthy. A missing
-gpuFaultWatcher map, as after helm upgrade --reuse-values from an older chart, reads
-as off.
+The switches must be YAML booleans, since a quoted "false" is truthy. A missing
+unionNodeAgent map, as after helm upgrade --reuse-values from an older chart, reads as
+off.
 */}}
 {{- define "gpuFaultWatcher.enabled" -}}
-{{- $enabled := (.Values.gpuFaultWatcher | default dict).enabled -}}
-{{- if not (or (kindIs "invalid" $enabled) (kindIs "bool" $enabled)) -}}
-{{- fail (printf "gpuFaultWatcher.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than deploy the watcher." (toString $enabled)) -}}
-{{- end -}}
-{{- if $enabled -}}
+{{- if include "nodeAgent.componentEnabled" (dict "ctx" . "name" "gpuFaultWatcher") -}}
 {{- if include "gpu.clusterPermissionsDisabled" . -}}
-{{- fail "gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave gpuFaultWatcher.enabled false" -}}
+{{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
 {{- end -}}
 {{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.restrictNodeWrites" .)) -}}
-{{- fail "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace. In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node. Leave restrictNodeWrites true, set singleNamespace to false, or leave gpuFaultWatcher.enabled false" -}}
+{{- fail "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace. In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node. Leave restrictNodeWrites true, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
 {{- end -}}
 {{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.admissionPolicyAPI" .)) -}}
-{{- fail "gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30 and later). In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node, and RBAC alone cannot do that. Use a cluster that serves the API, set singleNamespace to false, or leave gpuFaultWatcher.enabled false. An offline helm template needs --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
+{{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30 and later). In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node, and RBAC alone cannot do that. Use a cluster that serves the API, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false. An offline helm template needs --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
 {{- end -}}
 true
 {{- end -}}
@@ -586,15 +584,6 @@ two namespaces.
 {{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Namespace | lower) -}}
 {{- end -}}
 
-{{/*
-The host directory where the watcher keeps its place in the kernel log. The default
-is one directory for each release namespace, so two releases that watch the same
-node never share a checkpoint. An explicit gpuFaultWatcher.config.stateDir is used
-as it is.
-*/}}
-{{- define "gpuFaultWatcher.stateDir" -}}
-{{- .Values.gpuFaultWatcher.config.stateDir | default (printf "/var/lib/union/gpufaultwatcher/%s" .Release.Namespace) -}}
-{{- end -}}
 
 {{/*
 The first union release whose operator has the GPU quarantine controller. Earlier
@@ -602,6 +591,60 @@ releases reject the gpuQuarantine config section.
 */}}
 {{- define "gpuQuarantine.minOperatorVersion" -}}
 2026.12.3
+{{- end -}}
+
+{{/*
+The chart workloads that run as the operator's service account, as a comma-separated
+list, or "" when there are none. Without commonServiceAccount each workload has its own
+account, but a name in the values can still make two of them the same: the proxy, the
+node observer and BuildKit take theirs from the values, and so does the operator. Each
+workload counts only when it renders.
+*/}}
+{{- define "gpuQuarantine.operatorAccountSharers" -}}
+{{- $operator := include "operator.serviceAccountName" . -}}
+{{- $accounts := list (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
+{{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
+{{- $accounts = append $accounts (dict "name" "the leaseworker" "sa" (include "leaseworker.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.flytepropellerwebhook.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the webhook" "sa" (include "webhook.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.flytepropeller.enabled -}}
+{{- $accounts = append $accounts (dict "name" "flytepropeller" "sa" (include "flytepropeller.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.nodeobserver.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the node observer" "sa" (include "nodeobserver.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if and .Values.clusterresourcesync.enabled (not (include "singleNamespace" .)) -}}
+{{- $accounts = append $accounts (dict "name" "cluster resource sync" "sa" (include "clusterresourcesync.workloadServiceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.zero_trust.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the dataproxy" "sa" (include "dataproxy.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.flyteconnector.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the flyte connector" "sa" (include "flyteconnector.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if include "imagebuilder.buildkit.enabled" . -}}
+{{- $accounts = append $accounts (dict "name" "BuildKit" "sa" (include "buildkit.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if include "nodeAgent.enabled" . -}}
+{{- $accounts = append $accounts (dict "name" "the Union node agent" "sa" "union-node-agent") -}}
+{{- end -}}
+{{- if .Values.nodeBootstrap.enabled -}}
+{{- $accounts = append $accounts (dict "name" "node-bootstrap" "sa" "union-node-bootstrap") -}}
+{{- end -}}
+{{- if include "serving.useVendoredGateway" . -}}
+{{- range $component := list "controller" "webhook" "autoscaler" "activator" "kourier" -}}
+{{- $accounts = append $accounts (dict "name" (printf "the knative %s" $component) "sa" (include (printf "knative.%s.serviceAccountName" $component) $)) -}}
+{{- end -}}
+{{- end -}}
+{{- $names := list -}}
+{{- range $accounts -}}
+{{- if eq .sa $operator -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- end -}}
+{{- join ", " $names -}}
 {{- end -}}
 
 {{/*
@@ -633,6 +676,10 @@ workload that runs on it.
 {{- end -}}
 {{- if include "useCommonServiceAccount" . -}}
 {{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
+{{- end -}}
+{{- $shared := include "gpuQuarantine.operatorAccountSharers" . -}}
+{{- if $shared -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account, but %s also run as %s. The controller may patch any node, and every workload on that account would get the grant. Give the operator a service account that no other workload uses (operator.serviceAccount.name), or change the account of those workloads." $shared (include "operator.serviceAccountName" .)) -}}
 {{- end -}}
 {{- $tag := .Values.image.union.tag | default .Chart.AppVersion | toString -}}
 {{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}

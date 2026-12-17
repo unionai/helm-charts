@@ -1,0 +1,246 @@
+{{- /*
+union-node-agent: one DaemonSet for the node components that the values turn on.
+
+Privileges are rendered for each component, not as the union of all of them, so a
+component never gets a privilege because it shares a pod with another one:
+  - privileged and runAsUser 0: the broker (Bidirectional mount propagation and
+    /dev/fuse) and the GPU watcher (/dev/kmsg). The runtime's device allowlist denies
+    both devices short of privileged mode, and both are root-owned.
+  - hostPID: the GPU watcher only, to read the cgroup of a faulting process.
+  - readiness alone gets neither, and no host mount.
+The root filesystem is read-only in every shape. Every path the components write is a
+host mount.
+
+Placement: with the broker or readiness, the agent runs where unionNodeAgent places it,
+by default on every node, since a node without the broker fails NodePublish for every
+volume-using task pod. With the GPU watcher alone, it runs where the watcher's affinity
+places it, on GPU nodes only.
+
+Host mounts: no mount may sit inside the broker's Bidirectional kubelet mount. A
+nested mount propagates back to the host and is copied onto every earlier copy on each
+container start. The render fails when one would.
+*/}}
+{{- include "nodeAgent.validate" . }}
+{{- if include "nodeAgent.enabled" . }}
+{{- $broker := include "nodeAgent.broker.enabled" . }}
+{{- $watcher := include "gpuFaultWatcher.enabled" . }}
+{{- $watcherOnly := include "nodeAgent.gpuFaultWatcherOnly" . }}
+{{- $usesAPI := include "nodeAgent.usesAPI" . }}
+{{- $volumes := list (dict "name" "config" "configMap" (dict "name" "union-node-agent")) }}
+{{- $mounts := list (dict "name" "config" "mountPath" "/etc/union") }}
+{{- if $broker }}
+{{- $volumes = append $volumes (dict "name" "kubelet-dir" "hostPath" (dict "path" .Values.uvolMountBroker.kubeletDir "type" "Directory")) }}
+{{- $mounts = append $mounts (dict "name" "kubelet-dir" "mountPath" .Values.uvolMountBroker.kubeletDir "mountPropagation" "Bidirectional") }}
+{{- $volumes = append $volumes (dict "name" "uvol-sockets" "hostPath" (dict "path" .Values.uvolMountBroker.socketDir "type" "DirectoryOrCreate")) }}
+{{- $mounts = append $mounts (dict "name" "uvol-sockets" "mountPath" .Values.uvolMountBroker.socketDir) }}
+{{- $volumes = append $volumes (dict "name" "uvol-state" "hostPath" (dict "path" .Values.uvolMountBroker.stateDir "type" "DirectoryOrCreate")) }}
+{{- $mounts = append $mounts (dict "name" "uvol-state" "mountPath" .Values.uvolMountBroker.stateDir) }}
+{{- $volumes = append $volumes (dict "name" "dev-fuse" "hostPath" (dict "path" "/dev/fuse" "type" "CharDevice")) }}
+{{- $mounts = append $mounts (dict "name" "dev-fuse" "mountPath" "/dev/fuse") }}
+{{- if .Values.uvolMountBroker.nodeCache.enabled }}
+{{- $cache := required "uvolMountBroker.nodeCache.hostPath is required when nodeCache is enabled" .Values.uvolMountBroker.nodeCache.hostPath }}
+{{- $volumes = append $volumes (dict "name" "uvol-node-cache" "hostPath" (dict "path" $cache "type" "DirectoryOrCreate")) }}
+{{- $mounts = append $mounts (dict "name" "uvol-node-cache" "mountPath" $cache) }}
+{{- end }}
+{{- end }}
+{{- if $watcher }}
+{{- $volumes = append $volumes (dict "name" "kmsg" "hostPath" (dict "path" .Values.gpuFaultWatcher.config.kmsgPath "type" "CharDevice")) }}
+{{- $mounts = append $mounts (dict "name" "kmsg" "mountPath" .Values.gpuFaultWatcher.config.kmsgPath "readOnly" true) }}
+{{- if include "nodeAgent.podResourcesMount" . }}
+{{- $podResources := include "nodeAgent.podResourcesDir" . }}
+{{- $volumes = append $volumes (dict "name" "pod-resources" "hostPath" (dict "path" $podResources "type" "Directory")) }}
+{{- $mounts = append $mounts (dict "name" "pod-resources" "mountPath" $podResources "readOnly" true) }}
+{{- end }}
+{{- $stateDir := include "gpuFaultWatcher.stateDir" . }}
+{{- $volumes = append $volumes (dict "name" "gpu-state" "hostPath" (dict "path" $stateDir "type" "DirectoryOrCreate")) }}
+{{- $mounts = append $mounts (dict "name" "gpu-state" "mountPath" $stateDir) }}
+{{- end }}
+{{- range $outer := $mounts }}
+{{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
+{{- $root := $outer.mountPath | clean | trimSuffix "/" }}
+{{- range $inner := $mounts }}
+{{- $path := $inner.mountPath | clean }}
+{{- if and (ne $inner.name $outer.name) (or (eq $path $root) (hasPrefix (printf "%s/" $root) $path)) }}
+{{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: union-node-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nodeAgent.labels" . | nindent 4 }}
+    {{- include "dataplane.componentLabel" "node-agent" | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "nodeAgent.selectorLabels" . | nindent 6 }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ ternary .Values.gpuFaultWatcher.maxUnavailable .Values.unionNodeAgent.maxUnavailable (not (empty $watcherOnly)) }}
+  template:
+    metadata:
+      annotations:
+        # The components read the config once at start.
+        configChecksum: {{ include (print .Template.BasePath "/nodeagent/configmap.yaml") . | sha256sum | trunc 63 | quote }}
+        {{- if $broker }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.uvolMountBroker.profilerPort | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.unionNodeAgent.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if $watcherOnly }}
+        {{- with .Values.gpuFaultWatcher.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- include "global.podAnnotations" . | nindent 8 }}
+      labels:
+        platform.union.ai/zone: "dataplane"
+        {{- with include "global.podLabels" . }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+        {{- include "nodeAgent.selectorLabels" . | nindent 8 }}
+        {{- include "dataplane.componentLabel" "node-agent" | nindent 8 }}
+    spec:
+      serviceAccountName: union-node-agent
+      {{- if not $usesAPI }}
+      # The broker never calls the Kubernetes API, so a broker-only agent has no token.
+      automountServiceAccountToken: false
+      {{- end }}
+      {{- if $watcherOnly }}
+      # The watcher's non-preempting class: on a full node it waits rather than evicting a task.
+      priorityClassName: {{ include "gpuFaultWatcher.priorityClassName" . }}
+      {{- else }}
+      priorityClassName: {{ include "nodeAgent.priorityClassName" . }}
+      {{- end }}
+      {{- with .Values.operator.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $watcher }}
+      # The driver reports the host pid of the faulting process, and the watcher reads
+      # that pid's cgroup to find its pod.
+      hostPID: true
+      {{- end }}
+      {{- if $watcherOnly }}
+      # The image, the host PID namespace and /dev/kmsg are Linux only, and a GPU label
+      # in the affinity, including a custom one, can also match a Windows node.
+      nodeSelector:
+        kubernetes.io/os: linux
+      affinity:
+        {{- toYaml .Values.gpuFaultWatcher.affinity | nindent 8 }}
+      tolerations:
+        {{- toYaml .Values.gpuFaultWatcher.tolerations | nindent 8 }}
+      {{- else }}
+      nodeSelector:
+        kubernetes.io/os: linux
+        {{- with .Values.unionNodeAgent.nodeSelector }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.unionNodeAgent.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      tolerations:
+        {{- toYaml .Values.unionNodeAgent.tolerations | nindent 8 }}
+      {{- end }}
+      volumes:
+        {{- toYaml $volumes | nindent 8 }}
+      containers:
+        - name: union-node-agent
+          image: "{{ tpl .Values.image.union.repository . }}:{{ .Values.image.union.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.union.pullPolicy }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          args:
+            - nodeagent
+            - run
+            - --config
+            - /etc/union/agent.yaml
+          securityContext:
+            {{- if or $broker $watcher }}
+            privileged: true
+            runAsUser: 0
+            {{- end }}
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+          {{- if or $broker $watcher }}
+          ports:
+            {{- if $broker }}
+            - name: metrics
+              containerPort: {{ .Values.uvolMountBroker.profilerPort }}
+              protocol: TCP
+            {{- end }}
+            {{- if $watcher }}
+            - name: gpu-metrics
+              containerPort: {{ .Values.gpuFaultWatcher.metricsPort }}
+              protocol: TCP
+            {{- end }}
+          {{- end }}
+          {{- if $broker }}
+          # Ready means kubelet has acknowledged the CSI registration. An unregistered
+          # driver fails every NodePublish.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
+          {{- end }}
+          {{- if $watcherOnly }}
+          # /healthz is true only while the kernel log reader runs. The startup probe
+          # bounds how long the pod informer may take to sync, so a watcher that never
+          # reaches its reader is restarted rather than reported healthy. Next to
+          # another component there is no liveness probe, so a slow watcher never
+          # restarts a serving broker.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: gpu-metrics
+            periodSeconds: 10
+            failureThreshold: {{ .Values.gpuFaultWatcher.startupFailureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: gpu-metrics
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.gpuFaultWatcher.resources | nindent 12 }}
+          {{- else }}
+          resources:
+            {{- toYaml .Values.unionNodeAgent.resources | nindent 12 }}
+          {{- end }}
+          # Not global.podEnvVars: no component talks to the control plane, and that
+          # block references a secret the agent never reads.
+          env:
+            - name: KUBE_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: LOG_LEVEL
+              value: {{ .Values.logging.level | quote }}
+            {{- if and $watcher (include "singleNamespace" .) }}
+            # In singleNamespace mode the watcher may not write events in default,
+            # where Kubernetes keeps the events of a node. A fault that no pod held is
+            # then only logged. Pod events and GPUXidCritical do not change.
+            - name: GPU_FAULT_WATCHER_NODE_EVENTS
+              value: "false"
+            {{- end }}
+            {{- if $broker }}
+            {{- with .Values.uvolMountBroker.podEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- end }}
+          volumeMounts:
+            {{- toYaml $mounts | nindent 12 }}
+{{- end }}

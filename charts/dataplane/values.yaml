@@ -2295,29 +2295,97 @@ nodeobserver:
   # -- Appends additional volume mounts to the main container's spec. May include template values.
   additionalVolumeMounts: []
 
-# -- GPU fault watcher: a DaemonSet on NVIDIA GPU nodes that reads Xid and SXid faults
-# from the node kernel log, records each as a Warning event on the pods that held the
-# faulting GPU, and sets the node condition GPUXidCritical for a fault the GPU will not
-# recover from. It never cordons or taints; config.gpuQuarantine acts on the condition.
-# See "GPU fault handling" in the chart README.
-gpuFaultWatcher:
-  # -- Deploy the DaemonSet. Only useful on clusters with NVIDIA GPU nodes. The watcher
-  # runs privileged in the host PID namespace. It reads the pods on its node and writes
-  # the status of its node, so the render fails with
-  # config.operator.disableClusterPermissions. With singleNamespace it gets only those
-  # narrow grants and events in the release namespace, records no events on nodes, and
-  # needs restrictNodeWrites and a cluster that serves ValidatingAdmissionPolicy.
+# -- Union node agent: one DaemonSet that runs the node components as parts of one
+# `nodeagent` process (union image 2026.10.0 and later). Its components are node
+# readiness (the job of the nodeobserver DaemonSet), the uvol mount broker (the job of
+# the uvolMountBroker DaemonSet) and the GPU fault watcher, which runs only here. Off
+# by default, and so is each component. To move a component into the agent, turn its
+# standalone DaemonSet off in the same values change: the render fails when a
+# component is on in both shapes, because two brokers on one node rebind the same
+# kubelet CSI socket and write the same journal. Drain volume-using task pods from a
+# node before you move the broker. See "Union node agent" in the chart README.
+unionNodeAgent:
+  # -- Deploy the agent DaemonSet. The render fails when this is true and no component is.
   enabled: false
+  components:
+    readiness:
+      # -- Remove the node's startup taint once the critical DaemonSets are ready.
+      # Reads nodeobserver.config. Replaces nodeobserver.enabled, which must be false.
+      enabled: false
+    broker:
+      # -- The uvol mount broker: a CSI node driver that premounts FUSE channels for
+      # task pods. Reads every other uvolMountBroker setting. Replaces
+      # uvolMountBroker.enabled, which must be false.
+      enabled: false
+    gpuFaultWatcher:
+      # -- The GPU fault watcher, configured by gpuFaultWatcher. As the only component,
+      # the agent runs on GPU nodes only, with the watcher's affinity, tolerations,
+      # priority class, resources and rolling update budget. Next to another
+      # component, the agent keeps its own placement, and every agent pod then gets
+      # hostPID and the /dev/kmsg mount, also on CPU nodes where the watcher stays
+      # idle.
+      enabled: false
+  # -- Existing PriorityClass for the agent. Empty runs it at a class the chart
+  # creates, <release namespace>-union-node-agent. Not used when gpuFaultWatcher is the
+  # only component. Do not use a reserved system class (such as system-node-critical):
+  # GKE admits those outside kube-system only with a ResourceQuota.
+  priorityClassName: ""
+  priorityClass:
+    # -- Value of the chart's class. It schedules the agent ahead of task pods, so a
+    # node's broker is not evicted under the pods that mount Volumes through it.
+    value: 1000000
+  # -- Rolling update budget. The broker is on the task open() path, so a large value
+  # trades mount availability for upgrade speed.
+  maxUnavailable: 25%
+  # -- Additional pod annotations.
+  podAnnotations: {}
+  # -- Annotations on the agent's ServiceAccount.
+  serviceAccountAnnotations: {}
+  # -- Must cover every node a volume-using task pod can land on when the broker runs
+  # here: task pods carry no matching selector of their own. Empty means every node.
+  # Not used when gpuFaultWatcher is the only component.
+  nodeSelector: {}
+  # -- Tolerate everything, for the same reason. Not used when gpuFaultWatcher is the
+  # only component.
+  tolerations:
+    - operator: Exists
+  affinity: {}
+  # -- Requests for the whole agent. There is no cpu limit on purpose: the broker is on
+  # the task open() path, and CFS throttling costs more tail latency than fair-share
+  # contention. Not used when gpuFaultWatcher is the only component.
+  resources:
+    requests:
+      cpu: 30m
+      memory: 32Mi
+    limits:
+      memory: 256Mi
+
+# -- GPU fault watcher settings. The watcher reads Xid and SXid faults from the kernel
+# log of each NVIDIA GPU node, records each as a Warning event on the pods that held
+# the faulting GPU, and sets the node condition GPUXidCritical for a fault the GPU
+# will not recover from. It never cordons or taints; config.gpuQuarantine acts on the
+# condition. It runs as the gpuFaultWatcher component of the Union node agent: set
+# unionNodeAgent.enabled and unionNodeAgent.components.gpuFaultWatcher.enabled. The
+# watcher runs privileged in the host PID namespace. It reads the pods on its node and
+# writes the status of its node, so the render fails with
+# config.operator.disableClusterPermissions. With singleNamespace it gets only those
+# narrow grants and events in the release namespace, records no events on nodes, and
+# needs restrictNodeWrites and a cluster that serves ValidatingAdmissionPolicy. See
+# "GPU fault handling" in the chart README.
+gpuFaultWatcher:
   # -- Port serving /metrics and /healthz.
   metricsPort: 9096
   # -- Startup probe failure threshold at a 10s period: how long the watcher may take
   # to sync its pod informer and start reading the kernel log before it is restarted.
+  # Used when the watcher is the only component of the agent. Next to another
+  # component, the agent has no liveness probe, so a slow watcher never restarts a
+  # serving broker.
   startupFailureThreshold: 30
-  # -- Rolling update budget: how many GPU nodes an upgrade may leave without a ready
-  # watcher at once.
+  # -- Rolling update budget when the watcher is the only component of the agent: how
+  # many GPU nodes an upgrade may leave without a ready watcher at once.
   maxUnavailable: 25%
-  # -- Existing PriorityClass to run the watcher at. Empty runs it at a class the chart
-  # creates with preemptionPolicy Never, so on a full node it waits rather than
+  # -- Existing PriorityClass to run the watcher at when it is the only component of
+  # the agent. Empty runs it at a class the chart creates with preemptionPolicy Never, so on a full node it waits rather than
   # evicting a task. A class of your own should also set preemptionPolicy Never:
   # one that may preempt lets the watcher evict a task from a GPU node that is out of
   # room or pod slots.
@@ -2336,9 +2404,9 @@ gpuFaultWatcher:
   # singleNamespace the render fails when this is false, and on a cluster that does
   # not serve the ValidatingAdmissionPolicy API.
   restrictNodeWrites: true
-  # -- Additional pod annotations.
+  # -- Additional pod annotations when the watcher is the only component of the agent.
   podAnnotations: {}
-  # -- Requests are explicit zeros because an unset request defaults to the limit, and
+  # -- Used when the watcher is the only component of the agent. Requests are explicit zeros because an unset request defaults to the limit, and
   # node autoscalers count DaemonSet requests as node overhead: any request would
   # leave a task sized to a GPU node's full allocatable nowhere to run. The cost is that
   # the kubelet evicts the watcher first under memory pressure, which the
@@ -2350,7 +2418,7 @@ gpuFaultWatcher:
     limits:
       cpu: 100m
       memory: 128Mi
-  # -- Nodes the watcher runs on. The terms are ORed and match the labels each cloud,
+  # -- Nodes the watcher runs on when it is the only component of the agent. The terms are ORed and match the labels each cloud,
   # and GPU Feature Discovery, put on NVIDIA GPU nodes. Replace it to target GPU nodes
   # some other way.
   affinity:
@@ -2379,8 +2447,9 @@ gpuFaultWatcher:
               - key: nvidia.com/gpu.present
                 operator: In
                 values: ["true"]
-  # -- GPU nodes are commonly tainted, and a quarantined node still needs its watcher,
-  # so it tolerates every NoSchedule taint.
+  # -- Used when the watcher is the only component of the agent. GPU nodes are commonly
+  # tainted, and a quarantined node still needs its watcher, so it tolerates every
+  # NoSchedule taint.
   tolerations:
     - operator: Exists
       effect: NoSchedule
@@ -2391,7 +2460,10 @@ gpuFaultWatcher:
     kmsgPath: /dev/kmsg
     # -- kubelet pod-resources socket, which says which pod holds which GPU. Must be an
     # absolute path on the node, with or without unix://. Its directory is mounted
-    # from the host.
+    # from the host, read-only. When the broker runs in the same agent and the socket
+    # is under uvolMountBroker.kubeletDir, the watcher reaches it through the broker's
+    # kubelet mount and gets no mount of its own: a mount nested in that Bidirectional
+    # mount propagates back to the host and doubles on every container start.
     podResourcesSocket: unix:///var/lib/kubelet/pod-resources/kubelet.sock
     # -- Host directory, mounted read-write, where the watcher keeps its place in the
     # kernel log so a restart picks up after the last record it handled. Must be an
@@ -2625,7 +2697,7 @@ prometheus:
   # no grant: Helm can't parse the job to work out what it needs, so grant its
   # discovery reads yourself, in that namespace. To filter kube-state-metrics
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
-  # on the subchart. With gpuFaultWatcher.enabled the kube-state-metrics job also keeps
+  # on the subchart. With the GPU fault watcher on the kube-state-metrics job also keeps
   # the DaemonSet series the GPU faults dashboard's watcher availability panel reads,
   # and kube_node_created and kube_pod_status_ready for UnionDPGPUFaultWatcherUnavailable. With
   # config.gpuQuarantine.enabled the union-services job labels the operator's GPU
@@ -2651,7 +2723,7 @@ prometheus:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (.Values.gpuFaultWatcher | default dict).enabled }}|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_pod_status_ready{{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (and (.Values.unionNodeAgent | default dict).enabled (dig "components" "gpuFaultWatcher" "enabled" false (.Values.unionNodeAgent | default dict))) }}|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_pod_status_ready{{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"
@@ -2912,8 +2984,8 @@ prometheus:
         - source_labels: [__name__]
           regex: "DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_MEM_COPY_UTIL|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE|DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_SM_ACTIVE|DCGM_FI_PROF_SM_OCCUPANCY|DCGM_FI_PROF_PIPE_TENSOR_ACTIVE|DCGM_FI_PROF_DRAM_ACTIVE|DCGM_FI_DEV_POWER_USAGE|DCGM_FI_DEV_GPU_TEMP"
           action: keep
-    {{- if (.Values.gpuFaultWatcher | default dict).enabled }}
-    # GPU fault watcher, only with gpuFaultWatcher.enabled. It mirrors the
+    {{- if (and (.Values.unionNodeAgent | default dict).enabled (dig "components" "gpuFaultWatcher" "enabled" false (.Values.unionNodeAgent | default dict))) }}
+    # GPU fault watcher, only with unionNodeAgent.components.gpuFaultWatcher. It mirrors the
     # union-gpufaultwatcher ServiceMonitor: the node the watcher runs on becomes the node
     # label, and honor_labels keeps the faulting pod's namespace and pod on
     # union_gpufaultwatcher_pod_faults_total. This Prometheus loads no PrometheusRules,

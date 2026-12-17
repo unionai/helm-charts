@@ -15,12 +15,32 @@
   the console then shows no node data. With `singleNamespace` the proxy gets no node
   grant.
 
+### Union node agent (opt-in)
+
+- `unionNodeAgent.enabled: true` deploys `union-node-agent`, one DaemonSet that runs
+  `nodeagent run` from the union operator image (2026.10.0 or later). It runs the
+  components turned on under `unionNodeAgent.components`: `readiness` (in place of
+  the `union-nodeobserver` DaemonSet, settings from `nodeobserver.config`), `broker`
+  (in place of the `union-uvol-broker` DaemonSet, settings from `uvolMountBroker`) and
+  `gpuFaultWatcher`. Each is off by default, and the standalone DaemonSets do not
+  change.
+- The render fails when a component and its standalone DaemonSet are both on, so to
+  move the broker into the agent, set `uvolMountBroker.enabled: false` in the same
+  upgrade.
+- The pod gets only the host access and grants of the components that are on. With
+  the broker and the watcher together, the watcher reads the kubelet pod-resources
+  socket through the broker's Bidirectional kubelet mount and gets no mount of its
+  own. The render fails if any mount of the agent is at or below a Bidirectional
+  mount, since such a mount propagates back to the host and stacks on every container
+  start.
+
 ### GPU fault detection and quarantine (opt-in)
 
 All of these are off by default. See "GPU fault handling" in the chart README.
 
-- `gpuFaultWatcher.enabled: true` deploys the GPU fault watcher, a DaemonSet on
-  NVIDIA GPU nodes. It reads Xid and SXid faults from the kernel log, sets the
+- `unionNodeAgent.components.gpuFaultWatcher.enabled: true` (with
+  `unionNodeAgent.enabled: true`) runs the GPU fault watcher in the Union node agent.
+  With the watcher alone, the agent runs only on NVIDIA GPU nodes. It reads Xid and SXid faults from the kernel log, sets the
   `GPUXidCritical` condition of the node and records warning events on the pods that
   use the faulting GPU. On Kubernetes 1.30 and later, admission policies hold its
   writes to its own node (`gpuFaultWatcher.restrictNodeWrites`, default true).
@@ -28,7 +48,8 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   operator. After a critical fault it taints and cordons the node until the
   `union.ai/gpu-quarantine-release` annotation releases it. `dryRun` is true by
   default, so the controller only reports. Quarantine needs `singleNamespace: false`,
-  `commonServiceAccount.enabled: false` and operator 2026.12.3 or later. Before you
+  `commonServiceAccount.enabled: false`, an operator service account that no other
+  chart workload uses, and operator 2026.12.3 or later. Before you
   turn quarantine off, release the quarantined nodes (README, "Turning quarantine
   off").
 - With `monitoring.serviceMonitors.enabled`, the watcher is scraped. With
@@ -39,10 +60,10 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 
 ### GPU fault watcher with singleNamespace
 
-- `gpuFaultWatcher.enabled: true` now renders with `singleNamespace` (the default).
-  In that mode the watcher gets `get` on nodes and `list` and `watch` on pods
-  (ClusterRole `<namespace>-gpufaultwatcher-cluster-read`), `patch` on `nodes/status`
-  (`<namespace>-gpufaultwatcher-cluster-write`), and events in the release namespace
+- The watcher renders with `singleNamespace` (the default). In that mode the agent
+  gets `get` on nodes and `list` and `watch` on pods (ClusterRole
+  `<namespace>-union-node-agent-cluster-read`), `patch` on `nodes/status`
+  (`<namespace>-union-node-agent-cluster-write`), and events in the release namespace
   only. The single-namespace RBAC allowlist names these grants.
 - With `singleNamespace`, the DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so
   the watcher records no events on nodes. A fault that no pod held is only logged, and

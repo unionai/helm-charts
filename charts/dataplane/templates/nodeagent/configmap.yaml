@@ -1,0 +1,69 @@
+{{- /*
+One config file with a section for each component. Each section reads the component's
+own value block, so a setting such as the CSI driver name has one source whether the
+component runs in the agent or in its standalone DaemonSet. A component that is off
+gets enabled: false and nothing else.
+*/}}
+{{- if include "nodeAgent.enabled" . }}
+{{- if hasKey .Values.gpuFaultWatcher.config "metricsBindAddress" }}
+{{- fail "set gpuFaultWatcher.metricsPort instead of gpuFaultWatcher.config.metricsBindAddress, so the probes and the scrape follow the port" }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: union-node-agent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nodeAgent.labels" . | nindent 4 }}
+data:
+  # The node name comes from KUBE_NODE_NAME, so one file serves every node.
+  agent.yaml: |
+    nodeReadiness:
+{{- if include "nodeAgent.readiness.enabled" . }}
+      enabled: true
+      {{- with .Values.nodeobserver.config }}
+      {{- tpl (toYaml .) $ | nindent 6 }}
+      {{- end }}
+{{- else }}
+      enabled: false
+{{- end }}
+    uvolBroker:
+{{- if include "nodeAgent.broker.enabled" . }}
+      enabled: true
+      driverName: {{ .Values.uvolMountBroker.driverName }}
+      kubeletDir: {{ .Values.uvolMountBroker.kubeletDir }}
+      socketDir: {{ .Values.uvolMountBroker.socketDir }}
+      stateDir: {{ .Values.uvolMountBroker.stateDir }}
+      {{- if .Values.uvolMountBroker.nodeCache.enabled }}
+      nodeCacheDir: {{ required "uvolMountBroker.nodeCache.hostPath is required when nodeCache is enabled" .Values.uvolMountBroker.nodeCache.hostPath }}
+      {{- end }}
+      {{- $block := .Values.uvolMountBroker.block | default dict }}
+      {{- $allow := $block.allow }}
+      {{- if kindIs "invalid" $allow }}
+      {{- $allow = ternary (list (dict "namespace" .Release.Namespace)) (list (dict "namespace" "*")) (not (empty (include "singleNamespace" .))) }}
+      {{- end }}
+      {{- if $allow }}
+      blockAllow:
+        {{- tpl (toYaml $allow) . | nindent 8 }}
+      blockFreezeMax: {{ $block.freezeMax | default "60s" | quote }}
+      {{- end }}
+      metricsScope: "{{ .Values.uvolMountBroker.metricsScope }}"
+      profilerPort: {{ .Values.uvolMountBroker.profilerPort }}
+      {{- with .Values.uvolMountBroker.config }}
+      {{- tpl (toYaml .) $ | nindent 6 }}
+      {{- end }}
+{{- else }}
+      enabled: false
+{{- end }}
+    gpuFaultWatcher:
+{{- if include "gpuFaultWatcher.enabled" . }}
+      {{- $config := deepCopy .Values.gpuFaultWatcher.config }}
+      {{- $_ := set $config "enabled" true }}
+      {{- $_ = set $config "metricsBindAddress" (printf ":%v" .Values.gpuFaultWatcher.metricsPort) }}
+      {{- $_ = set $config "stateDir" (include "gpuFaultWatcher.stateDir" .) }}
+      {{- toYaml $config | nindent 6 }}
+{{- else }}
+      enabled: false
+{{- end }}
+{{- end }}

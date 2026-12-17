@@ -1,20 +1,4 @@
 ---
-# Source: dataplane/templates/gpufaultwatcher/priorityclass.yaml
-apiVersion: scheduling.k8s.io/v1
-kind: PriorityClass
-metadata:
-  name: union-gpufaultwatcher
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-    platform.union.ai/service-group: release-name
-    app.kubernetes.io/managed-by: Helm
-value: 1000000
-preemptionPolicy: Never
-globalDefault: false
-description: "Union GPU fault watcher. Schedules ahead of ordinary pods but never preempts, so on a full node the watcher waits rather than evicting a task."
-
----
 # Source: dataplane/templates/leaseworker/priorityclass.yaml
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
@@ -25,6 +9,22 @@ metadata:
 value: 1000000
 globalDefault: false
 description: "Priority for the Union leaseworker (a Recreate singleton) so it schedules ahead of task pods and leases keep flowing during node scale-up. Uses a custom class rather than a reserved system class (e.g. system-cluster-critical), which GKE restricts to kube-system."
+
+---
+# Source: dataplane/templates/nodeagent/priorityclass.yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: union-gpufaultwatcher
+  labels:
+    app.kubernetes.io/name: union-node-agent
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+value: 1000000
+preemptionPolicy: Never
+globalDefault: false
+description: "Union node agent running the GPU fault watcher only. Schedules ahead of ordinary pods but never preempts, so on a full node the watcher waits rather than evicting a task."
 
 ---
 # Source: dataplane/templates/uvol-broker/priorityclass.yaml
@@ -185,18 +185,6 @@ metadata:
     networking.knative.dev/ingress-provider: kourier
     app.kubernetes.io/component: net-kourier
 ---
-# Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: union-gpufaultwatcher
-  namespace: union
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-    platform.union.ai/service-group: release-name
-    app.kubernetes.io/managed-by: Helm
----
 # Source: dataplane/templates/imagebuilder/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -214,6 +202,18 @@ metadata:
   namespace: union
   labels:
     app: leaseworker
+---
+# Source: dataplane/templates/nodeagent/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: union-node-agent
+  namespace: union
+  labels:
+    app.kubernetes.io/name: union-node-agent
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
 ---
 # Source: dataplane/templates/operator/serviceaccount-proxy.yaml
 apiVersion: v1
@@ -2196,35 +2196,6 @@ data:
 
     # Percentage (0-1) of requests to trace
     sample-rate: "0.1"
-
----
-# Source: dataplane/templates/gpufaultwatcher/configmap.yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: union-gpufaultwatcher
-  namespace: union
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-    platform.union.ai/service-group: release-name
-    app.kubernetes.io/managed-by: Helm
-data:
-  # The node name comes from KUBE_NODE_NAME, so one file serves every node.
-  config.yaml: |
-    # 2026.10's combined binary (including the gpufaultwatcher compatibility
-    # entrypoint) reads a registered section. 2026.9.7 reads the flat fields.
-    # Both loaders ignore unknown keys; derive both layouts from the same map
-    # so release tags, commit tags and mirrored images use identical settings.
-    gpuFaultWatcher:
-      kmsgPath: /dev/kmsg
-      metricsBindAddress: :9096
-      podResourcesSocket: unix:///var/lib/kubelet/pod-resources/kubelet.sock
-      stateDir: /var/lib/union/gpufaultwatcher/union
-    kmsgPath: /dev/kmsg
-    metricsBindAddress: :9096
-    podResourcesSocket: unix:///var/lib/kubelet/pod-resources/kubelet.sock
-    stateDir: /var/lib/union/gpufaultwatcher/union
 
 ---
 # Source: dataplane/templates/imagebuilder/configmap.yaml
@@ -5794,7 +5765,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max(kube_daemonset_status_number_unavailable{namespace=~\"$namespace\", daemonset=\"union-gpufaultwatcher\"})",
+              "expr": "max(kube_daemonset_status_number_unavailable{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
               "refId": "A",
               "instant": true,
               "range": false
@@ -5916,7 +5887,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max(kube_daemonset_status_desired_number_scheduled{namespace=~\"$namespace\", daemonset=\"union-gpufaultwatcher\"})",
+              "expr": "max(kube_daemonset_status_desired_number_scheduled{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
               "refId": "A",
               "legendFormat": "GPU nodes"
             },
@@ -5925,7 +5896,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max(kube_daemonset_status_number_ready{namespace=~\"$namespace\", daemonset=\"union-gpufaultwatcher\"})",
+              "expr": "max(kube_daemonset_status_number_ready{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
               "refId": "B",
               "legendFormat": "ready watchers"
             }
@@ -6088,6 +6059,32 @@ data:
       "version": 1
     }
     
+
+---
+# Source: dataplane/templates/nodeagent/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: union-node-agent
+  namespace: union
+  labels:
+    app.kubernetes.io/name: union-node-agent
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+data:
+  # The node name comes from KUBE_NODE_NAME, so one file serves every node.
+  agent.yaml: |
+    nodeReadiness:
+      enabled: false
+    uvolBroker:
+      enabled: false
+    gpuFaultWatcher:
+      enabled: true
+      kmsgPath: /dev/kmsg
+      metricsBindAddress: :9096
+      podResourcesSocket: unix:///var/lib/kubelet/pod-resources/kubelet.sock
+      stateDir: /var/lib/union/gpufaultwatcher/union
 
 ---
 # Source: dataplane/templates/operator/configmap.yaml
@@ -6813,7 +6810,7 @@ data:
         - source_labels: [__name__]
           regex: "DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_MEM_COPY_UTIL|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE|DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_SM_ACTIVE|DCGM_FI_PROF_SM_OCCUPANCY|DCGM_FI_PROF_PIPE_TENSOR_ACTIVE|DCGM_FI_PROF_DRAM_ACTIVE|DCGM_FI_DEV_POWER_USAGE|DCGM_FI_DEV_GPU_TEMP"
           action: keep
-    # GPU fault watcher, only with gpuFaultWatcher.enabled. It mirrors the
+    # GPU fault watcher, only with unionNodeAgent.components.gpuFaultWatcher. It mirrors the
     # union-gpufaultwatcher ServiceMonitor: the node the watcher runs on becomes the node
     # label, and honor_labels keeps the faulting pod's namespace and pod on
     # union_gpufaultwatcher_pod_faults_total. This Prometheus loads no PrometheusRules,
@@ -8229,11 +8226,11 @@ rules:
     verbs:
     - update
 ---
-# Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
-# A ClusterRole: the watcher reads the pods in every namespace on its node, writes the
-# status of its node, and records events in the namespace of each pod it reports on.
-# The ClusterRole and its binding carry the release namespace in their names, since each
-# release binds its own service account.
+# Source: dataplane/templates/nodeagent/serviceaccount.yaml
+# The watcher reads the pods in every namespace on its node, writes the status of its
+# node, and records events in the namespace of each pod it reports on. The ClusterRole
+# and its binding carry the release namespace in their names, since each release binds
+# its own service account.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -8501,7 +8498,7 @@ subjects:
     name: knative-webhook
     namespace: union
 ---
-# Source: dataplane/templates/gpufaultwatcher/serviceaccount.yaml
+# Source: dataplane/templates/nodeagent/serviceaccount.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -8513,7 +8510,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 subjects:
 - kind: ServiceAccount
-  name: union-gpufaultwatcher
+  name: union-node-agent
   namespace: union
 roleRef:
   kind: ClusterRole
@@ -9704,31 +9701,6 @@ spec:
     app: webhook
     role: webhook
 ---
-# Source: dataplane/templates/gpufaultwatcher/service.yaml
-# For the ServiceMonitor, which scrapes each watcher pod through the Service's
-# endpoints. Headless, since nothing connects to the Service itself.
-apiVersion: v1
-kind: Service
-metadata:
-  name: union-gpufaultwatcher
-  namespace: union
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-    platform.union.ai/service-group: release-name
-    app.kubernetes.io/managed-by: Helm
-spec:
-  clusterIP: None
-  ports:
-    - name: metrics
-      port: 9096
-      targetPort: metrics
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: release-name
-
----
 # Source: dataplane/templates/imagebuilder/service.yaml
 apiVersion: v1
 kind: Service
@@ -9772,6 +9744,33 @@ spec:
   selector:
     app: leaseworker
 
+
+---
+# Source: dataplane/templates/nodeagent/service.yaml
+# For the ServiceMonitor and the chart's scrape job, which scrape the watcher's metrics
+# on each agent pod through the Service's endpoints. Headless, since nothing connects
+# to the Service itself. It keeps the watcher's name and label, so the scrape
+# configuration does not depend on what else runs in the agent.
+apiVersion: v1
+kind: Service
+metadata:
+  name: union-gpufaultwatcher
+  namespace: union
+  labels:
+    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+spec:
+  clusterIP: None
+  ports:
+    - name: metrics
+      port: 9096
+      targetPort: gpu-metrics
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: union-node-agent
+    app.kubernetes.io/instance: release-name
 
 ---
 # Source: dataplane/templates/operator/service-proxy.yaml
@@ -9956,22 +9955,22 @@ spec:
         - operator: Exists
 
 ---
-# Source: dataplane/templates/gpufaultwatcher/daemonset.yaml
+# Source: dataplane/templates/nodeagent/daemonset.yaml
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: union-gpufaultwatcher
+  name: union-node-agent
   namespace: union
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
-    platform.union.ai/component: gpu-fault-watcher
+    platform.union.ai/component: node-agent
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: gpufaultwatcher
+      app.kubernetes.io/name: union-node-agent
       app.kubernetes.io/instance: release-name
   updateStrategy:
     type: RollingUpdate
@@ -9980,16 +9979,17 @@ spec:
   template:
     metadata:
       annotations:
-        # The watcher reads its config once at start.
-        configChecksum: "5b18219626831e476d9b15ec5227e1f5b40385d0b8c2bb5b116c69c46c86fbb"
+        # The components read the config once at start.
+        configChecksum: "84e46ddcf0a0e5abc15ae5a482aedbfab2fed6add6ad2ac079e9473aff1e4ef"
         
       labels:
         platform.union.ai/zone: "dataplane"
-        app.kubernetes.io/name: gpufaultwatcher
+        app.kubernetes.io/name: union-node-agent
         app.kubernetes.io/instance: release-name
-        platform.union.ai/component: gpu-fault-watcher
+        platform.union.ai/component: node-agent
     spec:
-      serviceAccountName: union-gpufaultwatcher
+      serviceAccountName: union-node-agent
+      # The watcher's non-preempting class: on a full node it waits rather than evicting a task.
       priorityClassName: union-gpufaultwatcher
       # The driver reports the host pid of the faulting process, and the watcher reads
       # that pid's cgroup to find its pod.
@@ -10032,56 +10032,56 @@ spec:
         - effect: NoSchedule
           operator: Exists
       volumes:
-        - name: config
-          configMap:
-            name: union-gpufaultwatcher
-        - name: kmsg
-          hostPath:
+        - configMap:
+            name: union-node-agent
+          name: config
+        - hostPath:
             path: /dev/kmsg
             type: CharDevice
-        - name: pod-resources
-          hostPath:
+          name: kmsg
+        - hostPath:
             path: /var/lib/kubelet/pod-resources
             type: Directory
-        - name: state
-          hostPath:
+          name: pod-resources
+        - hostPath:
             path: /var/lib/union/gpufaultwatcher/union
             type: DirectoryOrCreate
+          name: gpu-state
       containers:
-        - name: gpufaultwatcher
+        - name: union-node-agent
           image: "public.ecr.aws/unionai/unionoperator:2026.12.3"
           imagePullPolicy: IfNotPresent
           terminationMessagePolicy: FallbackToLogsOnError
           args:
-            - gpufaultwatcher
+            - nodeagent
+            - run
             - --config
-            - /etc/union/config.yaml
-          # Not global.podEnvVars: the watcher talks only to the kubelet and the
-          # Kubernetes API, and that block references a secret it never reads.
-          env:
-            - name: KUBE_NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            - name: LOG_LEVEL
-              value: "4"
+            - /etc/union/agent.yaml
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
           ports:
-            - name: metrics
+            - name: gpu-metrics
               containerPort: 9096
               protocol: TCP
           # /healthz is true only while the kernel log reader runs. The startup probe
           # bounds how long the pod informer may take to sync, so a watcher that never
-          # reaches its reader is restarted rather than reported healthy.
+          # reaches its reader is restarted rather than reported healthy. Next to
+          # another component there is no liveness probe, so a slow watcher never
+          # restarts a serving broker.
           startupProbe:
             httpGet:
               path: /healthz
-              port: metrics
+              port: gpu-metrics
             periodSeconds: 10
             failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /healthz
-              port: metrics
+              port: gpu-metrics
             periodSeconds: 30
             failureThreshold: 3
           resources:
@@ -10091,28 +10091,26 @@ spec:
             requests:
               cpu: "0"
               memory: "0"
-          securityContext:
-            # Opening /dev/kmsg needs CAP_SYSLOG and the device itself, which the
-            # runtime's device allowlist denies short of privileged mode. The image runs
-            # as a non-root user, and a non-root uid cannot open the root-owned device.
-            # The root filesystem stays read-only, and every host mount but the state
-            # directory is read-only too.
-            privileged: true
-            runAsUser: 0
-            readOnlyRootFilesystem: true
+          # Not global.podEnvVars: no component talks to the control plane, and that
+          # block references a secret the agent never reads.
+          env:
+            - name: KUBE_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: LOG_LEVEL
+              value: "4"
           volumeMounts:
-            - name: config
-              mountPath: /etc/union
-            - name: kmsg
-              mountPath: /dev/kmsg
+            - mountPath: /etc/union
+              name: config
+            - mountPath: /dev/kmsg
+              name: kmsg
               readOnly: true
-            - name: pod-resources
-              mountPath: /var/lib/kubelet/pod-resources
+            - mountPath: /var/lib/kubelet/pod-resources
+              name: pod-resources
               readOnly: true
-            # The one writable host path: the watcher's place in the kernel log, kept so
-            # a restart picks up after the last record it handled.
-            - name: state
-              mountPath: /var/lib/union/gpufaultwatcher/union
+            - mountPath: /var/lib/union/gpufaultwatcher/union
+              name: gpu-state
 
 ---
 # Source: dataplane/templates/uvol-broker/daemonset.yaml
@@ -13702,7 +13700,8 @@ spec:
               kubectl annotate node {{ $labels.node }} union.ai/gpu-quarantine-release=<your name or ticket>,
               or replace it. Without the taint the annotation is ignored, so replace the node.
 
-        # A new GPU node counts as unavailable until its watcher is ready, so this fires
+        # The watcher runs in the union-node-agent DaemonSet. A new GPU node counts as
+        # unavailable until its agent is ready, so this fires
         # only when, for 30m, there were more unavailable watchers than GPU nodes created
         # in the last 10m whose watcher is not ready yet. Only a node with a watcher pod
         # scheduled to it counts, so new nodes in a CPU-only pool do not, and neither does
@@ -13715,7 +13714,7 @@ spec:
           expr: |
             (
               max by (namespace, daemonset) (
-                kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}
+                kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}
               )
               > on() group_left()
               (
@@ -13723,7 +13722,7 @@ spec:
                   max by (node) (kube_node_created) > time() - 600
                   and on(node)
                   max by (node) (
-                    kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"}
+                    kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent"}
                     and on(namespace, pod)
                     (kube_pod_status_ready{namespace="union", condition="true"} == 0)
                   )
@@ -13732,20 +13731,21 @@ spec:
               )
             )
             or
-            absent(kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"})
+            absent(kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"})
           for: 30m
           labels:
             severity: warning
           annotations:
             summary: "GPU nodes without a ready GPU fault watcher for 30m"
             description: >-
-              For 30 minutes some GPU node at least 10 minutes old had no ready GPU fault
-              watcher, or kube-state-metrics reported no union-gpufaultwatcher DaemonSet.
-              GPU faults on those nodes are not reported and do not set GPUXidCritical.
-              The watcher requests no resources and never preempts, so the usual causes are
-              eviction under memory pressure, a node at its pod limit leaving the pod
-              Pending, or a crash loop. Find the node with kubectl get pods -n
-              union -o wide -l app.kubernetes.io/name=gpufaultwatcher.
+              For 30 minutes some node at least 10 minutes old had no ready Union node
+              agent, which runs the GPU fault watcher, or kube-state-metrics reported no
+              union-node-agent DaemonSet. GPU faults on those nodes are not reported and
+              do not set GPUXidCritical. As the only component of the agent, the watcher
+              requests no resources and never preempts, so the usual causes are eviction
+              under memory pressure, a node at its pod limit leaving the pod Pending, or a
+              crash loop. Find the node with kubectl get pods -n
+              union -o wide -l app.kubernetes.io/name=union-node-agent.
 
         # A held node carries the quarantine taint without a true GPUXidCritical
         # condition. Each node is timed on its own, so nodes held one after another do
@@ -13878,7 +13878,7 @@ spec:
       resources: ["nodes/status"]
   matchConditions:
   - name: gpufaultwatcher-service-account
-    expression: 'request.userInfo.username == "system:serviceaccount:union:union-gpufaultwatcher"'
+    expression: 'request.userInfo.username == "system:serviceaccount:union:union-node-agent"'
   variables:
   - name: node
     expression: >-
@@ -13924,7 +13924,7 @@ spec:
       resources: ["events"]
   matchConditions:
   - name: gpufaultwatcher-service-account
-    expression: 'request.userInfo.username == "system:serviceaccount:union:union-gpufaultwatcher"'
+    expression: 'request.userInfo.username == "system:serviceaccount:union:union-node-agent"'
   variables:
   - name: node
     expression: >-

@@ -27,7 +27,27 @@ BASE_VALUES = {
     # default) takes away. Tests of that mode set it back explicitly.
     "singleNamespace": False,
 }
-WATCHER = {"gpuFaultWatcher": {"enabled": True}}
+# The watcher runs as a component of the Union node agent.
+AGENT = {"enabled": True, "components": {"gpuFaultWatcher": {"enabled": True}}}
+WATCHER = {"unionNodeAgent": AGENT}
+
+
+def watcher(**settings):
+    """Values that turn the watcher on with these gpuFaultWatcher settings."""
+    return {**WATCHER, "gpuFaultWatcher": settings}
+
+
+def agent(*components, **values):
+    """Values that turn the agent on with these components."""
+    return {
+        "unionNodeAgent": {
+            "enabled": True,
+            "components": {name: {"enabled": True} for name in components},
+        },
+        # The standalone broker is on by default, and both shapes may not run it.
+        "uvolMountBroker": {"enabled": "broker" not in components},
+        **values,
+    }
 # The first union release whose operator has the quarantine controller.
 QUARANTINE_RELEASE = "2026.12.3"
 QUARANTINE = {
@@ -103,12 +123,13 @@ def watcher_docs(docs):
     return [
         d
         for d in docs
-        if d["metadata"].get("labels", {}).get("app.kubernetes.io/name") == "gpufaultwatcher"
+        if d["metadata"].get("labels", {}).get("app.kubernetes.io/name")
+        in ("gpufaultwatcher", "union-node-agent")
     ]
 
 
 def watcher_env(docs):
-    container = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"][
+    container = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"][
         "containers"
     ][0]
     return {e["name"]: e.get("value") for e in container.get("env", [])}
@@ -154,14 +175,14 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
     def test_daemonset_runs_the_operator_image_on_gpu_nodes_without_reserving_capacity(self):
         docs = render(WATCHER)
-        daemonset = find(docs, "DaemonSet", "union-gpufaultwatcher")
+        daemonset = find(docs, "DaemonSet", "union-node-agent")
         operator = find(docs, "Deployment", "union-operator")
         pod = daemonset["spec"]["template"]["spec"]
         container = pod["containers"][0]
         self.assertEqual(
             container["image"], operator["spec"]["template"]["spec"]["containers"][0]["image"]
         )
-        self.assertEqual(container["args"][0], "gpufaultwatcher")
+        self.assertEqual(container["args"][:2], ["nodeagent", "run"])
         self.assertEqual(container["resources"]["requests"], {"cpu": "0", "memory": "0"})
         self.assertEqual(
             daemonset["spec"]["updateStrategy"],
@@ -181,9 +202,9 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertFalse(priority_class["globalDefault"])
 
         config = yaml.safe_load(
-            find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
+            find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"]
         )
-        self.assertEqual(config["metricsBindAddress"], ":9096")
+        self.assertEqual(config["gpuFaultWatcher"]["metricsBindAddress"], ":9096")
         self.assertEqual(container["ports"][0]["containerPort"], 9096)
 
     def test_cluster_scoped_names_carry_the_release_namespace(self):
@@ -216,52 +237,48 @@ class GpuFaultWatcherTest(unittest.TestCase):
             if d["kind"] == "ClusterRoleBinding":
                 self.assertEqual(d["roleRef"]["name"], d["metadata"]["name"])
 
-    def test_config_reaches_legacy_and_combined_readers(self):
-        # cloud 082c7b54 (2026.9.7): LoadConfig uses ghodss/yaml.Unmarshal
-        # into Config, reading root fields and ignoring unknown keys.
-        # cloud 66d3a483 (2026.10.0): even the gpufaultwatcher compatibility
-        # entrypoint uses the non-strict flytestdlib accessor's gpuFaultWatcher
-        # section. The executable name alone does not choose the file format.
-        # Neither release reads stateDir, which starts in 2026.11.3, so both
-        # layouts carry it.
+    def test_config_reaches_the_agent_section(self):
+        # `nodeagent run` (2026.10.0 and later) reads one file with a section for each
+        # component, with the flytestdlib accessor that ignores unknown keys. Releases
+        # before 2026.11.3 ignore stateDir.
         settings = {
             "kmsgPath": "/dev/custom-kmsg",
             "podResourcesSocket": "unix:///run/custom-kubelet/pod-resources/kubelet.sock",
             "stateDir": "/var/lib/custom-watcher",
             "eventsPerSecondPerGPU": 2,
         }
-        for tag in ("2026.9.7", "v2026.9.7", "2026.10.0", "2026.10.0-beta.0", "66d3a483"):
+        for tag in ("2026.10.0", "v2026.10.0", "2026.10.0-beta.0", "66d3a483"):
             with self.subTest(tag=tag):
                 docs = render(
                     {
+                        **watcher(metricsPort=9199, config=settings),
                         "image": {"union": {"tag": tag}},
-                        "gpuFaultWatcher": {
-                            "enabled": True,
-                            "metricsPort": 9199,
-                            "config": settings,
-                        },
                     }
                 )
-                pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+                pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
                 container = pod["containers"][0]
                 self.assertEqual(
-                    container["args"], ["gpufaultwatcher", "--config", "/etc/union/config.yaml"]
+                    container["args"], ["nodeagent", "run", "--config", "/etc/union/agent.yaml"]
                 )
                 config_mount = next(m for m in container["volumeMounts"] if m["name"] == "config")
                 config_volume = next(v for v in pod["volumes"] if v["name"] == "config")
-                path = Path(container["args"][2]).relative_to(config_mount["mountPath"])
+                path = Path(container["args"][3]).relative_to(config_mount["mountPath"])
                 configmap = find(docs, "ConfigMap", config_volume["configMap"]["name"])
                 config = yaml.safe_load(configmap["data"][str(path)])
-                legacy = {key: value for key, value in config.items() if key != "gpuFaultWatcher"}
-                combined = config["gpuFaultWatcher"]
-                expected = {**settings, "metricsBindAddress": ":9199"}
-                self.assertEqual(legacy, expected)
-                self.assertEqual(combined, expected)
-                self.assertEqual(container["ports"][0]["containerPort"], 9199)
+                self.assertEqual(
+                    config["gpuFaultWatcher"],
+                    {**settings, "enabled": True, "metricsBindAddress": ":9199"},
+                )
+                self.assertEqual(config["nodeReadiness"], {"enabled": False})
+                self.assertEqual(config["uvolBroker"], {"enabled": False})
+                self.assertEqual(container["ports"], [
+                    {"name": "gpu-metrics", "containerPort": 9199, "protocol": "TCP"}
+                ])
                 for probe in ("startupProbe", "livenessProbe"):
-                    self.assertEqual(container[probe]["httpGet"]["port"], "metrics")
+                    self.assertEqual(container[probe]["httpGet"]["port"], "gpu-metrics")
                 service = find(docs, "Service", "union-gpufaultwatcher")
                 self.assertEqual(service["spec"]["ports"][0]["port"], 9199)
+                self.assertEqual(service["spec"]["ports"][0]["targetPort"], "gpu-metrics")
                 volumes = {
                     v["name"]: v["hostPath"]["path"] for v in pod["volumes"] if "hostPath" in v
                 }
@@ -269,14 +286,20 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 for name, path in {
                     "kmsg": settings["kmsgPath"],
                     "pod-resources": "/run/custom-kubelet/pod-resources",
-                    "state": settings["stateDir"],
+                    "gpu-state": settings["stateDir"],
                 }.items():
                     self.assertEqual(volumes[name], path)
                     self.assertEqual(mounts[name], path)
 
+    def test_release_without_nodeagent_run_fails(self):
+        for tag in ("2026.9.7", "v2026.9.7", "2026.9.12-rc.1"):
+            with self.subTest(tag=tag):
+                stderr = render({**WATCHER, "image": {"union": {"tag": tag}}}, success=False)
+                self.assertIn("unionNodeAgent.enabled needs union image 2026.10.0 or later", stderr)
+
     def test_config_change_restarts_the_watcher(self):
         def checksum(values):
-            pod = find(render(values), "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]
+            pod = find(render(values), "DaemonSet", "union-node-agent")["spec"]["template"]
             return pod["metadata"]["annotations"]["configChecksum"]
 
         default = checksum(WATCHER)
@@ -287,42 +310,42 @@ class GpuFaultWatcherTest(unittest.TestCase):
         ):
             with self.subTest(override=override):
                 self.assertNotEqual(
-                    default, checksum({"gpuFaultWatcher": {"enabled": True, **override}})
+                    default, checksum({**WATCHER, "gpuFaultWatcher": {**override}})
                 )
 
     def test_watcher_account_carries_the_shared_pull_secrets(self):
         # The watcher runs the operator image, which the shared account pulls with these.
         secrets = [{"name": "mirror"}]
         shared = {**WATCHER, "commonServiceAccount": {"imagePullSecrets": secrets}}
-        account = find(render(shared), "ServiceAccount", "union-gpufaultwatcher")
+        account = find(render(shared), "ServiceAccount", "union-node-agent")
         self.assertEqual(account["imagePullSecrets"], secrets)
         split = {**WATCHER, "commonServiceAccount": {"enabled": False, "imagePullSecrets": secrets}}
-        account = find(render(split), "ServiceAccount", "union-gpufaultwatcher")
+        account = find(render(split), "ServiceAccount", "union-node-agent")
         self.assertNotIn("imagePullSecrets", account)
 
     def test_existing_priority_class_is_used_and_not_created(self):
-        docs = render({"gpuFaultWatcher": {"enabled": True, "priorityClassName": "node-low"}})
-        pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+        docs = render({**WATCHER, "gpuFaultWatcher": {"priorityClassName": "node-low"}})
+        pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
         self.assertEqual(pod["priorityClassName"], "node-low")
         self.assertEqual([d for d in watcher_docs(docs) if d["kind"] == "PriorityClass"], [])
 
     def test_pod_resources_mount_follows_the_socket(self):
         socket = "unix:///run/k3s/pod-resources/kubelet.sock"
         docs = render(
-            {"gpuFaultWatcher": {"enabled": True, "config": {"podResourcesSocket": socket}}}
+            {**WATCHER, "gpuFaultWatcher": {"config": {"podResourcesSocket": socket}}}
         )
-        pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+        pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
         volume = next(v for v in pod["volumes"] if v["name"] == "pod-resources")
         self.assertEqual(volume["hostPath"]["path"], "/run/k3s/pod-resources")
 
     def test_state_dir_is_the_only_writable_host_mount(self):
         docs = render(WATCHER)
-        pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+        pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
         container = pod["containers"][0]
         self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
         host_volumes = {v["name"]: v["hostPath"] for v in pod["volumes"] if "hostPath" in v}
         self.assertEqual(
-            host_volumes["state"],
+            host_volumes["gpu-state"],
             {"path": "/var/lib/union/gpufaultwatcher/union", "type": "DirectoryOrCreate"},
         )
         writable = [
@@ -330,28 +353,27 @@ class GpuFaultWatcherTest(unittest.TestCase):
             for m in container["volumeMounts"]
             if m["name"] in host_volumes and not m.get("readOnly")
         ]
-        self.assertEqual(writable, ["state"])
-        mount = next(m for m in container["volumeMounts"] if m["name"] == "state")
+        self.assertEqual(writable, ["gpu-state"])
+        mount = next(m for m in container["volumeMounts"] if m["name"] == "gpu-state")
         self.assertEqual(mount["mountPath"], "/var/lib/union/gpufaultwatcher/union")
         config = yaml.safe_load(
-            find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
+            find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"]
         )
-        self.assertEqual(config["stateDir"], "/var/lib/union/gpufaultwatcher/union")
+        self.assertEqual(config["gpuFaultWatcher"]["stateDir"], "/var/lib/union/gpufaultwatcher/union")
 
     def test_state_dir_defaults_to_one_directory_per_release_namespace(self):
         # Two releases that watch the same node must not share a checkpoint.
         def state(values, namespace):
             docs = render(values, namespace=namespace)
-            pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
-            volume = next(v for v in pod["volumes"] if v["name"] == "state")
-            mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "state")
+            pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
+            volume = next(v for v in pod["volumes"] if v["name"] == "gpu-state")
+            mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "gpu-state")
             config = yaml.safe_load(
-                find(docs, "ConfigMap", "union-gpufaultwatcher")["data"]["config.yaml"]
+                find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"]
             )
             paths = {
                 volume["hostPath"]["path"],
                 mount["mountPath"],
-                config["stateDir"],
                 config["gpuFaultWatcher"]["stateDir"],
             }
             self.assertEqual(len(paths), 1)
@@ -359,7 +381,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
         self.assertEqual(state(WATCHER, "team-a"), "/var/lib/union/gpufaultwatcher/team-a")
         self.assertEqual(state(WATCHER, "team-b"), "/var/lib/union/gpufaultwatcher/team-b")
-        custom = {"gpuFaultWatcher": {"enabled": True, "config": {"stateDir": "/var/lib/custom"}}}
+        custom = {**WATCHER, "gpuFaultWatcher": {"config": {"stateDir": "/var/lib/custom"}}}
         for namespace in ("team-a", "team-b"):
             with self.subTest(namespace=namespace):
                 self.assertEqual(state(custom, namespace), "/var/lib/custom")
@@ -372,7 +394,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         for namespace in (short, short + "-gpufaultwatcher"):
             with self.subTest(namespace=namespace):
                 docs = render(WATCHER, namespace=namespace)
-                pod = find(docs, "DaemonSet", "union-gpufaultwatcher")["spec"]["template"]["spec"]
+                pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
                 self.assertEqual(pod["priorityClassName"], namespace + "-gpufaultwatcher")
                 self.assertIsNotNone(find(docs, "PriorityClass", pod["priorityClassName"]))
                 names.add(pod["priorityClassName"])
@@ -388,7 +410,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
             ({"stateDir": "//"}, "gpuFaultWatcher.config.stateDir"),
         ]:
             with self.subTest(config=config):
-                values = {"gpuFaultWatcher": {"enabled": True, "config": config}}
+                values = {**WATCHER, "gpuFaultWatcher": {"config": config}}
                 self.assertIn(expected, render(values, success=False))
 
     def test_rbac_writes_node_status_but_never_cordons_or_taints(self):
@@ -431,15 +453,15 @@ class GpuFaultWatcherTest(unittest.TestCase):
             for extra in ({}, monitoring):
                 with self.subTest(values=values, extra=extra):
                     stderr = render({**WATCHER, **extra, **values}, success=False)
-                    self.assertIn("gpuFaultWatcher.enabled needs cluster permissions", stderr)
+                    self.assertIn("unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions", stderr)
 
     def test_values_from_a_chart_without_the_features_render(self):
         # helm upgrade --reuse-values from an older chart keeps values without these maps.
-        values = {"gpuFaultWatcher": None, "config": {"gpuQuarantine": None}}
+        values = {"gpuFaultWatcher": None, "unionNodeAgent": None, "config": {"gpuQuarantine": None}}
         for extra in ({}, {"singleNamespace": False, "proxy": {"gpuNodes": None}}):
             with self.subTest(extra=extra):
                 docs = render({**values, **extra})
-                self.assertIsNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+                self.assertIsNone(find(docs, "DaemonSet", "union-node-agent"))
                 self.assertNotIn("gpuQuarantine", operator_config(docs))
 
     def test_disable_cluster_permissions_is_read_as_the_operator_reads_it(self):
@@ -447,7 +469,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         for value in ("false", '{{ print "false" }}'):
             with self.subTest(value=value):
                 values = {**WATCHER, "config": {"operator": {"disableClusterPermissions": value}}}
-                self.assertIsNotNone(find(render(values), "DaemonSet", "union-gpufaultwatcher"))
+                self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
 
     def test_null_operator_override_renders(self):
         # A null operator override reads as no override, as for the operator's own RBAC.
@@ -459,12 +481,34 @@ class GpuFaultWatcherTest(unittest.TestCase):
             with self.subTest(values=values):
                 self.assertIsNotNone(render(values))
 
-    def test_enabled_must_be_a_boolean(self):
+    def test_switches_must_be_booleans(self):
         # A quoted "false" is truthy, so it would deploy the privileged watcher.
         for value in ("false", "true"):
-            with self.subTest(value=value):
-                stderr = render({"gpuFaultWatcher": {"enabled": value}}, success=False)
-                self.assertIn("gpuFaultWatcher.enabled must be a YAML boolean", stderr)
+            for values, key in (
+                ({"unionNodeAgent": {**AGENT, "enabled": value}}, "unionNodeAgent.enabled"),
+                (
+                    {"unionNodeAgent": {"enabled": True, "components": {"gpuFaultWatcher": {"enabled": value}}}},
+                    "unionNodeAgent.components.gpuFaultWatcher.enabled",
+                ),
+                # Checked also with the agent off, before anyone turns it on.
+                (
+                    {"unionNodeAgent": {"enabled": False, "components": {"broker": {"enabled": value}}}},
+                    "unionNodeAgent.components.broker.enabled",
+                ),
+            ):
+                with self.subTest(value=value, key=key):
+                    stderr = render(values, success=False)
+                    self.assertIn(f"{key} must be a YAML boolean", stderr)
+
+    def test_the_standalone_switch_is_refused(self):
+        # The chart has no standalone watcher, so its old switch must not pass silently.
+        stderr = render({"gpuFaultWatcher": {"enabled": True}}, success=False)
+        self.assertIn("gpuFaultWatcher.enabled is not supported", stderr)
+        self.assertIn("unionNodeAgent.components.gpuFaultWatcher.enabled", stderr)
+        # false spells out the old default and still renders.
+        self.assertIsNone(
+            find(render({"gpuFaultWatcher": {"enabled": False}}), "DaemonSet", "union-node-agent")
+        )
 
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
@@ -483,7 +527,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
     def test_global_pod_labels_reach_the_watcher_pods(self):
         docs = render({**WATCHER, "additionalPodLabels": {"team": "gpu", "cost-center": "ml"}})
-        daemonset = find(docs, "DaemonSet", "union-gpufaultwatcher")
+        daemonset = find(docs, "DaemonSet", "union-node-agent")
         labels = daemonset["spec"]["template"]["metadata"]["labels"]
         self.assertEqual(labels["team"], "gpu")
         self.assertEqual(labels["cost-center"], "ml")
@@ -491,7 +535,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
     def test_admission_policies_hold_the_watcher_to_its_own_node_from_kubernetes_1_30(self):
         names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
-        opted_out = {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False}}
+        opted_out = {**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": False}}
         for docs in (
             render(WATCHER, "1.29.0"),
             render(WATCHER, "1.30.0", admission_policy_api=False),
@@ -505,7 +549,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
             with self.subTest(name=name):
                 policy = find(docs, "ValidatingAdmissionPolicy", name)
                 self.assertIn(
-                    "system:serviceaccount:union:union-gpufaultwatcher",
+                    "system:serviceaccount:union:union-node-agent",
                     policy["spec"]["matchConditions"][0]["expression"],
                 )
                 binding = find(docs, "ValidatingAdmissionPolicyBinding", name)
@@ -544,9 +588,9 @@ class GpuFaultWatcherTest(unittest.TestCase):
             self.assertEqual(text.count("  restrictNodeWrites: true\n"), 1)
             defaults.write_text(text.replace("  restrictNodeWrites: true\n", ""))
             missing = render(WATCHER, "1.30.0", chart=chart)
-        null = render({"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": None}}, "1.30.0")
+        null = render({**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": None}}, "1.30.0")
         opted_out = render(
-            {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False}}, "1.30.0"
+            {**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": False}}, "1.30.0"
         )
         for name in names:
             with self.subTest(name=name):
@@ -559,7 +603,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         # A quoted "false" is truthy, so it would keep the policies it means to remove.
         for value in ("false", "true"):
             with self.subTest(value=value):
-                values = {"gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": value}}
+                values = {**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": value}}
                 stderr = render(values, "1.30.0", success=False)
                 self.assertIn("gpuFaultWatcher.restrictNodeWrites must be a YAML boolean", stderr)
 
@@ -569,25 +613,25 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
 
     def test_renders_with_narrow_grants_and_no_broad_cluster_role(self):
         docs = render(self.SINGLE)
-        self.assertIsNotNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
         self.assertIsNone(find(docs, "ClusterRole", "union-gpufaultwatcher"))
         self.assertIsNone(find(docs, "ClusterRoleBinding", "union-gpufaultwatcher"))
-        read = find(docs, "ClusterRole", "union-gpufaultwatcher-cluster-read")
+        read = find(docs, "ClusterRole", "union-node-agent-cluster-read")
         self.assertEqual(rules_for(read, "nodes"), {"get"})
         self.assertEqual(rules_for(read, "pods"), {"list", "watch"})
         self.assertEqual(
             {r for rule in read["rules"] for r in rule["resources"]}, {"nodes", "pods"}
         )
-        write = find(docs, "ClusterRole", "union-gpufaultwatcher-cluster-write")
+        write = find(docs, "ClusterRole", "union-node-agent-cluster-write")
         self.assertEqual(
             write["rules"], [{"apiGroups": [""], "resources": ["nodes/status"], "verbs": ["patch"]}]
         )
-        for name in ("union-gpufaultwatcher-cluster-read", "union-gpufaultwatcher-cluster-write"):
+        for name in ("union-node-agent-cluster-read", "union-node-agent-cluster-write"):
             with self.subTest(name=name):
                 binding = find(docs, "ClusterRoleBinding", name)
                 self.assertEqual(
                     [(s["name"], s["namespace"]) for s in binding["subjects"]],
-                    [("union-gpufaultwatcher", "union")],
+                    [("union-node-agent", "union")],
                 )
         # Events are written only in the release namespace. The watcher gets no grant in
         # default, where Kubernetes keeps the events of a node, and records none there.
@@ -596,11 +640,11 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
             for d in docs
             if d["kind"] == "Role"
             and "events" in {r for rule in d["rules"] for r in rule["resources"]}
-            and "gpufaultwatcher" in d["metadata"]["name"]
+            and "node-agent" in d["metadata"]["name"]
         ]
         self.assertEqual(
             sorted((d["metadata"]["namespace"], d["metadata"]["name"]) for d in events),
-            [("union", "union-gpufaultwatcher-comp-ns-write")],
+            [("union", "union-node-agent-comp-ns-write")],
         )
         self.assertEqual(rules_for(events[0], "events"), {"create", "patch"})
         self.assertEqual(
@@ -653,13 +697,13 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
         # does not go without them.
         stderr = render(self.SINGLE, "1.30.0", success=False, admission_policy_api=False)
         self.assertIn(
-            "gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves "
+            "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves "
             "admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy",
             stderr,
         )
         # The other mode still renders the watcher without them.
         docs = render({"singleNamespace": False, **WATCHER}, admission_policy_api=False)
-        self.assertIsNotNone(find(docs, "DaemonSet", "union-gpufaultwatcher"))
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
         self.assertIsNone(
             find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-status")
         )
@@ -667,7 +711,8 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
     def test_restrict_node_writes_false_fails(self):
         values = {
             "singleNamespace": True,
-            "gpuFaultWatcher": {"enabled": True, "restrictNodeWrites": False},
+            **WATCHER,
+            "gpuFaultWatcher": {"restrictNodeWrites": False},
         }
         stderr = render(values, success=False)
         self.assertIn(
@@ -675,25 +720,196 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
         )
         # A null means the default, true.
         values["gpuFaultWatcher"]["restrictNodeWrites"] = None
-        self.assertIsNotNone(find(render(values), "DaemonSet", "union-gpufaultwatcher"))
+        self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
 
     def test_low_privilege_is_the_same_mode(self):
         docs = render({"singleNamespace": None, "low_privilege": True, **WATCHER})
         self.assertIsNone(find(docs, "ClusterRole", "union-gpufaultwatcher"))
-        self.assertIsNotNone(find(docs, "ClusterRole", "union-gpufaultwatcher-cluster-write"))
+        self.assertIsNotNone(find(docs, "ClusterRole", "union-node-agent-cluster-write"))
 
     def test_quarantine_still_fails(self):
-        for watcher in (True, False):
-            with self.subTest(watcher=watcher):
+        for on in (True, False):
+            with self.subTest(watcher=on):
                 values = {
                     **QUARANTINE,
+                    **(WATCHER if on else {}),
                     "singleNamespace": True,
-                    "gpuFaultWatcher": {"enabled": watcher},
                 }
                 stderr = render(values, success=False)
                 self.assertIn(
                     "config.gpuQuarantine.enabled needs the operator's cluster permissions", stderr
                 )
+
+
+def daemonset_containers(docs):
+    for d in docs:
+        if d["kind"] == "DaemonSet":
+            for container in d["spec"]["template"]["spec"]["containers"]:
+                yield d["metadata"]["name"], d["spec"]["template"]["spec"], container
+
+
+def nested_in_bidirectional(container):
+    """The mounts of a container that sit inside one of its Bidirectional mounts."""
+    nested = []
+    mounts = container.get("volumeMounts", [])
+    for outer in mounts:
+        if outer.get("mountPropagation") != "Bidirectional":
+            continue
+        root = outer["mountPath"].rstrip("/")
+        for inner in mounts:
+            path = inner["mountPath"].rstrip("/")
+            if inner is not outer and (path == root or path.startswith(root + "/")):
+                nested.append((inner["name"], outer["name"]))
+    return nested
+
+
+def agent_pod(docs):
+    daemonset = find(docs, "DaemonSet", "union-node-agent")
+    return daemonset["spec"]["template"]["spec"] if daemonset else None
+
+
+# Every agent shape the tests render, and the default chart.
+AGENT_SHAPES = {
+    "default": {},
+    "watcher only": agent("gpuFaultWatcher"),
+    "broker only": agent("broker"),
+    "readiness only": agent("readiness"),
+    "broker and watcher": agent("broker", "gpuFaultWatcher"),
+    "readiness, broker and watcher": agent("readiness", "broker", "gpuFaultWatcher"),
+    "broker and watcher, socket outside the kubelet dir": agent(
+        "broker",
+        "gpuFaultWatcher",
+        gpuFaultWatcher={"config": {"podResourcesSocket": "unix:///run/pod-resources/kubelet.sock"}},
+    ),
+    "broker and watcher, relocated kubelet dir": agent(
+        "broker",
+        "gpuFaultWatcher",
+        uvolMountBroker={"enabled": False, "kubeletDir": "/var/lib/k0s/kubelet"},
+        gpuFaultWatcher={
+            "config": {"podResourcesSocket": "unix:///var/lib/k0s/kubelet/pod-resources/kubelet.sock"}
+        },
+    ),
+}
+
+
+class NodeAgentTest(unittest.TestCase):
+    def test_off_by_default(self):
+        docs = render()
+        self.assertIsNone(find(docs, "DaemonSet", "union-node-agent"))
+        self.assertIsNone(find(docs, "ConfigMap", "union-node-agent"))
+        self.assertIsNone(find(docs, "ServiceAccount", "union-node-agent"))
+        # The standalone broker keeps its default.
+        self.assertIsNotNone(find(docs, "DaemonSet", "union-uvol-broker"))
+
+    def test_no_mount_is_nested_in_a_bidirectional_mount(self):
+        # A mount inside a Bidirectional mount propagates back to the host and is copied
+        # onto every earlier copy on each container start. On a dogfood node this reached
+        # 32767 stacked pod-resources mounts and stopped containerd (unionai/cloud#20167).
+        for shape, values in AGENT_SHAPES.items():
+            docs = render(values)
+            for name, _, container in daemonset_containers(docs):
+                with self.subTest(shape=shape, daemonset=name):
+                    self.assertEqual(nested_in_bidirectional(container), [])
+
+    def test_broker_and_watcher_share_the_kubelet_mount(self):
+        for shape in ("broker and watcher", "readiness, broker and watcher"):
+            with self.subTest(shape=shape):
+                docs = render(AGENT_SHAPES[shape])
+                pod = agent_pod(docs)
+                container = pod["containers"][0]
+                names = {m["name"] for m in container["volumeMounts"]}
+                self.assertNotIn("pod-resources", names)
+                self.assertNotIn("pod-resources", {v["name"] for v in pod["volumes"]})
+                kubelet = next(m for m in container["volumeMounts"] if m["name"] == "kubelet-dir")
+                self.assertEqual(kubelet["mountPropagation"], "Bidirectional")
+                config = yaml.safe_load(
+                    find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"]
+                )
+                socket = config["gpuFaultWatcher"]["podResourcesSocket"].removeprefix("unix://")
+                self.assertTrue(socket.startswith(kubelet["mountPath"] + "/"))
+
+    def test_watcher_keeps_its_own_read_only_pod_resources_mount(self):
+        for shape, path in (
+            ("watcher only", "/var/lib/kubelet/pod-resources"),
+            ("broker and watcher, socket outside the kubelet dir", "/run/pod-resources"),
+        ):
+            with self.subTest(shape=shape):
+                container = agent_pod(render(AGENT_SHAPES[shape]))["containers"][0]
+                mount = next(m for m in container["volumeMounts"] if m["name"] == "pod-resources")
+                self.assertEqual(mount["mountPath"], path)
+                self.assertTrue(mount["readOnly"])
+                self.assertNotIn("mountPropagation", mount)
+
+    def test_privileges_follow_the_components(self):
+        for shape, values in AGENT_SHAPES.items():
+            if shape == "default":
+                continue
+            components = values["unionNodeAgent"]["components"]
+            with self.subTest(shape=shape):
+                pod = agent_pod(render(values))
+                security = pod["containers"][0]["securityContext"]
+                self.assertEqual(pod.get("hostPID", False), "gpuFaultWatcher" in components)
+                self.assertEqual(
+                    security.get("privileged", False),
+                    "broker" in components or "gpuFaultWatcher" in components,
+                )
+                self.assertTrue(security["readOnlyRootFilesystem"])
+                if set(components) == {"readiness"}:
+                    self.assertEqual([v for v in pod["volumes"] if "hostPath" in v], [])
+
+    def test_watcher_only_takes_the_watcher_placement(self):
+        pod = agent_pod(render(AGENT_SHAPES["watcher only"]))
+        self.assertIn("nodeAffinity", pod["affinity"])
+        mixed = agent_pod(render(AGENT_SHAPES["broker and watcher"]))
+        self.assertNotIn("affinity", mixed)
+        self.assertEqual(mixed["tolerations"], [{"operator": "Exists"}])
+        self.assertEqual(mixed["priorityClassName"], "union-union-node-agent")
+        self.assertNotIn("livenessProbe", mixed["containers"][0])
+        self.assertEqual(mixed["containers"][0]["readinessProbe"]["httpGet"]["port"], "metrics")
+
+    def test_broker_in_the_agent_replaces_the_standalone_broker(self):
+        docs = render(agent("broker"))
+        self.assertIsNone(find(docs, "DaemonSet", "union-uvol-broker"))
+        self.assertIsNotNone(find(docs, "CSIDriver", "volumes.union.ai"))
+        pod = agent_pod(docs)
+        # The broker never calls the Kubernetes API.
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(
+            [d for d in docs if d["kind"] in ("ClusterRole", "Role") and "node-agent" in d["metadata"]["name"]],
+            [],
+        )
+        config = yaml.safe_load(find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"])
+        self.assertTrue(config["uvolBroker"]["enabled"])
+        self.assertEqual(config["uvolBroker"]["driverName"], "volumes.union.ai")
+
+    def test_readiness_reads_the_observer_config_and_grants(self):
+        values = agent("readiness", nodeobserver={"config": {"criticalDaemonSets": [{"name": "x", "namespace": "union"}]}})
+        docs = render(values)
+        config = yaml.safe_load(find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"])
+        self.assertEqual(
+            config["nodeReadiness"],
+            {"enabled": True, "criticalDaemonSets": [{"name": "x", "namespace": "union"}]},
+        )
+        write = find(docs, "ClusterRole", "union-node-agent-cluster-write")
+        self.assertEqual(rules_for(write, "nodes"), {"update"})
+        self.assertIsNone(find(docs, "DaemonSet", "union-nodeobserver"))
+
+    def test_invalid_shapes_fail(self):
+        for values, expected in (
+            ({"unionNodeAgent": {"enabled": True}}, "no component is"),
+            (agent("broker", uvolMountBroker={"enabled": True}), "uvolMountBroker.enabled and unionNodeAgent.components.broker.enabled are both true"),
+            (agent("readiness", nodeobserver={"enabled": True}), "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true"),
+            (
+                agent("broker", "gpuFaultWatcher", gpuFaultWatcher={"config": {"stateDir": "/var/lib/kubelet/gpu-state"}}),
+                "is inside uvolMountBroker.kubeletDir",
+            ),
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "socketDir": "/var/lib/kubelet/uvol"}),
+                "is inside the Bidirectional mount kubelet-dir",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, render(values, success=False))
 
 
 class GpuQuarantineTest(unittest.TestCase):
@@ -786,6 +1002,25 @@ class GpuQuarantineTest(unittest.TestCase):
             bindings[0]["subjects"],
             [{"kind": "ServiceAccount", "name": "operator-system", "namespace": "union"}],
         )
+
+    def test_operator_account_shared_with_another_workload_fails(self):
+        # Without commonServiceAccount the accounts are separate by default, but a name in
+        # the values can still give the operator's account to another workload, which
+        # would then get the controller's node patch.
+        for extra, workload in (
+            ({"proxy": {"serviceAccount": {"name": "operator-system"}}}, "the operator proxy"),
+            (
+                {"nodeobserver": {"enabled": True, "serviceAccount": {"name": "operator-system"}}},
+                "the node observer",
+            ),
+            ({"operator": {"serviceAccount": {"name": "union-webhook-system"}}}, "the webhook"),
+        ):
+            with self.subTest(workload=workload):
+                stderr = render({**QUARANTINE, **extra}, success=False)
+                self.assertIn("config.gpuQuarantine.enabled needs the operator on its own", stderr)
+                self.assertIn(workload, stderr)
+        # A proxy account with a name of its own passes.
+        self.assertIsNotNone(render({**QUARANTINE, "proxy": {"serviceAccount": {"name": "proxy-own"}}}))
 
     def test_section_in_config_overrides_fails(self):
         # The operator also reads config.configOverrides, where the section would skip
@@ -893,8 +1128,13 @@ class GpuMonitoringTest(unittest.TestCase):
             endpoint["relabelings"],
         )
         self.assertIn({"action": "labeldrop", "regex": "pod"}, endpoint["relabelings"])
+        # The monitor selects the watcher's Service, and the Service the agent pods.
         service = find(docs, "Service", "union-gpufaultwatcher")
-        self.assertEqual(service["spec"]["selector"], monitor["spec"]["selector"]["matchLabels"])
+        self.assertTrue(
+            monitor["spec"]["selector"]["matchLabels"].items() <= service["metadata"]["labels"].items()
+        )
+        pod_labels = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["metadata"]["labels"]
+        self.assertTrue(service["spec"]["selector"].items() <= pod_labels.items())
         self.assertEqual(service["spec"]["ports"][0]["name"], endpoint["port"])
 
         off = render({**WATCHER, "monitoring": {"serviceMonitors": {"enabled": False}}})
@@ -1055,12 +1295,12 @@ def last_fault(node, values, **labels):
 
 def watcher_pod(node, values, ready):
     """The watcher pod on node: its kube_pod_info and its Ready condition."""
-    pod = f"union-gpufaultwatcher-{node}"
+    pod = f"union-node-agent-{node}"
     return [
         {
             "series": (
                 f'kube_pod_info{{namespace="union", pod="{pod}", node="{node}", '
-                'created_by_kind="DaemonSet", created_by_name="union-gpufaultwatcher"}'
+                'created_by_kind="DaemonSet", created_by_name="union-node-agent"}'
             ),
             "values": values,
         },
@@ -1160,7 +1400,7 @@ PROMTOOL_CASES = [
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "0x10 1x50",
             },
         ],
@@ -1169,14 +1409,14 @@ PROMTOOL_CASES = [
             (
                 "45m",
                 "UnionDPGPUFaultWatcherUnavailable",
-                [fired(daemonset="union-gpufaultwatcher")],
+                [fired(daemonset="union-node-agent")],
             ),
         ],
     ),
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "0x10 1x5 0x5 1x5 0x40",
             },
         ],
@@ -1190,7 +1430,7 @@ PROMTOOL_CASES = [
             (
                 "35m",
                 "UnionDPGPUFaultWatcherUnavailable",
-                [fired(daemonset="union-gpufaultwatcher")],
+                [fired(daemonset="union-node-agent")],
             ),
         ],
     ),
@@ -1199,7 +1439,7 @@ PROMTOOL_CASES = [
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "1x40",
             },
         ],
@@ -1208,7 +1448,7 @@ PROMTOOL_CASES = [
             (
                 "35m",
                 "UnionDPGPUFaultWatcherUnavailable",
-                [fired(daemonset="union-gpufaultwatcher")],
+                [fired(daemonset="union-node-agent")],
             ),
         ],
     ),
@@ -1217,7 +1457,7 @@ PROMTOOL_CASES = [
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "0x10 1x80",
             },
             {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
@@ -1244,7 +1484,7 @@ PROMTOOL_CASES = [
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "0x10 1x80",
             },
             {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
@@ -1265,7 +1505,7 @@ PROMTOOL_CASES = [
             (
                 "45m",
                 "UnionDPGPUFaultWatcherUnavailable",
-                [fired(daemonset="union-gpufaultwatcher")],
+                [fired(daemonset="union-node-agent")],
             ),
         ],
     ),
@@ -1274,7 +1514,7 @@ PROMTOOL_CASES = [
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "0x10 1x80",
             },
             {"series": 'kube_node_created{node="gpu"}', "values": f"{-DAY}x90"},
@@ -1291,7 +1531,7 @@ PROMTOOL_CASES = [
             (
                 "45m",
                 "UnionDPGPUFaultWatcherUnavailable",
-                [fired(daemonset="union-gpufaultwatcher")],
+                [fired(daemonset="union-node-agent")],
             ),
         ],
     ),
@@ -1300,7 +1540,7 @@ PROMTOOL_CASES = [
     (
         [
             {
-                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-gpufaultwatcher"}',
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
                 "values": "0x10 2x50",
             },
             {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x60"},
@@ -1312,7 +1552,7 @@ PROMTOOL_CASES = [
             (
                 "45m",
                 "UnionDPGPUFaultWatcherUnavailable",
-                [fired(daemonset="union-gpufaultwatcher")],
+                [fired(daemonset="union-node-agent")],
             ),
         ],
     ),

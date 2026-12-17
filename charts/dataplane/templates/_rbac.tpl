@@ -21,8 +21,8 @@
 {{- if .Values.nodeBootstrap.enabled -}}
 {{- $components = append $components (dict "name" "node-bootstrap" "sa" "union-node-bootstrap") -}}
 {{- end -}}
-{{- if and (include "singleNamespace" .) (include "gpuFaultWatcher.enabled" .) -}}
-{{- $components = append $components (dict "name" "gpufaultwatcher" "sa" "union-gpufaultwatcher") -}}
+{{- if or (include "nodeAgent.readiness.enabled" .) (and (include "singleNamespace" .) (include "gpuFaultWatcher.enabled" .)) -}}
+{{- $components = append $components (dict "name" "node-agent" "sa" "union-node-agent") -}}
 {{- end -}}
 {{- if and .Values.clusterresourcesync.enabled (not (include "singleNamespace" .)) -}}
 {{- $components = append $components (dict "name" "clusterresourcesync" "sa" (include "clusterresourcesync.workloadServiceAccountName" .)) -}}
