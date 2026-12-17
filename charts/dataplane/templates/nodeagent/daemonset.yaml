@@ -61,10 +61,23 @@ broker, else readiness.
 {{- $volumes = append $volumes (dict "name" "gpu-state" "hostPath" (dict "path" $stateDir "type" "DirectoryOrCreate")) }}
 {{- $mounts = append $mounts (dict "name" "gpu-state" "mountPath" $stateDir) }}
 {{- end }}
+{{- $paths := dict }}
+{{- range $mounts }}
+{{- $path := .mountPath | clean }}
+{{- if hasKey $paths $path }}
+{{- fail (printf "the union-node-agent mounts %s and %s both use %s. Kubernetes refuses a container with two mounts at one path: give them different paths." (get $paths $path) .name $path) }}
+{{- end }}
+{{- $_ := set $paths $path .name }}
+{{- end }}
+{{- /* Kubernetes adds the service account token mount when the pod uses the API. */}}
+{{- $checked := $mounts }}
+{{- if $usesAPI }}
+{{- $checked = append $checked (dict "name" "the service account token" "mountPath" "/var/run/secrets/kubernetes.io/serviceaccount") }}
+{{- end }}
 {{- range $outer := $mounts }}
 {{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
 {{- $root := $outer.mountPath | clean | trimSuffix "/" }}
-{{- range $inner := $mounts }}
+{{- range $inner := $checked }}
 {{- $path := $inner.mountPath | clean }}
 {{- if and (ne $inner.name $outer.name) (or (eq $path $root) (hasPrefix (printf "%s/" $root) $path)) }}
 {{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}

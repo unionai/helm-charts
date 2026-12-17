@@ -2299,11 +2299,11 @@ nodeobserver:
 # `nodeagent` process (union image 2026.10.0 and later). Its components are node
 # readiness (the job of the nodeobserver DaemonSet), the uvol mount broker (the job of
 # the uvolMountBroker DaemonSet) and the GPU fault watcher, which runs only here. Off
-# by default, and so is each component. To move a component into the agent, turn its
-# standalone DaemonSet off in the same values change: the render fails when a
-# component is on in both shapes, because two brokers on one node rebind the same
-# kubelet CSI socket and write the same journal. Drain volume-using task pods from a
-# node before you move the broker. See "Union node agent" in the chart README.
+# by default, and so is each component. The render fails when a component is on in
+# both shapes. Move the broker in two upgrades, because two brokers on one node use the
+# same kubelet CSI socket and journal: drain the task pods that use Volumes, turn
+# uvolMountBroker.enabled off and wait until no union-uvol-broker pod is left, then turn
+# the broker component on. See "Union node agent" in the chart README.
 unionNodeAgent:
   # -- Deploy the agent DaemonSet. The render fails when this is true and no component is.
   enabled: false

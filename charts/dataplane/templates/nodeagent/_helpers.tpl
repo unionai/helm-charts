@@ -88,6 +88,8 @@ The render checks, run once from the DaemonSet:
 - The broker and the watcher share the pod network, so their ports must differ.
 - With the broker in the agent, the readiness list may not wait for union-uvol-broker,
   which no longer exists.
+- No other workload may run as union-node-agent while the agent calls the API, and the
+  component configs may not set enabled, which the agent reserves for its switches.
 - A component that is on in both shapes fails. Two brokers on one node rebind the same
   kubelet CSI socket and write the same journal. Two readiness components race to
   remove the same taint.
@@ -123,6 +125,17 @@ The render checks, run once from the DaemonSet:
 {{- if and (eq (toString .name) "union-uvol-broker") (eq (toString .namespace) $.Release.Namespace) -}}
 {{- fail (printf "nodeobserver.config.criticalDaemonSets lists union-uvol-broker in %s, but the broker runs in the Union node agent, so that DaemonSet does not exist and new nodes would keep their startup taint. List union-node-agent instead." $.Release.Namespace) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if include "nodeAgent.usesAPI" . -}}
+{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" "union-node-agent" "self" "the Union node agent") -}}
+{{- if $shared -}}
+{{- fail (printf "%s also run as union-node-agent, the service account of the Union node agent, and would get its node grants. Give them another service account." $shared) -}}
+{{- end -}}
+{{- end -}}
+{{- range $component := list (dict "on" (include "nodeAgent.readiness.enabled" .) "key" "nodeobserver.config" "value" .Values.nodeobserver.config) (dict "on" (include "nodeAgent.broker.enabled" .) "key" "uvolMountBroker.config" "value" .Values.uvolMountBroker.config) -}}
+{{- if and $component.on (hasKey (fromYaml (tpl (toYaml ($component.value | default dict)) $)) "enabled") -}}
+{{- fail (printf "%s sets enabled, which the Union node agent reserves for its component switch. Remove it and use unionNodeAgent.components instead." $component.key) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (include "nodeAgent.readiness.enabled" .) .Values.nodeobserver.enabled -}}

@@ -915,6 +915,31 @@ class NodeAgentTest(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))
 
+    def test_agent_account_and_reserved_keys(self):
+        shared = {
+            "commonServiceAccount": {"enabled": False},
+            "proxy": {"serviceAccount": {"name": "union-node-agent"}},
+        }
+        for values, expected in (
+            (agent("readiness", **shared), "the operator proxy also run as union-node-agent"),
+            (
+                agent("readiness", nodeobserver={"config": {"enabled": False}}),
+                "nodeobserver.config sets enabled",
+            ),
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "config": {"enabled": False}}),
+                "uvolMountBroker.config sets enabled",
+            ),
+            (
+                watcher(config={"stateDir": "/var/lib/kubelet/pod-resources"}),
+                "both use /var/lib/kubelet/pod-resources",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, render(values, success=False))
+        # The broker alone never calls the API, so no grant is at stake.
+        self.assertIsNotNone(render(agent("broker", **shared)))
+
     def test_readiness_may_not_wait_for_the_moved_broker(self):
         wait = {
             "criticalDaemonSets": [
@@ -1144,6 +1169,15 @@ class GpuQuarantineTest(unittest.TestCase):
             (
                 {"opencost": {"enabled": True, "serviceAccount": {"name": "operator-system"}}},
                 "opencost",
+            ),
+            # Accounts the chart names itself: kube-state-metrics and a hook.
+            (
+                {"operator": {"serviceAccount": {"name": "gpu-test-kube-state-metrics"}}},
+                "kube-state-metrics",
+            ),
+            (
+                {"operator": {"serviceAccount": {"name": "flyte-webhook-cleanup"}}},
+                "the webhook cleanup hook",
             ),
         ):
             with self.subTest(workload=workload):

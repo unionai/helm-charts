@@ -601,7 +601,18 @@ node observer, BuildKit, Fluent Bit and the subcharts take theirs from the value
 does the operator. Each workload counts only when it renders.
 */}}
 {{- define "gpuQuarantine.operatorAccountSharers" -}}
-{{- $operator := include "operator.serviceAccountName" . -}}
+{{- include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "") -}}
+{{- end -}}
+
+{{/*
+The rendered chart workloads, hooks included, that run as .account, other than the one
+named .self, as a comma-separated list, or "" when there are none.
+*/}}
+{{- define "dataplane.accountSharers" -}}
+{{- $operator := .account -}}
+{{- $self := .self -}}
+{{- $ctx := .ctx -}}
+{{- with .ctx -}}
 {{- $accounts := list (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
 {{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
 {{- $accounts = append $accounts (dict "name" "the leaseworker" "sa" (include "leaseworker.serviceAccountName" .)) -}}
@@ -635,7 +646,7 @@ does the operator. Each workload counts only when it renders.
 {{- end -}}
 {{- if include "serving.useVendoredGateway" . -}}
 {{- range $component := list "controller" "webhook" "autoscaler" "activator" "kourier" -}}
-{{- $accounts = append $accounts (dict "name" (printf "the knative %s" $component) "sa" (include (printf "knative.%s.serviceAccountName" $component) $)) -}}
+{{- $accounts = append $accounts (dict "name" (printf "the knative %s" $component) "sa" (include (printf "knative.%s.serviceAccountName" $component) $ctx)) -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.fluentbit.enabled -}}
@@ -643,15 +654,26 @@ does the operator. Each workload counts only when it renders.
 {{- end -}}
 {{- if .Values.prometheus.enabled -}}
 {{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
-{{- range $sub := list "kube-state-metrics" "prometheus-node-exporter" -}}
-{{- with ((index $.Values.prometheus $sub | default dict).serviceAccount | default dict).name -}}
-{{- $accounts = append $accounts (dict "name" (printf "prometheus.%s" $sub) "sa" .) -}}
+{{- $accounts = append $accounts (dict "name" "kube-state-metrics" "sa" (include "prometheus.kubeStateMetricsServiceAccountName" .)) -}}
+{{- with ((index $ctx.Values.prometheus "prometheus-node-exporter" | default dict).serviceAccount | default dict).name -}}
+{{- $accounts = append $accounts (dict "name" "prometheus.prometheus-node-exporter" "sa" .) -}}
 {{- end -}}
 {{- end -}}
+{{- /* Hooks run on a later install or upgrade with the grants already bound. */ -}}
+{{- if and .Values.imagePrewarm.enabled .Values.global.imageMirrors -}}
+{{- $accounts = append $accounts (dict "name" "the image pre-warm Job" "sa" "image-prewarm") -}}
+{{- end -}}
+{{- $accounts = append $accounts (dict "name" "the pre-upgrade hook" "sa" (printf "%s-pre-upgrade" .Release.Name)) -}}
+{{- if and .Values.flytepropellerwebhook.enabled .Values.flytepropellerwebhook.legacyWebhookCleanup.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the webhook cleanup hook" "sa" (include "webhook.cleanupServiceAccountName" .)) -}}
+{{- end -}}
+{{- /* The Envoy gateway sets no account, so it runs as default. */ -}}
+{{- if include "serving.renderGateway" . -}}
+{{- $accounts = append $accounts (dict "name" "the Envoy gateway" "sa" "default") -}}
 {{- end -}}
 {{- /* Other subcharts take an account name from the values only when it is set. */ -}}
 {{- range $sub := list "dcgm-exporter" "opencost" "metrics-server" "ingress-nginx" -}}
-{{- $values := index $.Values $sub | default dict -}}
+{{- $values := index $ctx.Values $sub | default dict -}}
 {{- if $values.enabled -}}
 {{- with ($values.serviceAccount | default dict).name -}}
 {{- $accounts = append $accounts (dict "name" $sub "sa" .) -}}
@@ -660,11 +682,12 @@ does the operator. Each workload counts only when it renders.
 {{- end -}}
 {{- $names := list -}}
 {{- range $accounts -}}
-{{- if eq .sa $operator -}}
+{{- if and (eq .sa $operator) (ne .name $self) -}}
 {{- $names = append $names .name -}}
 {{- end -}}
 {{- end -}}
 {{- join ", " $names -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -2042,6 +2065,25 @@ binds it, and the quarantine guard compares it with the operator's account.
 {{- define "prometheus.serverServiceAccountName" -}}
 {{- $prom := .Values.prometheus -}}
 {{- default ($prom.server.fullnameOverride | trunc 63 | trimSuffix "-") ((($prom.serviceAccounts).server).name) -}}
+{{- end -}}
+
+{{/*
+The kube-state-metrics subchart's full name and the account it runs as, for
+templates/prometheus/rbac.yaml and the quarantine guard.
+*/}}
+{{- define "prometheus.kubeStateMetricsName" -}}
+{{- $ksm := index .Values.prometheus "kube-state-metrics" | default dict -}}
+{{- if $ksm.fullnameOverride -}}
+{{- $ksm.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $n := default "kube-state-metrics" $ksm.nameOverride -}}
+{{- ternary (.Release.Name | trunc 63 | trimSuffix "-") (printf "%s-%s" .Release.Name $n | trunc 63 | trimSuffix "-") (contains $n .Release.Name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "prometheus.kubeStateMetricsServiceAccountName" -}}
+{{- $ksm := index .Values.prometheus "kube-state-metrics" | default dict -}}
+{{- default (include "prometheus.kubeStateMetricsName" .) (($ksm.serviceAccount).name) -}}
 {{- end -}}
 
 {{/*

@@ -4,14 +4,8 @@
 {{- $ksm := index $prom "kube-state-metrics" }}
 
 {{- $promSA := include "prometheus.serverServiceAccountName" . }}
-{{- $ksmName := "" }}
-{{- if $ksm.fullnameOverride }}
-{{- $ksmName = $ksm.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- $n := default "kube-state-metrics" $ksm.nameOverride }}
-{{- $ksmName = ternary (.Release.Name | trunc 63 | trimSuffix "-") (printf "%s-%s" .Release.Name $n | trunc 63 | trimSuffix "-") (contains $n .Release.Name) }}
-{{- end }}
-{{- $ksmSA := default $ksmName (($ksm.serviceAccount).name) }}
+{{- $ksmName := include "prometheus.kubeStateMetricsName" . }}
+{{- $ksmSA := include "prometheus.kubeStateMetricsServiceAccountName" . }}
 
 {{- $ksmRules := dict
   "pods"            (dict "apiGroups" (list "") "resources" (list "pods"))
