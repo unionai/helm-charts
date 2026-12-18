@@ -5392,7 +5392,7 @@ data:
       "annotations": {
         "list": []
       },
-      "description": "GPU fault handling for the Union dataplane: nodes the operator holds in GPU quarantine, critical GPU faults by node and GPU, and whether the Union node agent, which runs the fault watcher, is ready on its nodes. Shipped only when unionNodeAgent.components.gpuFaultWatcher or config.gpuQuarantine is enabled. The node agent panels ship only with the watcher.",
+      "description": "GPU fault handling for the Union dataplane: nodes the operator holds in GPU quarantine, critical GPU faults by node and GPU, and whether the Union node agent, which runs the fault watcher, is ready on its nodes. Shipped only when unionNodeAgent.components.gpuFaultWatcher or config.gpuQuarantine is enabled. The node agent panels and the fault table ship only with the watcher, and the quarantine panels only with quarantine.",
       "editable": true,
       "fiscalYearStartMonth": 0,
       "graphTooltip": 1,
@@ -5429,142 +5429,12 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Nodes carrying the union.ai/gpu-quarantine taint. Only the operator replica holding the quarantine lease reports them, so the panel takes the maximum.",
-          "fieldConfig": {
-            "defaults": {
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "green",
-                    "value": null
-                  },
-                  {
-                    "color": "orange",
-                    "value": 1
-                  }
-                ]
-              }
-            }
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 8,
-            "x": 0,
-            "y": 1
-          },
-          "id": 2,
-          "options": {
-            "colorMode": "background",
-            "graphMode": "none",
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "textMode": "value"
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "max(union_gpuquarantine_quarantined_nodes{namespace=~\"$namespace\"})",
-              "refId": "A",
-              "instant": true,
-              "range": false
-            }
-          ],
-          "title": "Quarantined GPU nodes",
-          "type": "stat"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "description": "Quarantined nodes whose GPUXidCritical condition was cleared without the union.ai/gpu-quarantine-release annotation. They stay out of scheduling until released or replaced.",
-          "fieldConfig": {
-            "defaults": {
-              "color": {
-                "mode": "thresholds"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "green",
-                    "value": null
-                  },
-                  {
-                    "color": "orange",
-                    "value": 1
-                  }
-                ]
-              }
-            }
-          },
-          "gridPos": {
-            "h": 4,
-            "w": 8,
-            "x": 8,
-            "y": 1
-          },
-          "id": 3,
-          "options": {
-            "colorMode": "background",
-            "graphMode": "none",
-            "reduceOptions": {
-              "calcs": [
-                "lastNotNull"
-              ]
-            },
-            "textMode": "value"
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "max(union_gpuquarantine_held_nodes{namespace=~\"$namespace\"})",
-              "refId": "A",
-              "instant": true,
-              "range": false
-            }
-          ],
-          "title": "Held for release",
-          "type": "stat"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
           "description": "Nodes the union-node-agent DaemonSet, which runs the fault watcher, should run on that have no ready agent pod, from kube-state-metrics. Faults on those nodes go unreported. With the watcher alone the agent runs on GPU nodes only, and next to another component on every node, so CPU nodes count too. Unavailable when kube-state-metrics reports no agent DaemonSet, as after the DaemonSet was deleted.",
           "fieldConfig": {
             "defaults": {
               "color": {
                 "mode": "thresholds"
               },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "green",
-                    "value": null
-                  },
-                  {
-                    "color": "orange",
-                    "value": 1
-                  }
-                ]
-              },
-              "noValue": "Unavailable",
               "mappings": [
                 {
                   "options": {
@@ -5577,7 +5447,21 @@ data:
                   },
                   "type": "special"
                 }
-              ]
+              ],
+              "noValue": "Unavailable",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 1
+                  }
+                ]
+              }
             }
           },
           "gridPos": {
@@ -5604,78 +5488,13 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(kube_daemonset_status_number_unavailable{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
-              "refId": "A",
               "instant": true,
-              "range": false
+              "range": false,
+              "refId": "A"
             }
           ],
           "title": "Nodes without a ready node agent",
           "type": "stat"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "description": "Quarantined nodes and those of them held for the release annotation.",
-          "fieldConfig": {
-            "defaults": {
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "fillOpacity": 10,
-                "lineWidth": 1,
-                "showPoints": "never"
-              },
-              "decimals": 0,
-              "min": 0
-            }
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 5
-          },
-          "id": 5,
-          "options": {
-            "legend": {
-              "calcs": [
-                "lastNotNull",
-                "max"
-              ],
-              "displayMode": "table",
-              "placement": "bottom"
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "max(union_gpuquarantine_quarantined_nodes{namespace=~\"$namespace\"})",
-              "refId": "A",
-              "legendFormat": "quarantined"
-            },
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "max(union_gpuquarantine_held_nodes{namespace=~\"$namespace\"})",
-              "refId": "B",
-              "legendFormat": "held for release"
-            }
-          ],
-          "title": "Quarantined and held nodes",
-          "type": "timeseries"
         },
         {
           "datasource": {
@@ -5726,8 +5545,8 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(kube_daemonset_status_desired_number_scheduled{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
-              "refId": "A",
-              "legendFormat": "agent nodes"
+              "legendFormat": "agent nodes",
+              "refId": "A"
             },
             {
               "datasource": {
@@ -5735,8 +5554,8 @@ data:
                 "uid": "${datasource}"
               },
               "expr": "max(kube_daemonset_status_number_ready{namespace=~\"$namespace\", daemonset=\"union-node-agent\"})",
-              "refId": "B",
-              "legendFormat": "ready agents"
+              "legendFormat": "ready agents",
+              "refId": "B"
             }
           ],
           "title": "Fault watcher availability",
@@ -5747,64 +5566,17 @@ data:
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Each node carrying the quarantine taint, with the fault that put it there.",
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 13
-          },
-          "id": 7,
-          "options": {
-            "showHeader": true
-          },
-          "targets": [
-            {
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "max by (node, reason) (union_gpuquarantine_node_quarantined{namespace=~\"$namespace\"})",
-              "refId": "A",
-              "instant": true,
-              "range": false,
-              "format": "table"
-            }
-          ],
-          "title": "Quarantined nodes",
-          "transformations": [
-            {
-              "id": "organize",
-              "options": {
-                "excludeByName": {
-                  "Time": true
-                },
-                "renameByName": {
-                  "node": "Node",
-                  "reason": "Fault",
-                  "Value": "Quarantined"
-                }
-              }
-            }
-          ],
-          "type": "table"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
           "description": "Critical faults the watcher counted in the selected time range, by node, GPU, kind and code. Each fault counts once however many pods shared the GPU. A series appears with its first fault already counted, which increase() misses, so a series that is new in the range counts in full, including one whose node was replaced before the range ended. A series with a sample in the hour before the range is not new, so a scrape gap at the start of the range does not count its earlier faults again. For a new series that resets, as when the watcher restarts in place, increase() minus delta() adds back the faults counted before the reset. For an older series without a reset in the range, increase() also misses the change between its last value before the range and its first value in it. A rise there counts as the difference. A drop, as when the watcher restarted in place at the start of the range, is a reset, so that first value counts. A series with one sample in the range counts only that change. For a series with a reset in the range, the first value in the range is not known, so a rise at the start of the range does not count. A new series with a single sample, which increase() cannot read, counts its last value. The counts are estimates: increase() extrapolates to the edges of the range and can give a fraction, and a reset in the range can hide a rise. The table rounds them to whole faults. The GPU columns stay empty on watcher images that do not label faults by GPU.",
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 0
+            }
+          },
           "gridPos": {
             "h": 8,
             "w": 12,
             "x": 12,
             "y": 13
-          },
-          "fieldConfig": {
-            "defaults": {
-              "decimals": 0
-            }
           },
           "id": 8,
           "options": {
@@ -5816,11 +5588,11 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "sum by (node, gpu, UUID, kind, code) (\n  (((last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) + clamp_min(increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - delta(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]), 0)) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range])) unless last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range))\n  or\n  (((increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) * 0) + (((min_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range)) >= 0 or min_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) < last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range)) unless resets(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) > 0) or (increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) * 0)) > 0)\n) > 0",
-              "refId": "A",
+              "expr": "sum by (node, gpu, UUID, kind, code) (\n  (((last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) + clamp_min(increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - delta(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]), 0)) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range])) unless last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range))\n  or\n  (((increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) * 0) + (((min_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) - last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range)) \u003e= 0 or min_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) \u003c last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[1h] offset $__range)) unless resets(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) \u003e 0) or (increase(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) or last_over_time(union_gpufaultwatcher_faults_total{severity=\"critical\", namespace=~\"$namespace\"}[$__range]) * 0)) \u003e 0)\n) \u003e 0",
+              "format": "table",
               "instant": true,
               "range": false,
-              "format": "table"
+              "refId": "A"
             }
           ],
           "title": "Critical GPU faults in the time range",
@@ -5832,12 +5604,12 @@ data:
                   "Time": true
                 },
                 "renameByName": {
-                  "node": "Node",
-                  "gpu": "GPU",
                   "UUID": "GPU UUID",
-                  "kind": "Kind",
+                  "Value": "Faults (estimate)",
                   "code": "Code",
-                  "Value": "Faults (estimate)"
+                  "gpu": "GPU",
+                  "kind": "Kind",
+                  "node": "Node"
                 }
               }
             }
@@ -5901,7 +5673,6 @@ data:
       "uid": "union-dp-gpu-faults",
       "version": 1
     }
-    
 
 ---
 # Source: dataplane/templates/nodeagent/configmap.yaml
@@ -6387,295 +6158,308 @@ data:
       static_configs:
       - targets:
         - localhost:9090
-    - job_name: 'kube-state-metrics'
-      metrics_path: /metrics
-      scrape_interval: 1m
-      honor_labels: true
+    - honor_labels: true
+      job_name: kube-state-metrics
       kubernetes_sd_configs:
-        - role: endpoints
-          namespaces:
-            own_namespace: true
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_name]
-          regex: kube-state-metrics
-          action: keep
-        - source_labels: [__meta_kubernetes_endpoint_port_name]
-          regex: http
-          action: keep
+      - namespaces:
+          own_namespace: true
+        role: endpoints
       metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_pod_status_ready|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
-          action: keep
-        - source_labels: [__name__, phase]
-          separator: ";"
-          regex: "kube_pod_status_phase;(Succeeded|Failed)"
-          action: drop
-        - source_labels: [node]
-          target_label: nodename
-          regex: "(.*)"
-          action: replace
-        - source_labels: [label_node_group_name]
-          action: replace
-          regex: "(.+)"
-          target_label: label_node_pool_name
-    - job_name: 'opencost'
+      - action: keep
+        regex: kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total|kube_daemonset_status_(desired_number_scheduled|current_number_scheduled|number_ready)|kube_pod_status_ready|kube_pod_created|kube_pod_deletion_timestamp
+        source_labels:
+        - __name__
+      - action: drop
+        regex: kube_pod_status_phase;(Succeeded|Failed)
+        separator: ;
+        source_labels:
+        - __name__
+        - phase
+      - action: replace
+        regex: (.*)
+        source_labels:
+        - node
+        target_label: nodename
+      - action: replace
+        regex: (.+)
+        source_labels:
+        - label_node_group_name
+        target_label: label_node_pool_name
       metrics_path: /metrics
-      scrape_interval: 1m
-      honor_labels: true
-      kubernetes_sd_configs:
-        - role: endpoints
-          namespaces:
-            own_namespace: true
       relabel_configs:
-        - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_name]
-          regex: opencost
-          action: keep
-        - source_labels: [__meta_kubernetes_endpoint_port_name]
-          regex: http
-          action: keep
+      - action: keep
+        regex: kube-state-metrics
+        source_labels:
+        - __meta_kubernetes_service_label_app_kubernetes_io_name
+      - action: keep
+        regex: http
+        source_labels:
+        - __meta_kubernetes_endpoint_port_name
+      scrape_interval: 1m
+    - honor_labels: true
+      job_name: opencost
+      kubernetes_sd_configs:
+      - namespaces:
+          own_namespace: true
+        role: endpoints
       metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "kube_node_labels|kube_pod_labels|node_total_hourly_cost|node_ram_hourly_cost|node_cpu_hourly_cost|node_gpu_hourly_cost"
-          action: keep
-        # Drop node-label bloat (NFD/azure/karpenter feature labels, noisiest NVIDIA
-        # GFD timestamp) so kube_node_labels stays under AMP's per-series size limit.
-        # providerID and nvidia_com_gpu_deploy_* are intentionally kept: dropping the
-        # flapping providerID collapses opencost's two kube_node_labels variants onto
-        # one identity and triggers AMP "duplicate sample … NaN" 400s. Keep this regex
-        # in sync with the control plane's corresponding labeldrop.
-        - action: labeldrop
-          regex: "label_(feature_node_kubernetes_io_.+|kubernetes_azure_com_.+|karpenter_k8s_aws_.+|nvidia_com_gfd_timestamp)"
-    - job_name: 'union-services'
+      - action: keep
+        regex: kube_node_labels|kube_pod_labels|node_total_hourly_cost|node_ram_hourly_cost|node_cpu_hourly_cost|node_gpu_hourly_cost
+        source_labels:
+        - __name__
+      - action: labeldrop
+        regex: label_(feature_node_kubernetes_io_.+|kubernetes_azure_com_.+|karpenter_k8s_aws_.+|nvidia_com_gfd_timestamp)
       metrics_path: /metrics
-      scrape_interval: 1m
-      honor_labels: true
-      kubernetes_sd_configs:
-        - role: endpoints
-          namespaces:
-            own_namespace: true
       relabel_configs:
-        - source_labels: [__meta_kubernetes_service_label_platform_union_ai_prometheus_group]
-          regex: .+
-          action: keep
-        - source_labels: [__meta_kubernetes_endpoint_port_name]
-          regex: debug
-          action: keep
-    # API server metrics, as the managed dataplanes scrape them: object counts and
-    # request rates for the resources Union drives. Discovers each API server endpoint
-    # behind the default/kubernetes Service, so counters from different API servers
-    # stay separate series.
-    - job_name: 'kubernetes-apiservers'
-      scrape_interval: 30s
+      - action: keep
+        regex: opencost
+        source_labels:
+        - __meta_kubernetes_service_label_app_kubernetes_io_name
+      - action: keep
+        regex: http
+        source_labels:
+        - __meta_kubernetes_endpoint_port_name
+      scrape_interval: 1m
+    - honor_labels: true
+      job_name: union-services
+      kubernetes_sd_configs:
+      - namespaces:
+          own_namespace: true
+        role: endpoints
+      metrics_path: /metrics
+      relabel_configs:
+      - action: keep
+        regex: .+
+        source_labels:
+        - __meta_kubernetes_service_label_platform_union_ai_prometheus_group
+      - action: keep
+        regex: debug
+        source_labels:
+        - __meta_kubernetes_endpoint_port_name
+      scrape_interval: 1m
+    - bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      job_name: kubernetes-apiservers
+      kubernetes_sd_configs:
+      - namespaces:
+          names:
+          - default
+        role: endpoints
+      metric_relabel_configs:
+      - action: replace
+        regex: workqueue_.*
+        replacement: union_cloud_replacement
+        source_labels:
+        - __name__
+        target_label: resource
+      - action: keep
+        regex: ((apiserver_request_.*|apiserver_response_.*|workqueue_.*);(flyteworkflows(\.flyte\.lyft\.com)?|nodes|pods|events|union_cloud_replacement))|((apiserver_storage_size_bytes|apiserver_storage_objects|apiserver_storage_events_received_total);.*)
+        source_labels:
+        - __name__
+        - resource
+      relabel_configs:
+      - action: keep
+        regex: default;kubernetes;https
+        source_labels:
+        - __meta_kubernetes_namespace
+        - __meta_kubernetes_service_name
+        - __meta_kubernetes_endpoint_port_name
       scheme: https
-      kubernetes_sd_configs:
-        - role: endpoints
-          namespaces:
-            names: [default]
-      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      scrape_interval: 30s
       tls_config:
         ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
         insecure_skip_verify: false
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
-          regex: default;kubernetes;https
-          action: keep
-      metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: workqueue_.*
-          target_label: resource
-          replacement: union_cloud_replacement
-          action: replace
-        - source_labels: [__name__, resource]
-          regex: "((apiserver_request_.*|apiserver_response_.*|workqueue_.*);(flyteworkflows(\\.flyte\\.lyft\\.com)?|nodes|pods|events|union_cloud_replacement))|((apiserver_storage_size_bytes|apiserver_storage_objects|apiserver_storage_events_received_total);.*)"
-          action: keep
-    # cAdvisor container metrics for CPU and memory tracking (Infrastructure panels and
-    # task-level monitoring). Scrapes the kubelet cadvisor endpoint through the API server
-    # proxy, so Prometheus needs no network path to the kubelet, in either scope mode.
-    - job_name: 'kubernetes-cadvisor'
-      metrics_path: /metrics
-      scheme: https
+    - bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      job_name: kubernetes-cadvisor
       kubernetes_sd_configs:
-        - role: node
-      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+      - role: node
+      metric_relabel_configs:
+      - action: keep
+        regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes
+        source_labels:
+        - __name__
+      metrics_path: /metrics
+      relabel_configs:
+      - action: labelmap
+        regex: __meta_kubernetes_node_label_(.+)
+      - replacement: kubernetes.default.svc:443
+        target_label: __address__
+      - regex: (.+)
+        replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+        source_labels:
+        - __meta_kubernetes_node_name
+        target_label: __metrics_path__
+      scheme: https
       tls_config:
         ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
         insecure_skip_verify: true
-      metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "container_cpu_usage_seconds_total|container_memory_working_set_bytes"
-          action: keep
-      relabel_configs:
-        - action: labelmap
-          regex: __meta_kubernetes_node_label_(.+)
-        - target_label: __address__
-          replacement: kubernetes.default.svc:443
-        - source_labels: [__meta_kubernetes_node_name]
-          regex: (.+)
-          target_label: __metrics_path__
-          replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
-    # Flyte propeller metrics for execution info and fast task duration.
-    # No-op when propeller is not deployed (no pods match the label selector).
-    - job_name: 'flytepropeller'
+    - job_name: flytepropeller
       kubernetes_sd_configs:
-        - role: pod
-          namespaces:
-            own_namespace: true
-          selectors:
-            - role: pod
-              label: app.kubernetes.io/name=flytepropeller
+      - namespaces:
+          own_namespace: true
+        role: pod
+        selectors:
+        - label: app.kubernetes.io/name=flytepropeller
+          role: pod
       metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "flyte:propeller:all:round:execution_info|flyte:propeller:all:node:fast_task:fast_task_execution_duration"
-          action: keep
+      - action: keep
+        regex: flyte:propeller:all:round:execution_info|flyte:propeller:all:node:fast_task:fast_task_execution_duration
+        source_labels:
+        - __name__
       relabel_configs:
-        - source_labels: [__meta_kubernetes_pod_container_name]
-          regex: flytepropeller
-          action: keep
-        - source_labels: [__meta_kubernetes_namespace]
-          action: replace
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_name]
-          action: replace
-          target_label: pod
-    # Inline leaseworker metrics (orchestrator tasks).
-    # No-op when it is not deployed (no pods match the label selector).
-    - job_name: 'inline-leaseworker'
+      - action: keep
+        regex: flytepropeller
+        source_labels:
+        - __meta_kubernetes_pod_container_name
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_namespace
+        target_label: namespace
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_pod_name
+        target_label: pod
+    - job_name: inline-leaseworker
       kubernetes_sd_configs:
-        - role: pod
-          namespaces:
-            own_namespace: true
-          selectors:
-            - role: pod
-              label: app=inline-leaseworker
+      - namespaces:
+          own_namespace: true
+        role: pod
+        selectors:
+        - label: app=inline-leaseworker
+          role: pod
       metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "inline_leaseworker_.*"
-          action: keep
+      - action: keep
+        regex: inline_leaseworker_.*
+        source_labels:
+        - __name__
       relabel_configs:
-        - source_labels: [__meta_kubernetes_pod_container_name]
-          regex: inline-leaseworker
-          action: keep
-        - source_labels: [__meta_kubernetes_namespace]
-          action: replace
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_name]
-          action: replace
-          target_label: pod
-    # Kourier gateway (envoy) metrics for app serving.
-    # No-op when serving is not enabled (no pods match the label selector).
-    - job_name: 'serving-envoy'
+      - action: keep
+        regex: inline-leaseworker
+        source_labels:
+        - __meta_kubernetes_pod_container_name
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_namespace
+        target_label: namespace
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_pod_name
+        target_label: pod
+    - job_name: serving-envoy
       kubernetes_sd_configs:
-        - role: pod
-          namespaces:
-            own_namespace: true
-          selectors:
-            - role: pod
-              label: app=3scale-kourier-gateway
+      - namespaces:
+          own_namespace: true
+        role: pod
+        selectors:
+        - label: app=3scale-kourier-gateway
+          role: pod
+      metric_relabel_configs:
+      - action: keep
+        regex: envoy_cluster_upstream_rq_xx|envoy_cluster_upstream_rq_time_bucket
+        source_labels:
+        - __name__
       metrics_path: /stats/prometheus
-      metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "envoy_cluster_upstream_rq_xx|envoy_cluster_upstream_rq_time_bucket"
-          action: keep
       relabel_configs:
-        - source_labels: [__meta_kubernetes_pod_container_port_name]
-          regex: metrics
-          action: keep
-        - source_labels: [__meta_kubernetes_namespace]
-          action: replace
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_name]
-          action: replace
-          target_label: pod
-    # vLLM/SGLang serving metrics for the app Metrics tab (TTFT, TPOT, tokens/s).
-    # No-op when no app pod carries the union.ai/llm-metrics annotation, which the
-    # operator sets on vLLM/SGLang apps.
-    - job_name: 'app-llm-metrics'
+      - action: keep
+        regex: metrics
+        source_labels:
+        - __meta_kubernetes_pod_container_port_name
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_namespace
+        target_label: namespace
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_pod_name
+        target_label: pod
+    - job_name: app-llm-metrics
+      kubernetes_sd_configs:
+      - namespaces:
+          own_namespace: true
+        role: pod
+      metric_relabel_configs:
+      - action: keep
+        regex: (vllm|sglang):(time_to_first_token_seconds|inter_token_latency_seconds|e2e_request_latency_seconds)_(bucket|sum|count)|(vllm|sglang):generation_tokens_total
+        source_labels:
+        - __name__
+      metrics_path: /metrics
+      relabel_configs:
+      - action: keep
+        regex: "true"
+        source_labels:
+        - __meta_kubernetes_pod_annotation_union_ai_llm_metrics
+      - action: drop
+        regex: queue-proxy
+        source_labels:
+        - __meta_kubernetes_pod_container_name
+      - regex: (\d+);(.+)
+        replacement: ${2}:${1}
+        source_labels:
+        - __meta_kubernetes_pod_annotation_union_ai_llm_metrics_port
+        - __meta_kubernetes_pod_ip
+        target_label: __address__
+      - source_labels:
+        - __meta_kubernetes_namespace
+        target_label: namespace
+      - source_labels:
+        - __meta_kubernetes_pod_name
+        target_label: pod
       scrape_interval: 30s
-      # OpenMetrics lets SGLang escape `sglang:` to `sglang_`, which the allowlist below drops.
-      scrape_protocols: [ PrometheusText0.0.4 ]
+      scrape_protocols:
+      - PrometheusText0.0.4
+    - job_name: gpu-metrics
       kubernetes_sd_configs:
-        - role: pod
-          # Cluster-wide only when kube-state-metrics collects every namespace (the
-          # full-privilege overlay), which templates/prometheus/rbac.yaml grants then.
-          namespaces:
-            own_namespace: true
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_pod_annotation_union_ai_llm_metrics]
-          regex: "true"
-          action: keep
-        - source_labels: [__meta_kubernetes_pod_container_name]
-          regex: "queue-proxy"
-          action: drop
-        - source_labels: [__meta_kubernetes_pod_annotation_union_ai_llm_metrics_port, __meta_kubernetes_pod_ip]
-          regex: (\d+);(.+)
-          target_label: __address__
-          replacement: ${2}:${1}
-        - source_labels: [__meta_kubernetes_namespace]
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_name]
-          target_label: pod
-      metrics_path: /metrics
+      - namespaces:
+          own_namespace: true
+        role: pod
+        selectors:
+        - label: app.kubernetes.io/name=dcgm-exporter
+          role: pod
       metric_relabel_configs:
-        # Only the families the app Metrics tab charts; vLLM exposes ~350 series per model otherwise.
-        - source_labels: [__name__]
-          regex: "(vllm|sglang):(time_to_first_token_seconds|inter_token_latency_seconds|e2e_request_latency_seconds)_(bucket|sum|count)|(vllm|sglang):generation_tokens_total"
-          action: keep
-    # DCGM GPU metrics.
-    # No-op when dcgm-exporter is not deployed (no pods match the label selector).
-    # Only finds dcgm-exporter in the release namespace, where the subchart deploys it;
-    # one managed elsewhere (e.g. by the NVIDIA GPU operator) is not scraped.
-    - job_name: 'gpu-metrics'
+      - action: keep
+        regex: DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_MEM_COPY_UTIL|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE|DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_SM_ACTIVE|DCGM_FI_PROF_SM_OCCUPANCY|DCGM_FI_PROF_PIPE_TENSOR_ACTIVE|DCGM_FI_PROF_DRAM_ACTIVE|DCGM_FI_DEV_POWER_USAGE|DCGM_FI_DEV_GPU_TEMP
+        source_labels:
+        - __name__
+      relabel_configs:
+      - action: replace
+        regex: (.*)
+        replacement: ${1}:9400
+        source_labels:
+        - __meta_kubernetes_pod_ip
+        target_label: __address__
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_namespace
+        target_label: namespace
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_pod_name
+        target_label: pod
+      - action: replace
+        source_labels:
+        - __meta_kubernetes_pod_node_name
+        target_label: node
+    - honor_labels: true
+      job_name: gpufaultwatcher
       kubernetes_sd_configs:
-        - role: pod
-          namespaces:
-            own_namespace: true
-          selectors:
-            - role: pod
-              label: app.kubernetes.io/name=dcgm-exporter
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_pod_ip]
-          regex: '(.*)'
-          target_label: __address__
-          replacement: '${1}:9400'
-          action: replace
-        - source_labels: [__meta_kubernetes_namespace]
-          action: replace
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_name]
-          action: replace
-          target_label: pod
-        - source_labels: [__meta_kubernetes_pod_node_name]
-          action: replace
-          target_label: node
-      metric_relabel_configs:
-        - source_labels: [__name__]
-          regex: "DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_MEM_COPY_UTIL|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE|DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_SM_ACTIVE|DCGM_FI_PROF_SM_OCCUPANCY|DCGM_FI_PROF_PIPE_TENSOR_ACTIVE|DCGM_FI_PROF_DRAM_ACTIVE|DCGM_FI_DEV_POWER_USAGE|DCGM_FI_DEV_GPU_TEMP"
-          action: keep
-    # GPU fault watcher, only with unionNodeAgent.components.gpuFaultWatcher. It mirrors the
-    # union-gpufaultwatcher ServiceMonitor: the node the watcher runs on becomes the node
-    # label, and honor_labels keeps the faulting pod's namespace and pod on
-    # union_gpufaultwatcher_pod_faults_total. This Prometheus loads no PrometheusRules,
-    # so the GPU alerts need Prometheus Operator or rules loaded some other way.
-    - job_name: 'gpufaultwatcher'
+      - namespaces:
+          own_namespace: true
+        role: pod
+        selectors:
+        - label: app.kubernetes.io/name=union-node-agent,app.kubernetes.io/instance=release-name
+          role: pod
       metrics_path: /metrics
+      relabel_configs:
+      - action: keep
+        regex: gpu-metrics
+        source_labels:
+        - __meta_kubernetes_pod_container_port_name
+      - source_labels:
+        - __meta_kubernetes_namespace
+        target_label: namespace
+      - source_labels:
+        - __meta_kubernetes_pod_node_name
+        target_label: node
       scrape_interval: 1m
-      honor_labels: true
-      kubernetes_sd_configs:
-        - role: endpoints
-          namespaces:
-            own_namespace: true
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_name]
-          regex: gpufaultwatcher
-          action: keep
-        - source_labels: [__meta_kubernetes_endpoint_port_name]
-          regex: metrics
-          action: keep
-        - source_labels: [__meta_kubernetes_namespace]
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_node_name]
-          target_label: node
-    
   recording_rules.yml: |
     groups:
       - name: cost_calculations_15s
@@ -9566,33 +9350,6 @@ spec:
   selector:
     app: leaseworker
 
-
----
-# Source: dataplane/templates/nodeagent/service.yaml
-# For the ServiceMonitor and the chart's scrape job, which scrape the watcher's metrics
-# on each agent pod through the Service's endpoints. Headless, since nothing connects
-# to the Service itself. It keeps the watcher's name and label, so the scrape
-# configuration does not depend on what else runs in the agent.
-apiVersion: v1
-kind: Service
-metadata:
-  name: union-gpufaultwatcher
-  namespace: "union"
-  labels:
-    app.kubernetes.io/name: gpufaultwatcher
-    app.kubernetes.io/instance: "release-name"
-    platform.union.ai/service-group: "release-name"
-    app.kubernetes.io/managed-by: "Helm"
-spec:
-  clusterIP: None
-  ports:
-    - name: metrics
-      port: 9199
-      targetPort: gpu-metrics
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: union-node-agent
-    app.kubernetes.io/instance: "release-name"
 
 ---
 # Source: dataplane/templates/operator/service-proxy.yaml
@@ -12510,6 +12267,41 @@ spec:
   image: gcr.io/knative-releases/knative.dev/serving/cmd/queue@sha256:a3cc71ce80dbc6df8781f15eac2cf3531a4c9815271799afd8776bef9e6aeaf2
 
 ---
+# Source: dataplane/templates/monitoring/servicemonitor.yaml
+# A PodMonitor rather than a ServiceMonitor: next to another component the agent runs
+# on every node, and one Endpoints object lists at most 1000 pods. Prometheus Operator
+# chooses Endpoints or EndpointSlice discovery for all ServiceMonitors of a Prometheus,
+# not for one of them.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: union-gpufaultwatcher
+  namespace: "union"
+  labels:
+    release: "release-name"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: union-node-agent
+      app.kubernetes.io/instance: "release-name"
+  namespaceSelector:
+    matchNames:
+      - "union"
+  podMetricsEndpoints:
+    - port: gpu-metrics
+      interval: 1m
+      path: /metrics
+      # Faults are counted per node, so the node becomes a label and the watcher's own
+      # pod name is dropped. honorLabels keeps the faulting pod's namespace and pod on
+      # union_gpufaultwatcher_pod_faults_total.
+      honorLabels: true
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+        - action: labeldrop
+          regex: pod
+
+---
 # Source: dataplane/templates/monitoring/prometheusrule.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -13331,37 +13123,6 @@ spec:
       interval: 1m
       path: /metrics
       honorLabels: true
----
-# Source: dataplane/templates/monitoring/servicemonitor.yaml
-apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
-metadata:
-  name: union-gpufaultwatcher
-  namespace: "union"
-  labels:
-    release: "release-name"
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: gpufaultwatcher
-      app.kubernetes.io/instance: "release-name"
-  namespaceSelector:
-    matchNames:
-      - "union"
-  endpoints:
-    - port: metrics
-      interval: 1m
-      path: /metrics
-      # Faults are counted per node, so the node becomes a label and the watcher's own
-      # pod name is dropped. honorLabels keeps the faulting pod's namespace and pod on
-      # union_gpufaultwatcher_pod_faults_total.
-      honorLabels: true
-      relabelings:
-        - sourceLabels: [__meta_kubernetes_pod_node_name]
-          targetLabel: node
-        - action: labeldrop
-          regex: pod
-
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml
 apiVersion: admissionregistration.k8s.io/v1
