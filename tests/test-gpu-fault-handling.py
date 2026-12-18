@@ -173,20 +173,19 @@ def rules_for(role, resource):
     }
 
 
-# Each kind in extraObjects that runs pods: its apiVersion and the path of its pod spec.
-POD_SPEC_PATHS = {
-    "Pod": ("v1", "spec"),
-    "ReplicationController": ("v1", "spec.template.spec"),
-    "Deployment": ("apps/v1", "spec.template.spec"),
-    "StatefulSet": ("apps/v1", "spec.template.spec"),
-    "DaemonSet": ("apps/v1", "spec.template.spec"),
-    "ReplicaSet": ("apps/v1", "spec.template.spec"),
-    "Job": ("batch/v1", "spec.template.spec"),
-    "CronJob": ("batch/v1", "spec.jobTemplate.spec.template.spec"),
-    "Service": ("serving.knative.dev/v1", "spec.template.spec"),
-    "Configuration": ("serving.knative.dev/v1", "spec.template.spec"),
-    "Revision": ("serving.knative.dev/v1", "spec"),
-    "Rollout": ("argoproj.io/v1alpha1", "spec.template.spec"),
+# Kinds in extraObjects that run pods: the apiVersion and the path of the map that names
+# the account. Service and Revision are Knative's, the next three the Prometheus
+# Operator's, and Runner stands for an unknown CRD with a pod template in a list.
+ACCOUNT_PATHS = {
+    "Pod": ("v1", ("spec",)),
+    "Deployment": ("apps/v1", ("spec", "template", "spec")),
+    "CronJob": ("batch/v1", ("spec", "jobTemplate", "spec", "template", "spec")),
+    "Service": ("serving.knative.dev/v1", ("spec", "template", "spec")),
+    "Revision": ("serving.knative.dev/v1", ("spec",)),
+    "Prometheus": ("monitoring.coreos.com/v1", ("spec",)),
+    "Alertmanager": ("monitoring.coreos.com/v1", ("spec",)),
+    "ThanosRuler": ("monitoring.coreos.com/v1", ("spec",)),
+    "Runner": ("example.com/v1", ("spec", "runners", 0, "template", "spec")),
 }
 OWN_NODE_POLICIES = ("union-node-agent-own-node-status", "union-node-agent-own-node-events")
 # The reporter rule of the events policy. It accepts an event with only one of the two
@@ -994,7 +993,11 @@ class GpuFaultWatcherTest(unittest.TestCase):
         operator = {**QUARANTINE, "operator": {"serviceAccount": {"name": "union-node-agent"}}}
         preinstall = {"unionNodeAgent": {"preinstallAdmissionPolicies": True}}
         for label, values, sharer in (
-            ("extraObjects", {"extraObjects": [pod]}, "extraObjects Pod custom"),
+            (
+                "extraObjects",
+                {"extraObjects": [pod]},
+                "extraObjects Pod custom at spec.serviceAccountName",
+            ),
             ("quarantine operator", operator, "the operator"),
         ):
             with self.subTest(case=label):
@@ -1708,7 +1711,7 @@ class NodeAgentTest(unittest.TestCase):
                         }
                     ],
                 ),
-                "extraObjects Pod custom also runs as union-node-agent",
+                "extraObjects Pod custom at spec.serviceAccountName also runs as union-node-agent",
             ),
             (
                 agent(
@@ -2365,49 +2368,71 @@ class GpuQuarantineTest(unittest.TestCase):
             field="serviceAccountName",
             account="operator-system",
         ):
-            api_version, path = POD_SPEC_PATHS[kind]
+            api_version, path = ACCOUNT_PATHS[kind]
             metadata = {"name": "custom"}
             if namespace:
                 metadata["namespace"] = namespace
-            item = {"apiVersion": api_version, "kind": kind, "metadata": metadata}
-            node = item
-            for name in path.split("."):
-                node = node.setdefault(name, {})
-            node.update({field: account, "containers": [{"name": "c"}]})
-            return item
+            node = {field: account, "containers": [{"name": "c"}]}
+            for step in reversed(path):
+                node = [node] if isinstance(step, int) else {step: node}
+            return {"apiVersion": api_version, "kind": kind, "metadata": metadata, **node}
+
+        def refused(kind, field="serviceAccountName"):
+            path = "".join(
+                f"[{step}]" if isinstance(step, int) else f".{step}"
+                for step in ACCOUNT_PATHS[kind][1]
+            )
+            return f"extraObjects {kind} custom at {path[1:]}.{field} also runs as operator-system"
 
         # Every kind that runs pods: refused with the operator's account, rendered with
         # another one.
-        for kind in POD_SPEC_PATHS:
+        for kind in ACCOUNT_PATHS:
             with self.subTest(kind=kind):
                 self.assertIn(
-                    f"extraObjects {kind} custom also runs as operator-system",
+                    refused(kind),
                     render({**QUARANTINE, "extraObjects": [workload(kind)]}, success=False),
                 )
-        others = [workload(kind, account="app") for kind in POD_SPEC_PATHS]
+        others = [workload(kind, account="app") for kind in ACCOUNT_PATHS]
         self.assertIsNotNone(render({**QUARANTINE, "extraObjects": others}))
         other = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "other"}}
-        for objects, kind in (
+        for objects, expected in (
             # The deprecated pod field still sets the account.
-            ([workload(field="serviceAccount")], "Deployment"),
+            ([workload(field="serviceAccount")], refused("Deployment", "serviceAccount")),
             # Every document of a string and every item of a list counts.
-            ([yaml.safe_dump(other) + "--- # next\n" + yaml.safe_dump(workload())], "Deployment"),
-            # Helm also splits where the next document starts on the separator line.
-            ([yaml.safe_dump(other) + "---" + yaml.safe_dump(workload())], "Deployment"),
             (
-                [{"apiVersion": "v1", "kind": "List", "items": [other, workload("DaemonSet")]}],
-                "DaemonSet",
+                [yaml.safe_dump(other) + "--- # next\n" + yaml.safe_dump(workload())],
+                refused("Deployment"),
+            ),
+            # Helm also splits where the next document starts on the separator line.
+            ([yaml.safe_dump(other) + "---" + yaml.safe_dump(workload())], refused("Deployment")),
+            (
+                [{"apiVersion": "v1", "kind": "List", "items": [other, workload("Pod")]}],
+                refused("Pod"),
             ),
             (
                 [{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": [workload()]}],
-                "Deployment",
+                refused("Deployment"),
             ),
         ):
             with self.subTest(objects=objects):
                 self.assertIn(
-                    f"extraObjects {kind} custom also runs as operator-system",
-                    render({**QUARANTINE, "extraObjects": objects}, success=False),
+                    expected, render({**QUARANTINE, "extraObjects": objects}, success=False)
                 )
+        # Free-form values with the same key are not accounts: an annotation, a ConfigMap
+        # entry, and a map in place of a name, as in a chart's values.
+        annotated = workload(account="app")
+        annotated["metadata"]["annotations"] = {"serviceAccountName": "operator-system"}
+        data = {**other, "data": {"serviceAccountName": "operator-system"}}
+        values = {"apiVersion": "example.com/v1", "kind": "Release", "metadata": {"name": "r"}}
+        values["spec"] = {"values": {"serviceAccount": {"name": "operator-system"}}}
+        self.assertIsNotNone(render({**QUARANTINE, "extraObjects": [annotated, data, values]}))
+        # The walk has a depth limit and fails past it rather than pass unchecked.
+        deep = {"name": "end"}
+        for _ in range(32):
+            deep = {"next": deep}
+        deep = {"apiVersion": "example.com/v1", "kind": "Deep", "metadata": {"name": "d"}, **deep}
+        stderr = render({**QUARANTINE, "extraObjects": [deep]}, success=False)
+        self.assertIn("extraObjects Deep d nests deeper than 32 levels", stderr)
         self.assertIsNotNone(
             render({**QUARANTINE, "extraObjects": [workload(namespace="elsewhere")]})
         )

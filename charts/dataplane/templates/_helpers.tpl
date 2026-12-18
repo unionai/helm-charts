@@ -817,19 +817,15 @@ still make two of them the same.
 {{- $accounts = append $accounts (dict "name" "the Envoy gateway" "sa" "default") -}}
 {{- end -}}
 {{- /*
-Workloads in extraObjects, in the release namespace: every document of a string, split
+Accounts in extraObjects, in the release namespace: every document of a string, split
 where Helm splits a manifest, and every item of a List or typed list such as PodList.
-A list in a list fails. A pod without an account runs as default.
+A list in a list fails. Any kind can run pods (Knative, Argo, the Prometheus Operator
+and other operators), so the walk reads every string serviceAccountName and
+serviceAccount field at any depth, whatever the kind. It skips metadata, where such a
+key is an annotation or label, and the top-level data, stringData, binaryData and
+status, which hold free-form values. A pod that names no account runs as default,
+which is never the operator's or the agent's account.
 */ -}}
-{{- /*
-Each kind that runs pods, and the path of its pod spec. Service, Configuration and
-Revision are Knative's (serving.knative.dev), Rollout is Argo's; a core Service has no
-spec.template, so it has no pod spec.
-*/ -}}
-{{- $podSpecPaths := dict "Pod" "spec" "Revision" "spec" "CronJob" "spec.jobTemplate.spec.template.spec" -}}
-{{- range $kind := list "Deployment" "StatefulSet" "DaemonSet" "ReplicaSet" "ReplicationController" "Job" "Service" "Configuration" "Rollout" -}}
-{{- $_ := set $podSpecPaths $kind "spec.template.spec" -}}
-{{- end -}}
 {{- range $value := .Values.extraObjects -}}
 {{- range $doc := regexSplit "(?:^|\\s*\n)---\\s*" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
 {{- $object := fromYaml $doc -}}
@@ -842,15 +838,33 @@ spec.template, so it has no pod spec.
 {{- if and $isList (hasSuffix "List" $kind) (hasKey $item "items") -}}
 {{- fail "an extraObjects list holds another list, which the chart cannot check for service accounts. Put the inner items in the outer list." -}}
 {{- end -}}
-{{- $pod := dict -}}
-{{- with index $podSpecPaths $kind -}}
-{{- $pod = $item -}}
-{{- range $field := splitList "." . -}}
-{{- if kindIs "map" $pod }}{{ $pod = index $pod $field | default dict }}{{ else }}{{ $pod = dict }}{{ end -}}
+{{- if eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace -}}
+{{- $frontier := list (dict "path" "" "node" $item) -}}
+{{- range until 32 -}}
+{{- $next := list -}}
+{{- range $entry := $frontier -}}
+{{- $prefix := ternary "" (printf "%s." $entry.path) (eq $entry.path "") -}}
+{{- if kindIs "map" $entry.node -}}
+{{- range $key, $child := $entry.node -}}
+{{- if and (has $key (list "serviceAccountName" "serviceAccount")) (kindIs "string" $child) $child -}}
+{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s at %s%s" $kind (dig "metadata" "name" "" $item) $prefix $key) "sa" $child) -}}
+{{- else if and (or (kindIs "map" $child) (kindIs "slice" $child)) (ne $key "metadata") (not (and (eq $entry.path "") (has $key (list "data" "stringData" "binaryData" "status")))) -}}
+{{- $next = append $next (dict "path" (printf "%s%s" $prefix $key) "node" $child) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (kindIs "map" $pod) $pod (eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace) -}}
-{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s" $kind (dig "metadata" "name" "" $item)) "sa" ($pod.serviceAccountName | default $pod.serviceAccount | default "default")) -}}
+{{- else -}}
+{{- range $i, $child := $entry.node -}}
+{{- if or (kindIs "map" $child) (kindIs "slice" $child) -}}
+{{- $next = append $next (dict "path" (printf "%s[%d]" $entry.path $i) "node" $child) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $frontier = $next -}}
+{{- end -}}
+{{- if $frontier -}}
+{{- fail (printf "extraObjects %s %s nests deeper than 32 levels, which the chart does not walk for service accounts." $kind (dig "metadata" "name" "" $item)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
