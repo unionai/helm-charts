@@ -729,10 +729,10 @@ still record an event about a pod on another node as long as it reports it from 
 own node. The policies refuse an agent whose service account token names no node.
 Pod-bound tokens name it from Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo), with
 the node's UID. A node write must also match that UID, so a token from a deleted node
-cannot write a new node with the same name. On a
-cluster with that feature turned off, the policies also refuse the readiness update
-that removes the startup taint, so new nodes keep that taint and get no work. There,
-set `unionNodeAgent.restrictNodeWrites: false`, which also leaves the policies out. The
+cannot write a new node with the same name. On a cluster with that feature turned off,
+the policies also refuse the readiness update that removes the startup taint, so new
+nodes keep that taint and get no work. There, set
+`unionNodeAgent.restrictNodeWrites: false`, which also leaves the policies out. The
 policies render only when the cluster serves `admissionregistration.k8s.io/v1`
 ValidatingAdmissionPolicy, so an offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy` along with
@@ -821,9 +821,8 @@ whichever of the two features are on:
 
 The alerts carry an input that is missing over up to 5 minutes, such as during a scrape
 gap or a kube-state-metrics restart, so a timer does not start again. That also carries
-a real clear over up to 5 minutes, so an alert whose timer ends within 5 minutes after
-its condition clears, during such a gap or a change of kube-state-metrics target, can
-still fire once.
+a real clear over up to 5 minutes, such as an unbound agent pod that is deleted, so an
+alert whose timer ends within 5 minutes after its condition clears can still fire once.
 
 The alerts and the dashboard read these series. A Prometheus of your own must keep
 them, with their `namespace`, `pod`, `uid`, `node`, `daemonset`, `created_by_kind`,

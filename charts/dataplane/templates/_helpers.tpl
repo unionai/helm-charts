@@ -695,7 +695,7 @@ not with a leading zero, which the int casts in the templates read as octal.
 {{- $v = float64 $v -}}
 {{- end -}}
 {{- if not (and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (floor $v) (float64 $v)) (ge (float64 $v) (float64 .min)) (le (float64 $v) (float64 .max))) -}}
-{{- fail (printf "%s must be %s from %d to %d, not %q.%s" .key (.what | default "a whole number") .min .max (toString .value) (.note | default "")) -}}
+{{- fail (printf "%s must be %s from %d to %d, not %s.%s" .key (.what | default "a whole number") .min .max (toJson .value) (.note | default "")) -}}
 {{- end -}}
 {{- printf "%d" (int64 $v) -}}
 {{- end -}}

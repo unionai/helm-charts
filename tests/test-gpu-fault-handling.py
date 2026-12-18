@@ -458,6 +458,13 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 "gpuFaultWatcher.priorityClass.value must be a whole number from "
                 '-2147483648 to 1000000000, not "1000000001"',
             ),
+            # A number from a values file reaches the chart as a float, and the message
+            # still shows it as written.
+            (
+                watcher(priorityClass={"value": 1000000001}),
+                "gpuFaultWatcher.priorityClass.value must be a whole number from "
+                "-2147483648 to 1000000000, not 1000000001.",
+            ),
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))

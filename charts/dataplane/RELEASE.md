@@ -43,9 +43,9 @@
   start.
 - With the watcher, the readiness probe reads the watcher's `/readyz`, so a watcher
   whose pod informer never syncs keeps the pod not ready, also next to the broker.
-- On Kubernetes 1.30 and later, admission policies hold the node writes of readiness
-  and the watcher to their own node, by name and UID (`unionNodeAgent.restrictNodeWrites`,
-  default true). On a cluster whose service account tokens name no node
+- On Kubernetes 1.30 and later, admission policies hold the writes of readiness and
+  the watcher to their own node: node and node status updates by name and UID, and
+  events by node name (`unionNodeAgent.restrictNodeWrites`, default true). On a cluster whose service account tokens name no node
   (ServiceAccountTokenPodNodeInfo off), set it false, or new nodes keep their startup
   taint. Helm applies the policies after the RBAC bindings and the DaemonSet, since it
   applies kinds it does not know last, and each API server enforces a new policy about
