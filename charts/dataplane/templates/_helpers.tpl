@@ -797,6 +797,15 @@ Workloads in extraObjects, in the release namespace: every document of a string,
 where Helm splits a manifest, and every item of a List or typed list such as PodList.
 A list in a list fails. A pod without an account runs as default.
 */ -}}
+{{- /*
+Each kind that runs pods, and the path of its pod spec. Service, Configuration and
+Revision are Knative's (serving.knative.dev), Rollout is Argo's; a core Service has no
+spec.template, so it has no pod spec.
+*/ -}}
+{{- $podSpecPaths := dict "Pod" "spec" "Revision" "spec" "CronJob" "spec.jobTemplate.spec.template.spec" -}}
+{{- range $kind := list "Deployment" "StatefulSet" "DaemonSet" "ReplicaSet" "ReplicationController" "Job" "Service" "Configuration" "Rollout" -}}
+{{- $_ := set $podSpecPaths $kind "spec.template.spec" -}}
+{{- end -}}
 {{- range $value := .Values.extraObjects -}}
 {{- range $doc := regexSplit "(?:^|\\s*\n)---\\s*" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
 {{- $object := fromYaml $doc -}}
@@ -809,16 +818,14 @@ A list in a list fails. A pod without an account runs as default.
 {{- if and $isList (hasSuffix "List" $kind) (hasKey $item "items") -}}
 {{- fail "an extraObjects list holds another list, which the chart cannot check for service accounts. Put the inner items in the outer list." -}}
 {{- end -}}
-{{- $spec := $item.spec | default dict -}}
 {{- $pod := dict -}}
-{{- if eq $kind "Pod" -}}
-{{- $pod = $spec -}}
-{{- else if eq $kind "CronJob" -}}
-{{- $pod = dig "jobTemplate" "spec" "template" "spec" dict $spec -}}
-{{- else if has $kind (list "Deployment" "StatefulSet" "DaemonSet" "ReplicaSet" "ReplicationController" "Job") -}}
-{{- $pod = dig "template" "spec" dict $spec -}}
+{{- with index $podSpecPaths $kind -}}
+{{- $pod = $item -}}
+{{- range $field := splitList "." . -}}
+{{- if kindIs "map" $pod }}{{ $pod = index $pod $field | default dict }}{{ else }}{{ $pod = dict }}{{ end -}}
 {{- end -}}
-{{- if and $pod (eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace) -}}
+{{- end -}}
+{{- if and (kindIs "map" $pod) $pod (eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace) -}}
 {{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s" $kind (dig "metadata" "name" "" $item)) "sa" ($pod.serviceAccountName | default $pod.serviceAccount | default "default")) -}}
 {{- end -}}
 {{- end -}}

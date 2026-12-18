@@ -656,7 +656,10 @@ Quarantine also needs the operator on its own service account, since the control
 may patch any node and every workload that runs on that account would get the grant.
 So the render fails with `commonServiceAccount.enabled`, and also when another chart
 workload uses the operator's account by name (for example `proxy.serviceAccount.name`
-set to the operator's account). Splitting the accounts gives each component its own
+set to the operator's account). In `extraObjects` the check reads Pods, the core and
+apps workload controllers, Jobs, CronJobs, Knative Services, Configurations and
+Revisions, and Argo Rollouts. It does not read other kinds that run pods, such as an
+Argo Workflow, so do not run those as the operator's account. Splitting the accounts gives each component its own
 account, and each needs its own cloud identity binding first (see
 [docs/rbac/](docs/rbac/README.md)). The render sees only the chart's manifests, not
 the pods that run now. So when you split a common account, give the operator a name

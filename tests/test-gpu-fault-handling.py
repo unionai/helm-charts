@@ -173,6 +173,21 @@ def rules_for(role, resource):
     }
 
 
+# Each kind in extraObjects that runs pods: its apiVersion and the path of its pod spec.
+POD_SPEC_PATHS = {
+    "Pod": ("v1", "spec"),
+    "ReplicationController": ("v1", "spec.template.spec"),
+    "Deployment": ("apps/v1", "spec.template.spec"),
+    "StatefulSet": ("apps/v1", "spec.template.spec"),
+    "DaemonSet": ("apps/v1", "spec.template.spec"),
+    "ReplicaSet": ("apps/v1", "spec.template.spec"),
+    "Job": ("batch/v1", "spec.template.spec"),
+    "CronJob": ("batch/v1", "spec.jobTemplate.spec.template.spec"),
+    "Service": ("serving.knative.dev/v1", "spec.template.spec"),
+    "Configuration": ("serving.knative.dev/v1", "spec.template.spec"),
+    "Revision": ("serving.knative.dev/v1", "spec"),
+    "Rollout": ("argoproj.io/v1alpha1", "spec.template.spec"),
+}
 OWN_NODE_POLICIES = ("union-node-agent-own-node-status", "union-node-agent-own-node-events")
 # The reporter rule of the events policy. It accepts an event with only one of the two
 # reporter fields set.
@@ -2264,22 +2279,35 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertIsNotNone(find(render(values), "Deployment", "union-operator"))
 
     def test_operator_account_shared_with_an_extra_object_fails(self):
-        def workload(kind="Deployment", namespace=None, field="serviceAccountName"):
+        def workload(
+            kind="Deployment",
+            namespace=None,
+            field="serviceAccountName",
+            account="operator-system",
+        ):
+            api_version, path = POD_SPEC_PATHS[kind]
             metadata = {"name": "custom"}
             if namespace:
                 metadata["namespace"] = namespace
-            pod = {field: "operator-system", "containers": [{"name": "c"}]}
-            return {
-                "apiVersion": "apps/v1",
-                "kind": kind,
-                "metadata": metadata,
-                "spec": {"template": {"spec": pod}},
-            }
+            item = {"apiVersion": api_version, "kind": kind, "metadata": metadata}
+            node = item
+            for name in path.split("."):
+                node = node.setdefault(name, {})
+            node.update({field: account, "containers": [{"name": "c"}]})
+            return item
 
+        # Every kind that runs pods: refused with the operator's account, rendered with
+        # another one.
+        for kind in POD_SPEC_PATHS:
+            with self.subTest(kind=kind):
+                self.assertIn(
+                    f"extraObjects {kind} custom also runs as operator-system",
+                    render({**QUARANTINE, "extraObjects": [workload(kind)]}, success=False),
+                )
+        others = [workload(kind, account="app") for kind in POD_SPEC_PATHS]
+        self.assertIsNotNone(render({**QUARANTINE, "extraObjects": others}))
         other = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "other"}}
         for objects, kind in (
-            ([workload()], "Deployment"),
-            ([workload("ReplicationController")], "ReplicationController"),
             # The deprecated pod field still sets the account.
             ([workload(field="serviceAccount")], "Deployment"),
             # Every document of a string and every item of a list counts.
