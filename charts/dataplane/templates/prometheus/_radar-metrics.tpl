@@ -1,6 +1,8 @@
 {{- /*
-Radar's series (radar_*) stay in the data plane. The chart's own prometheus ConfigMap
-(configmap.yaml) adds a drop of radar_.* to every remote_write it renders. Two remote_writes are
+With Radar on, Radar's series stay in the data plane: radar_* (agent, watcher), radar:* (the
+runtime's flyte scope) and <scope>:radar_storage:* (the proxy's Radar store). The chart's own
+prometheus ConfigMap (configmap.yaml) puts a drop of them first in every remote_write it renders.
+Two remote_writes are
 rendered by subcharts straight from the values, so the chart cannot add the drop there:
 
 - kube-prometheus-stack's, monitoring.prometheus.prometheusSpec.remoteWrite (when monitoring is on);
@@ -8,14 +10,19 @@ rendered by subcharts straight from the values, so the chart cannot add the drop
   prometheus.server.configMapOverrideName is emptied.
 
 Both Prometheus servers scrape the operator proxy's debug port, so a queue there without the drop
-ships radar_* out. NOTES.txt names each such queue, and so does the ConfigMap
+ships them out. NOTES.txt names each such queue, and so does the ConfigMap
 union-radar-metrics-warning (radar-metrics-warning.yaml), because ArgoCD renders with helm template
 and never shows NOTES. It warns and never fails the render (owner decisions 2026-11-13 18:08 and
 18:40 IST). Checked by tests/test-metrics-drop.sh.
 */ -}}
 
+{{- /* The regex of Radar's series, as the operator chart in unionai/cloud drops them. */ -}}
+{{- define "dataplane.radarMetrics.regex" -}}
+radar[_:].*|.+:radar_storage:.*
+{{- end -}}
+
 {{- /* "true" when the rules list (dict "rules" <list> "key" <source labels key>) holds the drop:
-       action drop, regex radar_.*, source labels [__name__]. */ -}}
+       action drop, regex dataplane.radarMetrics.regex, source labels [__name__]. */ -}}
 {{- define "dataplane.radarMetrics.hasDrop" -}}
 {{- $key := .key }}
 {{- $found := false }}
@@ -23,7 +30,7 @@ and never shows NOTES. It warns and never fails the render (owner decisions 2026
 {{- if not (kindIs "slice" $rules) }}{{ $rules = list }}{{ end }}
 {{- range $r := $rules }}
 {{- if kindIs "map" $r }}
-{{- if and (eq (lower (toString (get $r "action"))) "drop") (eq (toString (get $r "regex")) "radar_.*") (eq (toString (get $r $key)) "[__name__]") }}
+{{- if and (eq (lower (toString (get $r "action"))) "drop") (eq (toString (get $r "regex")) (include "dataplane.radarMetrics.regex" $)) (eq (toString (get $r $key)) "[__name__]") }}
 {{- $found = true }}
 {{- end }}
 {{- end }}
@@ -39,8 +46,8 @@ and never shows NOTES. It warns and never fails the render (owner decisions 2026
 {{- regexReplaceAll "[?#].*$" $url "" }}
 {{- end -}}
 
-{{- /* One line per remote_write that would ship radar_* metrics: "<values path>[i] <url>".
-       Nothing with Radar off: no radar_* series exist then. */ -}}
+{{- /* One line per remote_write that would ship Radar's metrics: "<values path>[i] <url>".
+       Nothing with Radar off: no Radar series exist then. */ -}}
 {{- define "dataplane.radarMetrics.leaks" -}}
 {{- if (.Values.radar | default dict).enabled }}
 {{- $mon := .Values.monitoring | default dict }}

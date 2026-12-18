@@ -1,4 +1,4 @@
-{{- /* The warning NOTES.txt prints about remote_writes that would ship radar_* metrics, as a
+{{- /* The warning NOTES.txt prints about remote_writes that would ship Radar's metrics, as a
        rendered object, so ArgoCD users (helm template, no NOTES) see it in the app's resources.
        Rendered only when such a queue exists; it warns and never fails the render (owner decision
        2026-11-13 18:40 IST). See _radar-metrics.tpl. */}}
@@ -12,15 +12,15 @@ metadata:
   labels:
     {{- include "unionai-dataplane.labels" . | nindent 4 }}
   annotations:
-    union.ai/warning: "Some remote_write queues would send Radar's radar_* metrics (project, domain and model names) out of the data plane. See data.warning."
+    union.ai/warning: "Some remote_write queues would send Radar's metrics (project, domain and model names) out of the data plane. See data.warning."
 data:
   warning: |
-    WARNING: these remote_write queues would send Radar's radar_* metrics out of the data plane:
+    WARNING: these remote_write queues would send Radar's metrics out of the data plane:
     {{- $radarLeaks | nindent 4 }}
-    The chart cannot change these queues. To keep radar_* in the data plane, add this rule to each one
-    (writeRelabelConfigs and sourceLabels for kube-prometheus-stack, write_relabel_configs and
-    source_labels for prometheus.server):
+    The chart cannot change these queues. To keep Radar's metrics in the data plane, add this rule
+    first in each one (writeRelabelConfigs and sourceLabels for kube-prometheus-stack,
+    write_relabel_configs and source_labels for prometheus.server):
       - source_labels: [__name__]
-        regex: radar_.*
+        regex: {{ include "dataplane.radarMetrics.regex" . | quote }}
         action: drop
 {{- end }}

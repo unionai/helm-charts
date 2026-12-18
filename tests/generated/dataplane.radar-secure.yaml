@@ -6025,7 +6025,7 @@ data:
       url: https://test-controlplane-host/metrics/remote_write
       write_relabel_configs:
       - action: drop
-        regex: radar_.*
+        regex: radar[_:].*|.+:radar_storage:.*
         source_labels:
         - __name__
     rule_files:
@@ -7036,36 +7036,6 @@ data:
       cluster: "test-cluster-name"
       storageContainer: "test-radar-bucket"
       signingKeyPath: /etc/radar/signing/signing-key
-      notify:
-        consoleURL: https://test-controlplane-host
-        digest:
-          enabled: false
-          hourUTC: 9
-          weekday: Monday
-        enabled: false
-        includeErrorSummary: false
-        occurrenceSteps:
-        - 5
-        - 10
-        - 25
-        - 50
-        - 100
-        slack:
-          enabled: false
-          projectWebhookURLPaths: {}
-          projects: []
-        tracker:
-          jira:
-            baseURL: ""
-            issueType: Bug
-            labels: []
-            projectKey: ""
-          kind: ""
-          linear:
-            labelIDs: []
-            teamID: ""
-          projects: []
-        window: 24h
       agent:
         dailyDiagnoses: 20
         enabled: true
@@ -7082,18 +7052,6 @@ data:
         closedIssues: 8760h
         conversations: 2160h
       shadow: false
-      git:
-        enabled: true
-        github:
-          appId: 12345
-          installationId: 0
-          apiUrl: "https://api.github.com"
-          webUrl: "https://github.com"
-          privateKeyPath: /etc/radar/github/private-key.pem
-        sources:
-          - defaultBranch: main
-            project: radar-demo
-            repo: acme/pipelines
     union:
       connection:
         host: 'dns:///test-controlplane-host'
@@ -11630,7 +11588,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "d627670e248dc593347cb1e520d1f60e545e21afc1e0db41bae7315cae98a20"
+        configChecksum: "243e17524dea38082ed34a746e9c29819e9d6b2c060ec71c99247b426e76644"
       labels:
         app: radar
         platform.union.ai/service-group: release-name
@@ -11667,13 +11625,6 @@ spec:
           secret:
             secretName: union-radar-fix-writer
             defaultMode: 0440
-        - name: github-app
-          secret:
-            secretName: radar-github-app
-            defaultMode: 0440
-            items:
-              - key: private-key.pem
-                path: private-key.pem
       containers:
         - name: radar
           image: "public.ecr.aws/unionai/unionoperator:2026.12.3"
@@ -11723,9 +11674,6 @@ spec:
               readOnly: true
             - name: fix-writer-secret
               mountPath: /etc/union/radar-fix-writer
-              readOnly: true
-            - name: github-app
-              mountPath: /etc/radar/github
               readOnly: true
 
 ---

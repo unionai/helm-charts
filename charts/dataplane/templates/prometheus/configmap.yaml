@@ -85,14 +85,16 @@ data:
         "client_secret_file" "/etc/prometheus/secrets/app_secret"
         "scopes" (list "all"))) }}
 {{- end }}
-{{- /* Radar's series (radar_*: the operator proxy's Ask Radar, watcher and store metrics, scraped
-       by the union-services job) stay in the data plane. Every queue drops them, the zero-trust
-       one and every one in the values, appended after the queue's own rules so an empty or
-       keeping write_relabel_configs cannot ship them. Same rule as the operator chart in
-       unionai/cloud. Checked by tests/test-metrics-drop.sh. */ -}}
-{{- $radarDrop := dict "source_labels" (list "__name__") "regex" "radar_.*" "action" "drop" }}
+{{- /* With Radar on, Radar's series (_radar-metrics.tpl) stay in the data plane. Every queue drops
+       them, the zero-trust one and every one in the values. The drop is the first rule, so an
+       empty write_relabel_configs cannot ship them and no rule of the values can rename them
+       before the drop. Same rule as the operator chart in unionai/cloud. Checked by
+       tests/test-metrics-drop.sh. */ -}}
+{{- if $.Values.radar.enabled }}
+{{- $radarDrop := dict "source_labels" (list "__name__") "regex" (include "dataplane.radarMetrics.regex" $) "action" "drop" }}
 {{- range $rw := $remoteWrites }}
-{{- $_ := set $rw "write_relabel_configs" (append ($rw.write_relabel_configs | default list) $radarDrop) }}
+{{- $_ := set $rw "write_relabel_configs" (prepend ($rw.write_relabel_configs | default list) $radarDrop) }}
+{{- end }}
 {{- end }}
 {{- if $remoteWrites }}
     remote_write:

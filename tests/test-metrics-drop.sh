@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Radar's series (radar_*: the operator proxy's Ask Radar, watcher and store metrics) stay in the
-# data plane. Prometheus scrapes them from the proxy's debug port (the union-services job), so every
-# remote_write the dataplane chart renders in templates/prometheus/configmap.yaml must drop them:
-# the zero-trust queue to the control plane and every queue set in prometheus.server.remoteWrite,
-# also when its write_relabel_configs is empty. Mirrors T29 in unionai/cloud
+# With Radar on, Radar's series (radar_*, radar:* and <scope>:radar_storage:*) stay in the data
+# plane. Prometheus scrapes them from the proxy's debug port (the union-services job), so every
+# remote_write the dataplane chart renders in templates/prometheus/configmap.yaml must drop them as
+# its first rule: the zero-trust queue to the control plane and every queue set in
+# prometheus.server.remoteWrite, also when its write_relabel_configs is empty. With Radar off the
+# queues are as the values give them. Mirrors T29 in unionai/cloud
 # operator/deploy/helm/ci/check-radar-guards.sh.
 #
 # Two remote_writes the chart cannot add the drop to: kube-prometheus-stack's
 # (monitoring.prometheus.prometheusSpec.remoteWrite) and the upstream prometheus ConfigMap's when
 # prometheus.server.configMapOverrideName is emptied. For those, NOTES.txt and a rendered ConfigMap
-# (union-radar-metrics-warning, so ArgoCD users see it too) name each queue that has no radar_.*
+# (union-radar-metrics-warning, so ArgoCD users see it too) name each queue that has no such
 # drop (owner decisions 2026-11-13 18:08 and 18:40 IST: warn, never fail the render).
 #
 #   tests/test-metrics-drop.sh
@@ -22,6 +23,8 @@ cm=templates/prometheus/configmap.yaml
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/metrics-drop.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 failures=0
+# The regex of the drop, as the operator chart in unionai/cloud has it.
+rx='radar[_:].*|.+:radar_storage:.*'
 # The warning is about Radar's series, so it renders only with Radar on (review 64 item 4). The
 # NOTES and warning cases run with Radar on unless they say otherwise.
 cat > "$tmp/radar.yaml" <<'YAML'
@@ -31,25 +34,26 @@ radar:
   callerAuth: {secretName: radar-caller}
 YAML
 
-# check NAME WANT_QUEUES HELM_ARGS...: renders the ConfigMap and checks that it has WANT_QUEUES
-# remote_write queues and that each one has the drop rule for radar_.* in its write_relabel_configs.
+# check NAME WANT_QUEUES HELM_ARGS...: renders the ConfigMap with Radar on and checks that it has
+# WANT_QUEUES remote_write queues and that each one has the drop rule for $rx first in its
+# write_relabel_configs.
 check() {
   local name=$1 want=$2
   shift 2
-  if ! helm template t "$chart" -f "$values" --show-only "$cm" "$@" >"$tmp/out" 2>"$tmp/err"; then
+  if ! helm template t "$chart" -f "$values" -f "$tmp/radar.yaml" --show-only "$cm" "$@" >"$tmp/out" 2>"$tmp/err"; then
     echo "FAIL [$name]: render failed"; cat "$tmp/err"; failures=$((failures + 1)); return
   fi
   # One line per queue: "<url> <has drop 0|1>". A queue starts at "    - " inside remote_write:
   # and the block ends at the next key at the same indent as remote_write.
-  awk '
-    function end_rule() { if (action == "drop" && regex == "radar_.*" && name) drop = 1; in_rule = 0; action = regex = ""; name = 0 }
+  awk -v rx="$rx" '
+    function end_rule() { if (rule == 1 && action == "drop" && regex == rx && name) drop = 1; in_rule = 0; action = regex = ""; name = 0 }
     function end_queue() { end_rule(); if (n) print url, drop }
     /^    remote_write:$/ { in_rw = 1; next }
     in_rw && /^    [a-z_]+:/ { in_rw = 0 }
     !in_rw { next }
-    /^    - / { end_queue(); n++; url = "?"; drop = 0; sub(/^    - /, "      ") }
+    /^    - / { end_queue(); n++; url = "?"; drop = 0; rule = 0; sub(/^    - /, "      ") }
     /^      url: / { url = $2 }
-    /^      - / { end_rule(); in_rule = 1; sub(/^      - /, "        ") }
+    /^      - / { end_rule(); in_rule = 1; rule++; sub(/^      - /, "        ") }
     /^      [a-z_]+:/ { end_rule() }
     in_rule && /^        action: / { action = $2 }
     in_rule && /^        regex: / { regex = $2 }
@@ -63,7 +67,7 @@ check() {
   fi
   while read -r url drop; do
     if [ "$drop" != 1 ]; then
-      echo "FAIL [$name]: remote_write $url does not drop radar_.*"; failures=$((failures + 1))
+      echo "FAIL [$name]: remote_write $url does not drop $rx first"; failures=$((failures + 1))
     fi
   done <"$tmp/queues"
 }
@@ -80,16 +84,25 @@ check "zero trust off, own queue, empty relabel list" 1 --set zero_trust.enabled
 check "zero trust on, own queue that keeps radar_" 2 --set zero_trust.enabled=true --set-json "prometheus.server.remoteWrite=[$own_keep]"
 check "zero trust on, two own queues" 3 --set zero_trust.enabled=true --set-json "prometheus.server.remoteWrite=[$own,$other]"
 
-# The values' own rules stay, before the drop.
-helm template t "$chart" -f "$values" --show-only "$cm" --set zero_trust.enabled=false \
+# The values' own rules stay, after the drop.
+helm template t "$chart" -f "$values" -f "$tmp/radar.yaml" --show-only "$cm" --set zero_trust.enabled=false \
   --set-json "prometheus.server.remoteWrite=[$own_keep]" >"$tmp/out" 2>"$tmp/err" || { cat "$tmp/err"; failures=$((failures + 1)); }
 if ! grep -qx '        regex: up|radar_.\*' "$tmp/out"; then
   echo "FAIL: the queue's own write_relabel_configs rule is gone"; failures=$((failures + 1))
 fi
 # The values are not changed by the render: a second queue does not get the first one's rules twice.
-if [ "$(grep -cx '        regex: radar_.\*' "$tmp/out")" != 1 ]; then
+if [ "$(grep -cxF "        regex: $rx" "$tmp/out")" != 1 ]; then
   echo "FAIL: the drop rule is not there exactly once"; failures=$((failures + 1))
 fi
+
+# Radar off: the chart adds no rule, so every queue is as the values give it (and as main renders).
+for args in "--set zero_trust.enabled=true" "--set zero_trust.enabled=false --set-json prometheus.server.remoteWrite=[$own_keep]"; do
+  # shellcheck disable=SC2086
+  helm template t "$chart" -f "$values" --show-only "$cm" $args >"$tmp/out" 2>"$tmp/err" || { cat "$tmp/err"; failures=$((failures + 1)); }
+  if grep -qF "radar[_:]" "$tmp/out"; then
+    echo "FAIL [Radar off, $args]: a remote_write drops Radar's metrics"; failures=$((failures + 1))
+  fi
+done
 
 # warning NAME WANT HELM_ARGS...: the same warning in the rendered manifests, which is all ArgoCD
 # (helm template) shows: a ConfigMap, union-radar-metrics-warning, whose union.ai/warning
@@ -108,7 +121,7 @@ warning() {
     fi
     return
   fi
-  for text in "name: union-radar-metrics-warning" "union.ai/warning: " "radar_* metrics"; do
+  for text in "name: union-radar-metrics-warning" "union.ai/warning: " "Radar's metrics" "regex: \"$rx\""; do
     if ! grep -qF -- "$text" "$tmp/warning"; then
       echo "FAIL [warning: $name]: the warning ConfigMap lacks '$text'"; cat "$tmp/warning"; failures=$((failures + 1)); return
     fi
@@ -133,13 +146,13 @@ notes() {
   fi
   sed -n '/^NOTES:$/,$p' "$tmp/out" >"$tmp/notes"
   if [ "$want" = none ]; then
-    if grep -q "radar_" "$tmp/notes"; then
-      echo "FAIL [notes: $name]: warns about radar_ metrics"; cat "$tmp/notes"; failures=$((failures + 1))
+    if grep -q "Radar's metrics" "$tmp/notes"; then
+      echo "FAIL [notes: $name]: warns about Radar's metrics"; cat "$tmp/notes"; failures=$((failures + 1))
     fi
     return
   fi
-  if ! grep -q "^WARNING: .*radar_\* metrics" "$tmp/notes"; then
-    echo "FAIL [notes: $name]: no radar_* warning in NOTES"; failures=$((failures + 1)); return
+  if ! grep -q "^WARNING: .*Radar's metrics" "$tmp/notes" || ! grep -qF "regex: \"$rx\"" "$tmp/notes"; then
+    echo "FAIL [notes: $name]: no Radar metrics warning with the rule in NOTES"; failures=$((failures + 1)); return
   fi
   local w
   while IFS= read -r w; do
@@ -151,9 +164,11 @@ notes() {
 
 kps=prometheus.server.configMapOverrideName=
 kp_own='{"url":"https://kp.example/push"}'
-kp_dropped='{"url":"https://kp-dropped.example/push","writeRelabelConfigs":[{"sourceLabels":["__name__"],"regex":"radar_.*","action":"drop"}]}'
-kp_keep='{"url":"https://kp-keep.example/push","writeRelabelConfigs":[{"sourceLabels":["__name__"],"regex":"radar_.*","action":"keep"}]}'
-own_dropped='{"url":"https://amp-dropped.example/push","write_relabel_configs":[{"source_labels":["__name__"],"regex":"radar_.*","action":"drop"}]}'
+kp_dropped='{"url":"https://kp-dropped.example/push","writeRelabelConfigs":[{"sourceLabels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"drop"}]}'
+kp_keep='{"url":"https://kp-keep.example/push","writeRelabelConfigs":[{"sourceLabels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"keep"}]}'
+own_dropped='{"url":"https://amp-dropped.example/push","write_relabel_configs":[{"source_labels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"drop"}]}'
+# A drop of radar_.* alone misses radar:* and *:radar_storage:*, so it still warns.
+kp_old='{"url":"https://kp-old.example/push","writeRelabelConfigs":[{"sourceLabels":["__name__"],"regex":"radar_.*","action":"drop"}]}'
 
 notes "defaults" none
 notes "zero trust on, own queue (the chart adds the drop)" none --set zero_trust.enabled=true --set-json "prometheus.server.remoteWrite=[$own]"
@@ -162,6 +177,8 @@ notes "kube-prometheus-stack queue without the drop" "monitoring.prometheus.prom
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_own]"
 notes "kube-prometheus-stack queue with the drop" none \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_dropped]"
+notes "kube-prometheus-stack queue with only radar_.* dropped" "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp-old.example/push" \
+  --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_old]"
 notes "kube-prometheus-stack: one with, two without (one keeps radar_)" "$(printf '%s\n%s' \
   "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp.example/push" \
   "monitoring.prometheus.prometheusSpec.remoteWrite[2] https://kp-keep.example/push")" \
@@ -201,4 +218,4 @@ if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)"
   exit 1
 fi
-echo "OK: every remote_write drops radar_.*, and NOTES names the ones the chart cannot change"
+echo "OK: with Radar on every remote_write drops Radar's metrics first, with Radar off none is changed, and NOTES names the ones the chart cannot change"
