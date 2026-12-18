@@ -329,6 +329,49 @@ true
 {{- end -}}
 
 {{/*
+The config sections each loader reads for task placement and secret stores, by ConfigMap, with
+the key in lower case. Without a string there the loader uses its default: {{ project }}-{{ domain }}
+for templates (unionai/cloud operator/pkg/config/config.go:224, leaseworker/config/config.go:164,
+flyteadmin namespace_mapping), and for secretStores the webhook's flyte (flyteplugins
+pluginmachinery/secret/config DefaultSecretsNamespace). The proxy's own default is "", with which
+its k8s store cannot write, so checking flyte for it only refuses more.
+*/}}
+{{- define "radar.loaderSections" -}}
+union-operator:
+  - {kind: templates, key: operator.org.namespacetemplate}
+  - {kind: secretStores, key: proxy.smconfig.k8sconfig.namespace}
+leaseworker:
+  - {kind: templates, key: leaseworker.namespace-template}
+  - {kind: secretStores, key: webhook.embeddedsecretmanagerconfig.k8sconfig.namespace}
+flyte-propeller-config:
+  - {kind: templates, key: namespace_config.namespace_mapping.template}
+  - {kind: secretStores, key: webhook.embeddedsecretmanagerconfig.k8sconfig.namespace}
+union-pod-webhook-config:
+  - {kind: secretStores, key: webhook.embeddedsecretmanagerconfig.k8sconfig.namespace}
+union-clusterresourcesync-config:
+  - {kind: templates, key: namespace_mapping.template}
+{{- end -}}
+
+{{/*
+Where (list <node> <keys>) leads, matching each key in any case: "string" when it reaches a
+string, "broken" when a key on the way is present but not a map or the last one not a string
+(null, for example, which can replace the whole section when the files merge), "" when a key is
+missing. Several spellings of one key give each result once.
+*/}}
+{{- define "radar.pathState" -}}
+{{- $node := index . 0 }}
+{{- $keys := index . 1 }}
+{{- if not $keys }}
+{{- ternary "string" "broken" (kindIs "string" $node) }}
+{{- else if kindIs "map" $node }}
+{{- range $k, $v := $node }}
+{{- if eq (lower $k) (first $keys) }}{{ include "radar.pathState" (list $v (rest $keys)) }}{{ end }}
+{{- end }}
+{{- else }}broken
+{{- end }}
+{{- end -}}
+
+{{/*
 What the operator, its proxy, the leaseworker, propeller, the pod webhook and clusterresourcesync
 read from their config files, as JSON {"templates": [[<where>, <template>], ...], "buckets": [...],
 "secretStores": [...]} (each entry [<where>, <value>]).
@@ -345,7 +388,10 @@ loaders read keys.
   block (storage.custom.container included), and the bucket of each URL in a key that ends in
   prefix (rawoutput-prefix, metadataBucketPrefix, ...), as radar.bucketName gives them.
 - secretStores: each k8sConfig.namespace (the proxy's smConfig, the webhook's
-  embeddedSecretManagerConfig), recorded as "" when it is unset or not a string.
+  embeddedSecretManagerConfig), recorded as "" when it is not a string. It is checked whatever
+  the store's type: for AWS, GCP or Azure stores the value has no effect, so this only refuses more.
+Each section in radar.loaderSections that no file sets to a string is recorded too, as "" (the
+loader's default), however the values remove it (null key, null or missing parent).
 A ConfigMap or file that does not parse fails the render, as its loader would not start.
 Known limits: flytestdlib also reads each key from an environment variable named with dots
 (NAMESPACE_MAPPING.TEMPLATE), which podEnv or additionalPodEnvVars could set; and config that
@@ -364,17 +410,31 @@ Radar's bucket must also stay out of those.
 {{- end }}
 {{- /* union-clusterresource-template holds resource templates, not config. */}}
 {{- if and (eq (toString $cm.kind) "ConfigMap") (ne (dig "metadata" "name" "" $cm) "union-clusterresource-template") }}
+{{- $files := list }}
 {{- range $key, $data := ($cm.data | default dict) }}
 {{- if hasSuffix ".yaml" $key }}
 {{- $parsed := fromYaml (toString $data) }}
 {{- if hasKey $parsed "Error" }}
 {{- fail (printf "radar: ConfigMap %s, %s does not parse, so Radar's guards cannot check it: %s" $cm.metadata.name $key $parsed.Error) }}
 {{- end }}
+{{- $files = append $files $parsed }}
 {{- $where := printf "ConfigMap %s, %s:" $cm.metadata.name $key }}
 {{- $in := include "radar.configIn" (list $parsed $where) | fromJson }}
 {{- with $in.templates }}{{ $_ := set $found "templates" (concat $found.templates .) }}{{ end }}
 {{- with $in.buckets }}{{ $_ := set $found "buckets" (concat $found.buckets .) }}{{ end }}
 {{- with $in.secretStores }}{{ $_ := set $found "secretStores" (concat $found.secretStores .) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- /* A section its loader reads that no file of the ConfigMap sets to a string, or that a file
+       breaks (the key or a parent of it null or not a map): the loader may use its default,
+       recorded as "". */}}
+{{- range $section := get (include "radar.loaderSections" $ | fromYaml) $cm.metadata.name | default list }}
+{{- $states := "" }}
+{{- range $f := $files }}
+{{- $states = print $states (include "radar.pathState" (list $f (splitList "." $section.key))) }}
+{{- end }}
+{{- if or (not (contains "string" $states)) (contains "broken" $states) }}
+{{- $_ := set $found $section.kind (append (get $found $section.kind) (list (printf "ConfigMap %s: %s (unset, the loader's default)" $cm.metadata.name $section.key) "")) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -404,9 +464,6 @@ radar.loadedConfig's search of one parsed file. Takes (list <node> <path>).
 {{- $b = append $b (list $p (include "radar.bucketName" $v)) }}
 {{- end }}
 {{- if kindIs "map" $v }}
-{{- if and (eq $lk "k8sconfig") (not (has "namespace" (keys $v | join "," | lower | splitList ","))) }}
-{{- $s = append $s (list (printf "%s.namespace (unset)" $p) "") }}
-{{- end }}
 {{- range $k2, $v2 := $v }}
 {{- if and (eq $lk "namespace_mapping") (eq (lower $k2) "template") }}
 {{- $t = append $t (list (printf "%s.%s" $p $k2) (ternary $v2 "" (kindIs "string" $v2))) }}
@@ -483,20 +540,17 @@ for (unionai/cloud radar/README.md, Security).
 {{- end }}
 {{- /* Each namespace template in the config files the operator, its proxy, the leaseworker,
        propeller and clusterresourcesync load (radar.loadedConfig), however the values
-       put it there, and, when namespace_mapping.template is unset, the components' default,
-       {{ project }}-{{ domain }}. Each placeholder ({{ project }}, {{ domain }}) stands for any project
+       put it there, and the loaders' defaults where the config leaves a section unset
+       (radar.loaderSections). Each placeholder ({{ project }}, {{ domain }}) stands for any project
        or domain name, so a template fails when some project or domain makes it the release
        namespace or the secret store namespace (project union, domain production gives
        union-production). */}}
 {{- $loaded := include "radar.loadedConfig" . | fromJson }}
 {{- $templates := $loaded.templates | default list }}
-{{- if not (include "dataplane.namespaceTemplate" .) }}
-{{- $templates = prepend $templates (list "the default template" "") }}
-{{- end }}
 {{- /* The namespaces tasks must never reach: the release namespace and each secret store
        namespace (k8sConfig.namespace: the proxy's smConfig, where the console saves the agent's
-       model key, and the webhook's embeddedSecretManagerConfig). Empty or not a string is the
-       loader's default, flyte (DefaultSecretsNamespace, flyteplugins pluginmachinery/secret/config). */}}
+       model key, and the webhook's embeddedSecretManagerConfig). "" is checked as flyte, the
+       webhook's default (see radar.loaderSections for the proxy's). */}}
 {{- $namespaces := list (list .Release.Namespace "the release namespace, beside Radar's keys and the operator proxy") }}
 {{- range $store := $loaded.secretStores | default list }}
 {{- $namespaces = append $namespaces (list (index $store 1 | toString | trim | default "flyte") (printf "a secret store namespace (%s)" (index $store 0))) }}

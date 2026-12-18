@@ -97,6 +97,18 @@ true
 {{- end -}}
 
 {{/*
+Radar's images, as the workloads and the image pre-warm Job (templates/image-prewarm/job.yaml)
+pull them, so the two cannot drift. The runtime runs Union's image; the agent its own, through
+global.imageMirrors (values radar.agent.image.repository), with Union's tag by default.
+*/}}
+{{- define "radar.image" -}}
+{{ tpl .Values.image.union.repository . }}:{{ .Values.image.union.tag | default .Chart.AppVersion }}
+{{- end -}}
+{{- define "radar.agent.image" -}}
+{{ tpl .Values.radar.agent.image.repository . }}:{{ .Values.radar.agent.image.tag | default .Values.image.union.tag | default .Chart.AppVersion }}
+{{- end -}}
+
+{{/*
 The installer's warning while the agent runs on the vendored Knative path (gateway.enabled): the
 Knative controllers have write rights only in work namespaces, not in the release namespace where
 the agent's Service is, so it does not become ready. Granting them those rights beside Radar's keys

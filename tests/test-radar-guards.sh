@@ -351,7 +351,7 @@ must_fail "$single" --set radar.enabled=true --set proxy.secretManager.namespace
 must_render --set radar.enabled=true -f "$tmp/ns-prefix.yaml" --namespace union-production --set proxy.secretManager.namespace=union-secrets
 must_fail "$single" --set radar.enabled=true -f "$tmp/ns-project.yaml" --namespace union-production
 # The message names the template and the namespace it can produce.
-must_fail "template {{ project }}-{{ domain }} puts a project's tasks in union-production" --set radar.enabled=true --namespace union-production
+must_fail "(unset, the loader's default) {{ project }}-{{ domain }} puts a project's tasks in union-production" --set radar.enabled=true --namespace union-production
 must_render --set singleNamespace=true
 must_render --set radar.enabled=false --set singleNamespace=null
 # Every values path that puts a namespace template in a config file the operator, its proxy, the
@@ -396,19 +396,48 @@ config.proxy.smConfig.K8sConfig.Namespace|ConfigMap union-operator, config.yaml:
 config.configOverrides.proxy.smConfig.k8sConfig.namespace|ConfigMap union-operator, config-overrides.yaml: proxy.smConfig.k8sConfig.namespace
 config.core.webhook.embeddedSecretManagerConfig.k8sConfig.namespace|ConfigMap leaseworker, webhook.yaml: webhook.embeddedSecretManagerConfig.k8sConfig.namespace
 ROWS
-# A store namespace that is unset or null is the loader's default, flyte.
-cat > "$tmp/sm-null.yaml" <<'YAML'
+# Copilot fix9: each section a loader reads (radar.loaderSections) counts with the loader's default
+# when the config leaves it without a string, however: the key null or missing, a parent null or
+# missing, in the values or in a rendered override file. Stores: template fl{{ project }} reaches
+# flyte (the default), not union. Templates: {{ project }}-{{ domain }} reaches union-production.
+cat > "$tmp/fl.yaml" <<'YAML'
 namespace_mapping:
   template: 'fl{{`{{ project }}`}}'
-config:
-  proxy:
-    smConfig:
-      k8sConfig:
-        namespace: null
 YAML
-must_fail "puts a project's tasks in flyte for some project or domain name: a secret store namespace (ConfigMap union-operator, config.yaml: proxy.smConfig.k8sConfig.namespace (unset))" \
-  --set radar.enabled=true -f "$tmp/sm-null.yaml"
-must_render --set radar.enabled=true --set namespace_mapping.template='fl{{`{{ project }}`}}'
+cat > "$tmp/safe.yaml" <<'YAML'
+namespace_mapping:
+  template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+YAML
+lwoff="--set leaseworker.enabled=false"
+podwh="--set leaseworker.enabled=false --set flytepropeller.enabled=false --set flytepropellerwebhook.enabled=true"
+proxystore="ConfigMap union-operator: proxy.smconfig.k8sconfig.namespace (unset, the loader's default)"
+whstore="webhook.embeddedsecretmanagerconfig.k8sconfig.namespace (unset, the loader's default)"
+sectiontpl="(unset, the loader's default) {{ project }}-{{ domain }} puts a project's tasks in union-production"
+while IFS='|' read -r base ns extra yaml want; do
+  [ -z "$base" ] && continue
+  printf '%b' "$yaml" > "$tmp/row.yaml"
+  # shellcheck disable=SC2086
+  must_fail "$want" --set radar.enabled=true -f "$tmp/$base.yaml" --namespace "$ns" $extra -f "$tmp/row.yaml"
+done <<ROWS
+fl|union||config:\n  proxy:\n    smConfig:\n      k8sConfig:\n        namespace: null\n|in flyte for some project or domain name: a secret store namespace ($proxystore)
+fl|union||config:\n  proxy:\n    smConfig:\n      k8sConfig: null\n|$proxystore
+fl|union||config:\n  configOverrides:\n    proxy:\n      smConfig:\n        k8sConfig: null\n|$proxystore
+fl|union||config:\n  configOverrides:\n    proxy:\n      smConfig: null\n|$proxystore
+fl|union||config:\n  core:\n    webhook:\n      embeddedSecretManagerConfig:\n        k8sConfig:\n          namespace: null\n|ConfigMap leaseworker: $whstore
+fl|union||config:\n  core:\n    webhook:\n      embeddedSecretManagerConfig:\n        k8sConfig: null\n|ConfigMap leaseworker: $whstore
+fl|union||config:\n  core:\n    webhook:\n      embeddedSecretManagerConfig: null\n|ConfigMap leaseworker: $whstore
+fl|union|$lwoff $prop|config:\n  core:\n    webhook:\n      embeddedSecretManagerConfig:\n        k8sConfig: null\n|ConfigMap flyte-propeller-config: $whstore
+fl|union|$podwh|config:\n  core:\n    webhook:\n      embeddedSecretManagerConfig:\n        k8sConfig: null\n|ConfigMap union-pod-webhook-config: $whstore
+safe|union-production||config:\n  configOverrides:\n    operator:\n      org: null\n|ConfigMap union-operator: operator.org.namespacetemplate $sectiontpl
+safe|union-production||config:\n  configOverrides:\n    operator:\n      org:\n        namespaceTemplate: null\n|config-overrides.yaml: operator.org.namespaceTemplate {{ project }}-{{ domain }} puts
+safe|union-production|$prop|config:\n  core:\n    namespace_config:\n      namespace_mapping: null\n|ConfigMap flyte-propeller-config: namespace_config.namespace_mapping.template $sectiontpl
+safe|union-production|$crs|clusterresourcesync:\n  config:\n    namespace_mapping: null\n|ConfigMap union-clusterresourcesync-config: namespace_mapping.template $sectiontpl
+ROWS
+# Without a template the operator's own default counts (no values path needed).
+must_fail "ConfigMap union-operator: operator.org.namespacetemplate $sectiontpl" --set radar.enabled=true --namespace union-production
+# The same values with each section set render.
+must_render --set radar.enabled=true -f "$tmp/fl.yaml"
+must_render --set radar.enabled=true -f "$tmp/safe.yaml" --namespace union-production $prop $crs
 # Templates with placeholders: one a project can turn into the release namespace fails, a prefixed
 # one renders.
 cat > "$tmp/lw-raw.yaml" <<'YAML'
