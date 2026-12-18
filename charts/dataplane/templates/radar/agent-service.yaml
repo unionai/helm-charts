@@ -4,7 +4,9 @@
        cluster. It scales between minScale (0 by default: to zero when idle) and maxScale
        replicas; the activator holds a request while it wakes. It needs no GPU: the model runs at
        its provider. Its required settings are checked in radar.guards (templates/radar/_radar.tpl)
-       and radar.agent.modelGuards (templates/radar/_agent.tpl). */}}
+       and radar.agent.modelGuards (templates/radar/_agent.tpl).
+       On the vendored Knative path this Service does not become ready yet: see
+       radar.agent.vendoredKnativeWarning (templates/radar/_agent.tpl). */}}
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
@@ -13,6 +15,10 @@ metadata:
   labels:
     {{- include "radar-agent.labels" . | nindent 4 }}
     networking.knative.dev/visibility: cluster-local
+  {{- with include "radar.agent.vendoredKnativeWarning" . }}
+  annotations:
+    union.ai/warning: {{ . | quote }}
+  {{- end }}
 spec:
   template:
     metadata:

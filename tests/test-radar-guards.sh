@@ -563,23 +563,22 @@ must_fail "needs app serving" -f "$tmp/agent.yaml" --set apps.enabled=false
 # Its NetworkPolicy admits the internal gateway of the serving path in use.
 must_contain "- gateway" -f "$tmp/agent.yaml"
 must_contain "- 3scale-kourier-gateway" -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
-# Copilot fix6: the vendored Knative controllers write Knative objects only where work-ns is
-# bound (work namespaces), so the agent's Service in the release namespace gets their work-ns rules
-# there, with Secret and ServiceAccount reads narrowed to the agent's.
-knrbac() { source_of templates/radar/agent-knative-rbac.yaml; }
+# On the vendored Knative path the Knative controllers have no rights in the release namespace, so
+# the agent's Service does not become ready yet (open decision, helm-charts #643). The installer is
+# told so, in NOTES and on the Service; on the knative-operator path and without the agent nothing.
+knwarn="will not become ready on the vendored Knative path"
+notes_of() { KUBECONFIG=/dev/null helm install t "$chart" --namespace union -f "$tmp/base.yaml" --dry-run=client "$@" 2>"$tmp/err" | sed -n '/^NOTES:$/,$p'; }
 must_render -f "$tmp/agent.yaml"
-for c in controller autoscaler kourier; do expect knrbac "name: radar-agent-knative-$c"; done
-expect knrbac "- serving.knative.dev"
-expect knrbac "- deployments"
-expect knrbac "- podautoscalers"
-expect knrbac "- ingresses"
-expect knrbac "kind: RoleBinding"
-expect knrbac "- radar-agent"
-expect_not knrbac "- secrets"
-must_render -f "$tmp/agent.yaml" --set "operator.imagePullSecrets[0].name=pull-a"
-expect knrbac "- pull-a"
-must_not_contain "radar-agent-knative" --set radar.enabled=true
-must_not_contain "radar-agent-knative" -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
+expect service "union.ai/warning: \"Radar's agent (radar-agent) $knwarn"
+if ! notes_of -f "$tmp/agent.yaml" | grep -qF "WARNING: Radar's agent (radar-agent) $knwarn"; then
+  echo "FAIL: NOTES lacks the vendored Knative warning"; failures=$((failures + 1)); fi
+must_render -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
+expect_not service "union.ai/warning"
+for args in "-f $tmp/agent.yaml --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true" \
+  "--set radar.enabled=true" "--set radar.enabled=false"; do
+  # shellcheck disable=SC2086
+  if notes_of $args | grep -qF "$knwarn"; then echo "FAIL: NOTES warns about Knative with $args"; failures=$((failures + 1)); fi
+done
 
 # The agent's model (templates/radar/_agent.tpl). Without a secret store the values decide the
 # model; the dataplane's proxy has one by default (proxy.secretManager.enabled).

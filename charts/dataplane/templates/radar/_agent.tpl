@@ -95,3 +95,16 @@ person cannot save one the agent could not reach.
 true
 {{- end -}}
 {{- end -}}
+
+{{/*
+The installer's warning while the agent runs on the vendored Knative path (gateway.enabled): the
+Knative controllers have write rights only in work namespaces, not in the release namespace where
+the agent's Service is, so it does not become ready. Granting them those rights beside Radar's keys
+is an open decision (helm-charts #643). Empty otherwise. NOTES.txt prints it and the agent's
+Service carries it as union.ai/warning, so ArgoCD users see it too.
+*/}}
+{{- define "radar.agent.vendoredKnativeWarning" -}}
+{{- if and .Values.radar.enabled .Values.radar.agent.enabled (include "serving.useVendoredGateway" .) -}}
+Radar's agent (radar-agent) will not become ready on the vendored Knative path (gateway.enabled) yet: the Knative controllers have no rights in the release namespace, where the agent's Service is. Use the knative-operator path (gateway.enabled=false, knative-operator.enabled=true; not with zero trust), or leave radar.agent.enabled off until the agent runs in a namespace of its own.
+{{- end -}}
+{{- end -}}
