@@ -145,16 +145,69 @@ clusterName: {{ include "getClusterName" . | quote }}
 callerKeyPath: /etc/union/radar-caller/{{ $s.callerAuth.key }}
 {{- end }}
 {{- /* The console's fix requests and decisions come in here, so the runtime's fix switch and orgs
-       turn them on too, and authz checks the domain the runtime writes in. */}}
-{{- $fix := dig "fix" dict ($s.config | default dict) }}
+       turn them on too, and authz checks the domain the runtime writes in. The values as the
+       runtime reads them, after tpl. */}}
+{{- $fix := include "radar.fix" . | fromYaml }}
 {{- if dig "enabled" false $fix }}
 fix:
   enabled: true
   orgs: {{ dig "orgs" list $fix | toJson }}
-  {{- /* After the same tpl the runtime's config gets. */}}
-  {{- with tpl (dig "developmentDomain" "" $fix | toString) $ | trim }}
-  developmentDomain: {{ . | quote }}
-  {{- end }}
+  developmentDomain: {{ include "radar.devDomain" . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
+radar.config.fix after the tpl the runtime's config.yaml gets (configmap.yaml), as YAML, so the
+dataproxy and the agent read the values the runtime reads.
+*/}}
+{{- define "radar.fix" -}}
+{{- tpl (toYaml (dig "fix" dict (.Values.radar.config | default dict))) . -}}
+{{- end -}}
+
+{{/*
+The development domain, the only domain Radar starts runs in: radar.config.fix.developmentDomain, or
+"development" when it is unset or empty, as the runtime's FixConfig.DevDomain (radar/config/fix.go
+in unionai/cloud) reads it. The agent gets it as RADAR_AGENT_DEV_DOMAIN (radar_agent/config.py, same
+default) and the zero-trust dataproxy as dataproxy.radar.fix.developmentDomain, so Ask and the
+dataproxy's authz use the domain the runtime writes in.
+*/}}
+{{- define "radar.devDomain" -}}
+{{- dig "developmentDomain" "" (include "radar.fix" . | fromYaml) | toString | trim | default "development" -}}
+{{- end -}}
+
+{{/*
+Fails the render when radar.config spells a key the chart reads in another case. The runtime's
+config loader matches keys case-insensitively, so Fix.Enabled or fix.Orgs would reach the runtime
+while the guards, the dataproxy and the agent, which read the exact key, saw nothing. Each row is a
+path in radar.config and the keys the chart reads there.
+*/}}
+{{- define "radar.configSpelling" -}}
+{{- $config := .Values.radar.config | default dict }}
+{{- $rows := list
+      (list "" (list "fix" "git" "jobs" "agent" "retention" "detectors"))
+      (list "fix" (list "enabled" "orgs" "developmentDomain" "writer"))
+      (list "fix.writer" (list "useRuntimeCredentials"))
+      (list "retention" (list "conversations"))
+      (list "detectors" (list "cost"))
+      (list "detectors.cost" (list "cloud")) }}
+{{- range $row := $rows }}
+{{- $path := index $row 0 }}
+{{- $m := $config }}
+{{- if $path }}
+{{- range $p := splitList "." $path }}
+{{- if kindIs "map" $m }}{{ $m = get $m $p }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if kindIs "map" $m }}
+{{- range $k, $_ := $m }}
+{{- range $want := index $row 1 }}
+{{- if and (eq (lower $k) (lower $want)) (ne $k $want) }}
+{{- $prefix := ternary "radar.config." (printf "radar.config.%s." $path) (eq $path "") }}
+{{- fail (printf "radar: write %s%s as %s%s: the runtime reads keys in any case, but the chart reads only this spelling" $prefix $k $prefix $want) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end -}}
 
@@ -264,14 +317,8 @@ for (unionai/cloud radar/README.md, Security).
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own, but namespace_mapping.template puts every task in %s, beside Radar's keys or the operator proxy's secret store. Use a template per project and domain, or leave radar.enabled off" $ns) }}
 {{- end }}
 {{- end }}
-{{- /* The runtime's config loader matches keys case-insensitively, so Fix.Enabled would turn fixes
-       on while every check below, which reads fix.enabled, saw nothing. Refuse any other spelling. */}}
+{{- include "radar.configSpelling" . }}
 {{- $config := .Values.radar.config | default dict }}
-{{- range $k, $v := $config }}
-{{- if and (has (lower $k) (list "fix" "git" "jobs" "agent")) (ne $k (lower $k)) }}
-{{- fail (printf "radar: write radar.config.%s as radar.config.%s; the guards only read lowercase" $k (lower $k)) }}
-{{- end }}
-{{- end }}
 {{- /* Jobs are not available in this chart. A job needs a cloud credential made for it alone, the
        jobs network check and Radar's model relay, which only the union-operator chart in
        unionai/cloud has. A shared job identity on a service account any task can name (the design
@@ -294,11 +341,6 @@ for (unionai/cloud radar/README.md, Security).
 {{- $nginxAdmitted := and $nginx.enabled (has $nginxNamespace (list "" .Release.Namespace)) (has $nginxName (list "" "ingress-nginx")) }}
 {{- if and (include "radar.proxyNetworkPolicy.rendered" .) .Values.ingress.enabled (not $nginxAdmitted) (not .Values.radar.proxyNetworkPolicy.from) }}
 {{- fail "radar: the proxy NetworkPolicy admits named pods only, and ingress.enabled routes to the operator proxy: list the ingress controller in radar.proxyNetworkPolicy.from (e.g. its namespace), or turn on the chart's ingress-nginx without ingress-nginx.nameOverride or ingress-nginx.namespaceOverride" }}
-{{- end }}
-{{- range $k, $v := dig "fix" dict $config }}
-{{- if and (eq (lower $k) "enabled") (ne $k "enabled") }}
-{{- fail (printf "radar: write %s as enabled; the guards only read lowercase" $k) }}
-{{- end }}
 {{- end }}
 {{- if and .Values.radar.signing.acceptUnsignedUntil (not .Values.radar.storageContainer) }}
 {{- fail "radar: radar.signing.acceptUnsignedUntil needs radar.storageContainer; in the metadata bucket a task pod could plant unsigned objects during the window" }}
@@ -374,7 +416,7 @@ for (unionai/cloud radar/README.md, Security).
 {{/*
 The pods of the chart's Prometheus, in the release namespace: the prometheus subchart's server and
 kube-prometheus-stack's Prometheus (monitoring) both carry this label. The union-services job
-scrapes the operator proxy's debug port.
+scrapes the operator proxy's and the Radar runtime's debug ports.
 */}}
 {{- define "radar.prometheusSelectorLabels" -}}
 app.kubernetes.io/name: prometheus

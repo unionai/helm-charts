@@ -9,8 +9,8 @@ rendered by subcharts straight from the values, so the chart cannot add the drop
 - the upstream prometheus ConfigMap's, prometheus.server.remoteWrite, when
   prometheus.server.configMapOverrideName is emptied.
 
-Both Prometheus servers scrape the operator proxy's debug port, so a queue there without the drop
-ships them out. NOTES.txt names each such queue, and so does the ConfigMap
+Both Prometheus servers scrape the operator proxy's and the Radar runtime's debug ports, so a
+queue there without the drop ships them out. NOTES.txt names each such queue, and so does the ConfigMap
 union-radar-metrics-warning (radar-metrics-warning.yaml), because ArgoCD renders with helm template
 and never shows NOTES. It warns and never fails the render (owner decisions 2026-11-13 18:08 and
 18:40 IST). Checked by tests/test-metrics-drop.sh.
@@ -21,21 +21,16 @@ and never shows NOTES. It warns and never fails the render (owner decisions 2026
 radar[_:].*|.+:radar_storage:.*
 {{- end -}}
 
-{{- /* "true" when the rules list (dict "rules" <list> "key" <source labels key>) holds the drop:
-       action drop, regex dataplane.radarMetrics.regex, source labels [__name__]. */ -}}
+{{- /* "true" when the first rule of the list (dict "rules" <list> "key" <source labels key>) is the
+       drop: action drop, regex dataplane.radarMetrics.regex, source labels [__name__]. Only first:
+       an earlier rule may rename __name__, and then the drop no longer matches Radar's series. */ -}}
 {{- define "dataplane.radarMetrics.hasDrop" -}}
 {{- $key := .key }}
-{{- $found := false }}
 {{- $rules := .rules }}
-{{- if not (kindIs "slice" $rules) }}{{ $rules = list }}{{ end }}
-{{- range $r := $rules }}
-{{- if kindIs "map" $r }}
-{{- if and (eq (lower (toString (get $r "action"))) "drop") (eq (toString (get $r "regex")) (include "dataplane.radarMetrics.regex" $)) (eq (toString (get $r $key)) "[__name__]") }}
-{{- $found = true }}
+{{- if and (kindIs "slice" $rules) $rules }}
+{{- $r := first $rules }}
+{{- if and (kindIs "map" $r) (eq (lower (toString (get $r "action"))) "drop") (eq (toString (get $r "regex")) (include "dataplane.radarMetrics.regex" $)) (eq (toString (get $r $key)) "[__name__]") }}true{{ end }}
 {{- end }}
-{{- end }}
-{{- end }}
-{{- if $found }}true{{ end }}
 {{- end -}}
 
 {{- /* A remote_write URL without the user, password, query or fragment it may carry, for the

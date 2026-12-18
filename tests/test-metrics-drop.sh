@@ -191,6 +191,16 @@ notes "emptied override, own queue without the drop" "prometheus.server.remoteWr
   --set "$kps" --set-json "prometheus.server.remoteWrite=[$own]"
 notes "emptied override, own queue with the drop" none --set "$kps" --set-json "prometheus.server.remoteWrite=[$own_dropped]"
 notes "emptied override, no queues" none --set "$kps"
+# The drop counts only as the first rule: a rule before it may rename __name__, and then the drop no
+# longer matches Radar's series, so such a queue is still named (Copilot, PR 643).
+rename_kp='{"sourceLabels":["__name__"],"regex":"(.*)","targetLabel":"__name__","replacement":"x_${1}","action":"replace"}'
+rename_own='{"source_labels":["__name__"],"regex":"(.*)","target_label":"__name__","replacement":"x_${1}","action":"replace"}'
+kp_late='{"url":"https://kp-late.example/push","writeRelabelConfigs":['"$rename_kp"',{"sourceLabels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"drop"}]}'
+own_late='{"url":"https://amp-late.example/push","write_relabel_configs":['"$rename_own"',{"source_labels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"drop"}]}'
+notes "kube-prometheus-stack queue with the drop after a rename" "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp-late.example/push" \
+  --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_late]"
+notes "emptied override, own queue with the drop after a rename" "prometheus.server.remoteWrite[0] https://amp-late.example/push" \
+  --set "$kps" --set-json "prometheus.server.remoteWrite=[$own_late]"
 notes "both at once" "$(printf '%s\n%s' \
   "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp.example/push" \
   "prometheus.server.remoteWrite[0] https://amp.example/api/v1/remote_write")" \

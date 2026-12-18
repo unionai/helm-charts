@@ -292,7 +292,7 @@ must_fail "radar.config.jobs" --set radar.enabled=true --set radar.config.jobs.i
 must_fail "radar.config.jobs" -f "$tmp/secure.yaml" --set radar.config.jobs.image=x/radar-job:1
 must_fail "radar.config.jobs" -f "$tmp/secure.yaml" --set radar.config.jobs.maxHours=2
 for spelling in radar.config.Jobs.image radar.config.JOBS.image radar.config.Agent.enabled radar.config.AGENT.url; do
-  must_fail "only read lowercase" -f "$tmp/secure.yaml" --set "$spelling=x"
+  must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=x"
 done
 must_render -f "$tmp/agent.yaml" --set radar.config.agent.timeout=30s --set radar.config.agent.url=http://other.example
 agents=$(radarconfig | grep -c "^      agent:" || true)
@@ -374,7 +374,7 @@ must_fail "radar.config.agent.enabled needs radar.agent.enabled" --set radar.ena
 must_render --set radar.enabled=true --set radar.config.agent.enabled=false
 must_render -f "$tmp/agent.yaml" --set radar.config.agent.enabled=true
 for spelling in radar.config.Fix.enabled radar.config.FIX.enabled radar.config.fix.Enabled; do
-  must_fail "only read lowercase" -f "$tmp/secure.yaml" --set "$spelling=true"
+  must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=true"
 done
 
 # Writes stay off on GCP and Azure unless the values say the bucket deny is in place.
@@ -608,6 +608,50 @@ must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" -f "$tmp/devdomai
 expect service 'value: "acme-dev"'
 must_fail "write radar.config.fix.developmentdomain as radar.config.fix.developmentDomain" \
   -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" --set radar.config.fix.developmentdomain=sandbox
+
+# Copilot, PR 643: the zero-trust dataproxy authorizes fixes with the values the runtime reads:
+# the development domain (default "development") and the orgs after tpl, also without the agent.
+dataproxyradar() { proxyconfig | awk '/^    dataproxy:/{p=1} p'; }
+must_render -f "$tmp/secure.yaml" --set zero_trust.enabled=true --set radar.config.fix.enabled=true
+expect dataproxyradar 'developmentDomain: "development"'
+must_render -f "$tmp/secure.yaml" --set zero_trust.enabled=true --set radar.config.fix.enabled=true \
+  --set radar.config.fix.developmentDomain=sandbox
+expect dataproxyradar 'developmentDomain: "sandbox"'
+must_fail "write radar.config.fix.developmentdomain as radar.config.fix.developmentDomain" \
+  -f "$tmp/secure.yaml" --set zero_trust.enabled=true --set radar.config.fix.enabled=true \
+  --set radar.config.fix.developmentdomain=sandbox
+cat > "$tmp/orgs-tpl.yaml" <<'YAML'
+orgName: acme
+radar:
+  config:
+    fix:
+      enabled: true
+      orgs: ['{{ .Values.orgName }}', other]
+      developmentDomain: '{{ .Values.orgName }}-dev'
+YAML
+must_render -f "$tmp/secure.yaml" --set zero_trust.enabled=true -f "$tmp/orgs-tpl.yaml"
+expect dataproxyradar 'orgs: ["acme","other"]'
+expect dataproxyradar 'developmentDomain: "acme-dev"'
+expect_not dataproxyradar '.Values.orgName'
+expect radarconfig "- 'acme'"
+
+# Every key the chart reads in radar.config, in another case, fails: the runtime would read it and
+# the chart would not.
+for spelling in radar.config.fix.Orgs radar.config.fix.Writer.useRuntimeCredentials \
+  radar.config.fix.writer.UseRuntimeCredentials radar.config.Retention.conversations \
+  radar.config.retention.Conversations radar.config.Detectors.cost.cloud \
+  radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud; do
+  must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=x"
+done
+
+# Copilot, PR 643: the runtime's debug port has a Service in the union-services group, so the
+# chart's Prometheus (union-services job, union-service-monitor) scrapes its metrics.
+radarservice() { source_of templates/radar/service.yaml; }
+must_render --set radar.enabled=true
+expect radarservice 'platform.union.ai/prometheus-group: "union-services"'
+expect radarservice 'targetPort: debug'
+expect radarservice 'name: debug'
+expect radarservice 'app: radar'
 
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"
