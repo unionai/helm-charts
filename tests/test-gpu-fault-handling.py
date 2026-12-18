@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
@@ -186,6 +187,38 @@ NODE_EVENT_RULE = (
 )
 # With singleNamespace, no events about nodes at all.
 NO_NODE_EVENTS_RULE = 'variables.target != "Node" && variables.oldTarget != "Node"'
+
+
+def cel(expression, **env):
+    """Evaluates the part of CEL the node policy uses: &&, ||, ==, !=, in, has(), size()
+    and one ternary. Objects are SimpleNamespaces and maps are dicts."""
+    python = expression.replace("&&", " and ").replace("||", " or ").replace("size(", "len(")
+    python = re.sub(r"has\(([\w.]+)\.(\w+)\)", r'hasattr(\1, "\2")', python)
+    if " ? " in python:
+        condition, branches = python.split(" ? ", 1)
+        then, otherwise = branches.rsplit(" : ", 1)
+        python = f"({then}) if ({condition}) else ({otherwise})"
+    return eval(python, {}, env)
+
+
+def node_write_allowed(policy, token_node, token_uid, node, uid):
+    """Whether the node policy lets a token for token_node and token_uid update node,
+    whose UID is uid."""
+    extra = {}
+    if token_node is not None:
+        extra["authentication.kubernetes.io/node-name"] = [token_node]
+    if token_uid is not None:
+        extra["authentication.kubernetes.io/node-uid"] = [token_uid]
+    stored = SimpleNamespace(metadata=SimpleNamespace(name=node, uid=uid))
+    env = {
+        "request": SimpleNamespace(userInfo=SimpleNamespace(extra=extra)),
+        "object": stored,
+        "oldObject": stored,
+    }
+    env["variables"] = SimpleNamespace(
+        **{v["name"]: cel(v["expression"], **env) for v in policy["variables"]}
+    )
+    return all(cel(v["expression"], **env) for v in policy["validations"])
 
 
 def default_namespace_events(docs, name):
@@ -872,6 +905,23 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 )
         role = find(docs, "ClusterRole", "union-gpufaultwatcher")
         self.assertEqual(rules_for(role, "events"), {"create", "patch"})
+
+    def test_node_policy_refuses_a_replacement_node_with_the_same_name(self):
+        # Kubernetes does not check a pod-bound token's node claims against the Node, so
+        # a token from a deleted node must not write a new node with its name.
+        docs = render(WATCHER, "1.30.0")
+        policy = find(docs, "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[0])["spec"]
+        for label, token_node, token_uid, node, uid, allowed in (
+            ("own node", "n1", "uid-1", "n1", "uid-1", True),
+            ("replacement with the same name", "n1", "uid-1", "n1", "uid-2", False),
+            ("another node", "n1", "uid-1", "n2", "uid-1", False),
+            ("token without a UID", "n1", None, "n1", "uid-1", False),
+            ("token without a node", None, None, "n1", "uid-1", False),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(
+                    node_write_allowed(policy, token_node, token_uid, node, uid), allowed
+                )
 
     def test_admission_policy_holds_readiness_node_updates_to_its_own_node(self):
         # Readiness shares the account and updates its node to remove a startup taint.
@@ -3183,6 +3233,17 @@ def node_metrics(node, created=-DAY, present="1x90", **labels):
     ]
 
 
+def quarantine_taint(node, values, **labels):
+    """kube-state-metrics series of the quarantine taint on a node."""
+    selector = ", ".join(
+        f'{k}="{v}"' for k, v in {"node": node, "key": "union.ai/gpu-quarantine", **labels}.items()
+    )
+    return {
+        "series": f'kube_node_spec_taint{{{selector}, value="Xid79", effect="NoSchedule"}}',
+        "values": values,
+    }
+
+
 def agent_daemonset(unavailable, desired="1x90", current="1x90", **labels):
     """kube-state-metrics series of the agent DaemonSet."""
     selector = ", ".join(
@@ -3203,6 +3264,25 @@ def agent_daemonset(unavailable, desired="1x90", current="1x90", **labels):
             "values": current,
         },
     ]
+
+
+def fault_until(minute, replaced):
+    """Node n's GPUXidCritical true on kube-state-metrics shard a until minute, when n is
+    deleted and a reports no node, or, with replaced, a restarts as a2 and reports the
+    condition cleared. Shard b keeps reporting node m."""
+    condition = 'kube_node_status_condition{condition="GPUXidCritical", status="true", '
+    series = [
+        {"series": f'{condition}node="n", instance="a"}}', "values": f"1x{minute - 1} stale"},
+        {"series": 'kube_node_info{node="n", instance="a"}', "values": f"1x{minute - 1} stale"},
+        {"series": f'{condition}node="m", instance="b"}}', "values": "0x90"},
+        {"series": 'kube_node_info{node="m", instance="b"}', "values": "1x90"},
+    ]
+    if replaced:
+        series += [
+            {"series": f'{condition}node="n", instance="a2"}}', "values": f"_x{minute} 0x30"},
+            {"series": 'kube_node_info{node="n", instance="a2"}', "values": f"_x{minute} 1x30"},
+        ]
+    return series
 
 
 def fired(**labels):
@@ -3406,6 +3486,28 @@ PROMTOOL_CASES = [
         ],
         [("45m", UNAVAILABLE, []), ("55m", UNAVAILABLE, [fired(pod="full")])],
     ),
+    # An old agent pod Pending without a node is bound to its node at 28m, just before
+    # its timer ends, and stays Pending while its image is pulled. The current sample
+    # with the node ends the unbound pod's timer at once, and the node starts its own.
+    (
+        [
+            *agent_daemonset("1x90"),
+            *node_metrics("n"),
+            *agent_pod_metrics(
+                "p",
+                uid="u1",
+                phases={"Pending": "1x60"},
+                ready="0x60",
+                present="1x27 stale",
+            ),
+            {
+                "series": 'kube_pod_info{namespace="union", pod="p", uid="u1", node="n", '
+                'created_by_kind="DaemonSet", created_by_name="union-node-agent"}',
+                "values": "_x28 1x32",
+            },
+        ],
+        [("31m", UNAVAILABLE, []), ("59m", UNAVAILABLE, [fired(node="n")])],
+    ),
     # An old pod Pending on its node, as when its image cannot be pulled.
     (
         [
@@ -3608,6 +3710,26 @@ PROMTOOL_CASES = [
         ],
         [("35m", UNAVAILABLE, []), ("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
     ),
+    # An old node's agent is not Ready from 10m, and the node stops qualifying for the
+    # agent at 22m or at 19m, so the DaemonSet deletes the pod. kube-state-metrics does
+    # not report which nodes qualify, so the pod's 20m window keeps the node. After 12
+    # minutes not Ready it fires once at 40m. After 9 minutes it stays quiet.
+    *[
+        (
+            [
+                *agent_daemonset("1x90"),
+                *node_metrics("old"),
+                *agent_pod_metrics(
+                    "p",
+                    node="old",
+                    present=f"1x{end - 1} stale",
+                    ready=f"1x9 0x{end - 11} stale",
+                ),
+            ],
+            [("40m", UNAVAILABLE, expected), ("42m", UNAVAILABLE, [])],
+        )
+        for end, expected in ((22, [fired(node="old")]), (19, []))
+    ],
     # The watcher alone runs on GPU nodes only. One GPU node never gets a pod while a
     # CPU node, which runs no agent, arrives every 8 minutes.
     (
@@ -3756,6 +3878,15 @@ PROMTOOL_CASES = [
             ("100m", "UnionDPGPUFaultUnresolved", [fired(node="n")]),
         ],
     ),
+    # Scrape gaps bound: the faulted node clears 3 minutes before the 1h timer ends, when
+    # its shard loses its last node or is replaced by a new target. The cached value of
+    # the old target holds for up to 5 minutes, so the alert fires once. A clear 6
+    # minutes before the end stays quiet.
+    *[
+        (fault_until(minute, replaced), [("60m", "UnionDPGPUFaultUnresolved", expected)])
+        for replaced in (False, True)
+        for minute, expected in ((57, [fired(node="n")]), (54, []))
+    ],
     # Sharded kube-state-metrics: the shard that reports node old restarts at 30m while
     # the agent pod on old is not ready, and another shard reports the pod.
     (
@@ -3793,6 +3924,7 @@ PROMTOOL_CASES = [
                 "values": "0x110",
             },
             {"series": 'kube_node_info{node="h"}', "values": "1x110"},
+            quarantine_taint("h", "1x110"),
         ],
         [
             ("55m", "UnionDPGPUQuarantineHeld", []),
@@ -3815,11 +3947,13 @@ PROMTOOL_CASES = [
                 "values": "0x40 stale",
             },
             {"series": 'kube_node_info{node="h", instance="a"}', "values": "1x40 stale"},
+            quarantine_taint("h", "1x40 stale", instance="a"),
             {
                 "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="h", instance="a2"}',
                 "values": "_x42 0x88",
             },
             {"series": 'kube_node_info{node="h", instance="a2"}', "values": "_x42 1x88"},
+            quarantine_taint("h", "_x42 1x88", instance="a2"),
             {"series": 'kube_node_info{node="m", instance="b"}', "values": "1x130"},
         ],
         [("61m", "UnionDPGPUQuarantineHeld", [fired(node="h")])],
@@ -3847,6 +3981,8 @@ PROMTOOL_CASES = [
             },
             {"series": 'kube_node_info{node="a"}', "values": "1x130"},
             {"series": 'kube_node_info{node="b"}', "values": "_x30 1x100"},
+            quarantine_taint("a", "1x50 stale"),
+            quarantine_taint("b", "_x30 1x100"),
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
                 "values": "0x10 1x30 2x9 1x80",
@@ -3861,6 +3997,37 @@ PROMTOOL_CASES = [
             ("100m", "UnionDPGPUQuarantineHeld", []),
             ("105m", "UnionDPGPUQuarantineHeld", [fired(node="b")]),
         ],
+    ),
+    # Node a is released at 59m, just before its 1h timer ends, while node b stays held.
+    # The taint is gone from a at once, so only b fires.
+    (
+        [
+            *[
+                {
+                    "series": 'union_gpuquarantine_node_quarantined{namespace="union", '
+                    f'pod="leader", node="{node}", reason="Xid79"}}',
+                    "values": values,
+                }
+                for node, values in (("a", "1x58 stale"), ("b", "1x90"))
+            ],
+            *[
+                {
+                    "series": 'kube_node_status_condition{condition="GPUXidCritical", '
+                    f'status="true", node="{node}"}}',
+                    "values": "0x90",
+                }
+                for node in "ab"
+            ],
+            {"series": 'kube_node_info{node="a"}', "values": "1x90"},
+            {"series": 'kube_node_info{node="b"}', "values": "1x90"},
+            quarantine_taint("a", "1x58 stale"),
+            quarantine_taint("b", "1x90"),
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
+                "values": "2x58 1x31",
+            },
+        ],
+        [("61m", "UnionDPGPUQuarantineHeld", [fired(node="b")])],
     ),
     # kube-state-metrics stops reporting node c, whose fault is still current, while
     # node d is held. Only d fires: c's missing condition is no evidence it cleared.
@@ -3879,6 +4046,7 @@ PROMTOOL_CASES = [
                 "values": "0x90",
             },
             {"series": 'kube_node_info{node="d"}', "values": "1x90"},
+            quarantine_taint("d", "1x90"),
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
                 "values": "1x90",
@@ -3895,6 +4063,7 @@ PROMTOOL_CASES = [
                 "values": "1x90",
             },
             {"series": 'kube_node_info{node="e"}', "values": "1x90"},
+            quarantine_taint("e", "1x90"),
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="leader"}',
                 "values": "0x90",
@@ -3911,6 +4080,7 @@ PROMTOOL_CASES = [
                 "values": "1x90",
             },
             {"series": 'kube_node_info{node="f"}', "values": "1x90"},
+            quarantine_taint("f", "1x90"),
             {
                 "series": 'union_gpuquarantine_held_nodes{namespace="other", pod="leader"}',
                 "values": "1x90",

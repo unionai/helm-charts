@@ -2291,6 +2291,9 @@ Without either, the value renders as written.
 {{- $jobs := fromYamlArray $configs -}}
 {{- /* Every kube-state-metrics series the GPU alerts and the dashboard read. */ -}}
 {{- $keep := list "kube_node_status_condition" "kube_node_info" -}}
+{{- if $quarantine -}}
+{{- $keep = append $keep "kube_node_spec_taint" -}}
+{{- end -}}
 {{- if $watcher -}}
 {{- $keep = concat $keep (list "kube_node_created" "kube_pod_info" "kube_pod_created" "kube_pod_deletion_timestamp" "kube_pod_status_phase" "kube_pod_status_ready" "kube_daemonset_status_number_unavailable" "kube_daemonset_status_desired_number_scheduled" "kube_daemonset_status_current_number_scheduled" "kube_daemonset_status_number_ready") -}}
 {{- end -}}

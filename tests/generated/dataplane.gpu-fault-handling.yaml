@@ -6552,7 +6552,7 @@ data:
         role: endpoints
       metric_relabel_configs:
       - action: keep
-        regex: kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total|kube_node_created|kube_pod_created|kube_pod_deletion_timestamp|kube_pod_status_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_current_number_scheduled|kube_daemonset_status_number_ready
+        regex: kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total|kube_node_spec_taint|kube_node_created|kube_pod_created|kube_pod_deletion_timestamp|kube_pod_status_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_current_number_scheduled|kube_daemonset_status_number_ready
         source_labels:
         - __name__
       - action: drop
@@ -13773,12 +13773,18 @@ spec:
               Without the taint (dry run, or the cap reached) the annotation is ignored, so
               replace the node.
 
+        # Scrape gaps: the rules below carry an input that is missing over up to 5m, with
+        # last_over_time, or with the last values of a kube-state-metrics target or shard
+        # that reports no node. That also carries a real clear over up to 5m, so an alert
+        # whose timer ends within 5m after its condition clears, during such a gap or a
+        # change of target, can still fire once.
+        #
         # Reads only kube-state-metrics, so it also renders with quarantine and no
         # watcher, where the controller acts on a condition that is already set. While a
         # kube-state-metrics target or shard reports any node, its current condition
         # counts, so a node deleted just before the hour ends drops out at once. While it
-        # reports none, its last value of the last 5m carries the condition over a scrape
-        # gap or a restart, so the 1h timer does not start again.
+        # reports none, its last values carry the condition over a scrape gap or a
+        # restart (see Scrape gaps above), so the 1h timer does not start again.
         - alert: UnionDPGPUFaultUnresolved
           expr: |
             max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} or (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) unless on(instance) count by (instance) (kube_node_info))) == 1
@@ -13805,10 +13811,13 @@ spec:
         #   replacements, so pods that fail or are evicted before they are ready, and
         #   vanish between scrapes, do not hide the outage. 20m is longer than the
         #   DaemonSet's 15m backoff between replacements of a failed pod. A node that stops
-        #   qualifying for the agent loses its pod and leaves the 20m before 30m pass.
+        #   qualifying for the agent loses its pod and leaves after 20m. kube-state-metrics
+        #   does not report which nodes qualify, so a node whose agent was not ready for
+        #   10m or more before it stopped qualifying can still fire once.
         # - A pod the scheduler has not bound to a node has no node label, so a Pending pod
         #   without a node, created more than 10m ago and not being deleted, counts for
-        #   the node it waits for.
+        #   the node it waits for. A current sample of the same pod with a node ends it at
+        #   once, as the pod then counts for its node.
         # - A node that never got a pod has no series of its own. The DaemonSet counts
         #   cover it: more nodes without a pod than nodes created in the last 10m that got
         #   an agent pod. A fleet that keeps adding nodes, each of which gets a pod
@@ -13817,9 +13826,8 @@ spec:
         #   next to the watcher alone, do not hide it.
         # - kube-state-metrics reports no agent DaemonSet at all, as after it was deleted.
         # A node counts while kube-state-metrics reports it, so a deleted node drops out
-        # at once. While a kube-state-metrics target or shard reports no node, and for the
-        # other inputs, the last value of the last 5m counts, so a scrape gap or a restart
-        # does not start a timer again. A node reported by two targets counts once.
+        # at once. Scrape gaps and restarts do not start a timer again (see Scrape gaps
+        # above). A node reported by two targets counts once.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             (
@@ -13840,7 +13848,11 @@ spec:
             )
             or
             (
-              max by (namespace, pod) (last_over_time(kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node=""}[5m]))
+              max by (namespace, pod) (
+                last_over_time(kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node=""}[5m])
+                unless on(namespace, pod, uid)
+                kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}
+              )
               and on(namespace, pod)
               (max by (namespace, pod) (last_over_time(kube_pod_status_phase{namespace="union", phase="Pending"}[5m])) == 1)
               and on(namespace, pod)
@@ -13884,14 +13896,13 @@ spec:
 
         # A held node carries the quarantine taint without a true GPUXidCritical
         # condition. Each node is timed on its own, so nodes held one after another do
-        # not add up to an hour. kube-state-metrics must still report the node, which it
-        # does with all of the node's conditions, so a node it stops reporting does not
-        # look held, and the operator's held count must agree. The quarantine series come
-        # from this release's namespace only, so a second dataplane on the same Prometheus
-        # cannot raise this release's alert. A deleted node drops out at once, as in
-        # UnionDPGPUFaultUnresolved. The other inputs take their last value of the last
-        # 5m, so a scrape gap, an operator restart or a change of leader does not start
-        # the 1h timer again.
+        # not add up to an hour. kube-state-metrics must still report the taint on the
+        # node, so a node that is released or deleted drops out at once, as in
+        # UnionDPGPUFaultUnresolved, even while another node is held. The operator's held
+        # count must agree. The quarantine series come from this release's namespace only,
+        # so a second dataplane on the same Prometheus cannot raise this release's alert.
+        # A scrape gap, an operator restart or a change of leader does not start the 1h
+        # timer again (see Scrape gaps above).
         - alert: UnionDPGPUQuarantineHeld
           expr: |
             (
@@ -13900,7 +13911,7 @@ spec:
               max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) == 1)
             )
             and on(node)
-            max by (node) (kube_node_info or (last_over_time(kube_node_info[5m]) unless on(instance) count by (instance) (kube_node_info)))
+            max by (node) (kube_node_spec_taint{key="union.ai/gpu-quarantine"} or (last_over_time(kube_node_spec_taint{key="union.ai/gpu-quarantine"}[5m]) unless on(instance) count by (instance) (kube_node_info)))
             and on(namespace)
             (max by (namespace) (last_over_time(union_gpuquarantine_held_nodes{namespace="union"}[5m])) > 0)
           for: 1h
@@ -13993,6 +14004,12 @@ spec:
       'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
       size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 ?
       request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ""
+  - name: nodeUID
+    expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-uid' in request.userInfo.extra &&
+      size(request.userInfo.extra['authentication.kubernetes.io/node-uid']) > 0 ?
+      request.userInfo.extra['authentication.kubernetes.io/node-uid'][0] : ""
   validations:
   - expression: 'variables.node != "" && variables.node == object.metadata.name'
     message: the Union node agent may only write the node it runs on
@@ -14001,6 +14018,13 @@ spec:
       "the Union node agent's token names no node, so it may not write nodes" :
       "the Union node agent may only write the node it runs on, " +
       variables.node + ", not " + object.metadata.name
+    reason: Forbidden
+  - expression: 'variables.nodeUID != "" && variables.nodeUID == oldObject.metadata.uid'
+    message: the Union node agent may only write the node object it runs on
+    messageExpression: >-
+      "the Union node agent's token is for node UID " +
+      (variables.nodeUID != "" ? variables.nodeUID : "(none)") + ", not " +
+      oldObject.metadata.uid
     reason: Forbidden
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml

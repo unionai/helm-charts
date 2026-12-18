@@ -13153,6 +13153,12 @@ spec:
       'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
       size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 ?
       request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ""
+  - name: nodeUID
+    expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-uid' in request.userInfo.extra &&
+      size(request.userInfo.extra['authentication.kubernetes.io/node-uid']) > 0 ?
+      request.userInfo.extra['authentication.kubernetes.io/node-uid'][0] : ""
   validations:
   - expression: 'variables.node != "" && variables.node == object.metadata.name'
     message: the Union node agent may only write the node it runs on
@@ -13161,6 +13167,13 @@ spec:
       "the Union node agent's token names no node, so it may not write nodes" :
       "the Union node agent may only write the node it runs on, " +
       variables.node + ", not " + object.metadata.name
+    reason: Forbidden
+  - expression: 'variables.nodeUID != "" && variables.nodeUID == oldObject.metadata.uid'
+    message: the Union node agent may only write the node object it runs on
+    messageExpression: >-
+      "the Union node agent's token is for node UID " +
+      (variables.nodeUID != "" ? variables.nodeUID : "(none)") + ", not " +
+      oldObject.metadata.uid
     reason: Forbidden
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml

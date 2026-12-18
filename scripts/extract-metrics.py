@@ -201,6 +201,9 @@ def _extract_promql_metrics(expr: str, metrics: set) -> None:
             metrics.add(token)
 
 
+RULE_NAME_RE = re.compile(r"^[ \t]*-[ \t]+(record|alert):[ \t]*([^\s#]+)", re.MULTILINE)
+
+
 def extract_from_prometheusrule(filepath: Path) -> dict:
     """Extract recording rule names, alert names, and source metrics from PrometheusRule templates."""
     text = filepath.read_text()
@@ -208,13 +211,10 @@ def extract_from_prometheusrule(filepath: Path) -> dict:
     alerts = set()
     source_metrics = set()
 
-    # Extract recording rule names
-    for m in re.finditer(r"record:\s*(\S+)", text):
-        recording_rules.add(m.group(1))
-
-    # Extract alert names
-    for m in re.finditer(r"alert:\s*(\S+)", text):
-        alerts.add(m.group(1))
+    # Rule names come only from rule entries ("- record: name" or "- alert: name"), not
+    # from comments or text that mentions the word, and never from the next line.
+    for m in RULE_NAME_RE.finditer(text):
+        (recording_rules if m.group(1) == "record" else alerts).add(m.group(2))
 
     # Extract metrics from expr: blocks only (skip annotations, labels, etc.)
     in_expr = False

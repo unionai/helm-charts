@@ -13,7 +13,11 @@ node can still record an event about a pod on another node, reported from its ow
 node.
 A token that carries no node name is refused. Pod-bound tokens carry it from Kubernetes
 1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature off needs
-unionNodeAgent.restrictNodeWrites false.
+unionNodeAgent.restrictNodeWrites false. The same feature adds the node's UID, and a
+node write must also match it: Kubernetes does not check a pod-bound token's node
+claims against the Node, so a token from a deleted node could otherwise write a new
+node with the same name. An event about a node names the node by name only, with the
+name as its UID as the kubelet does, so the events policy cannot check the UID.
 The policies are cluster-scoped and match the agent of one namespace, so their names
 carry the release namespace. An offline helm template needs
 --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
@@ -41,6 +45,12 @@ spec:
     expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
   variables:
   {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
+  - name: nodeUID
+    expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-uid' in request.userInfo.extra &&
+      size(request.userInfo.extra['authentication.kubernetes.io/node-uid']) > 0 ?
+      request.userInfo.extra['authentication.kubernetes.io/node-uid'][0] : ""
   validations:
   - expression: 'variables.node != "" && variables.node == object.metadata.name'
     message: the Union node agent may only write the node it runs on
@@ -49,6 +59,13 @@ spec:
       "the Union node agent's token names no node, so it may not write nodes" :
       "the Union node agent may only write the node it runs on, " +
       variables.node + ", not " + object.metadata.name
+    reason: Forbidden
+  - expression: 'variables.nodeUID != "" && variables.nodeUID == oldObject.metadata.uid'
+    message: the Union node agent may only write the node object it runs on
+    messageExpression: >-
+      "the Union node agent's token is for node UID " +
+      (variables.nodeUID != "" ? variables.nodeUID : "(none)") + ", not " +
+      oldObject.metadata.uid
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
