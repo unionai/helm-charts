@@ -3675,6 +3675,23 @@ PROMTOOL_CASES = [
         ],
         [("31m", UNAVAILABLE, []), ("59m", UNAVAILABLE, [fired(node="n")])],
     ),
+    # An agent pod Pending without a node from 0m is deleted at 37m, 3 minutes before
+    # its timer ends. Its last values carry it over 5 minutes, so it fires once at 41m.
+    # This is the accepted cost of carrying inputs over scrape gaps.
+    (
+        [
+            *agent_daemonset("0x90"),
+            *node_metrics("n"),
+            *agent_pod_metrics(
+                "p", created=0, phases={"Pending": "1x37 stale"}, present="1x37 stale"
+            ),
+        ],
+        [
+            ("39m", UNAVAILABLE, []),
+            ("41m", UNAVAILABLE, [fired(pod="p")]),
+            ("43m", UNAVAILABLE, []),
+        ],
+    ),
     # An old pod Pending on its node, as when its image cannot be pulled.
     (
         [
