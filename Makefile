@@ -109,19 +109,20 @@ inline-leaseworker-test: requirements
 
 # Radar's guards (charts/dataplane/templates/radar/_radar.tpl) fail every unsafe combination
 # of settings, and Radar renders nothing while it is off.
+.PHONY: radar-guards-test
+radar-guards-test:
+	helm dependency update $(CHART_DIR)
+	./tests/test-radar-guards.sh
+
 # The operator config Radar's snapshots render has only keys the cloud operator's structs have:
 # the operator loads its config in strict mode, so an unknown key stops it.
 .PHONY: radar-operator-config-test
 radar-operator-config-test: requirements
 	uv run python tests/test-radar-operator-config.py
 
-.PHONY: radar-guards-test
-radar-guards-test:
-	helm dependency update $(CHART_DIR)
-	./tests/test-radar-guards.sh
-
-# Every remote_write the dataplane chart renders (zero trust or not) drops Radar's radar_* series,
-# which stay in the data plane; NOTES names the subcharts' remote_writes that lack the drop.
+# With Radar on, every remote_write the dataplane chart renders (zero trust or not) drops Radar's
+# series first, which stay in the data plane; NOTES names the subcharts' remote_writes that lack
+# the drop.
 .PHONY: metrics-drop-test
 metrics-drop-test:
 	helm dependency update $(CHART_DIR)
