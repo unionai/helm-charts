@@ -12,7 +12,7 @@ metadata:
   name: {{ include "gpuFaultWatcher.priorityClassName" . | quote }}
   labels:
     {{- include "nodeAgent.labels" . | nindent 4 }}
-value: {{ .Values.gpuFaultWatcher.priorityClass.value | int64 }}
+value: {{ include "dataplane.wholeNumber" (dict "key" "gpuFaultWatcher.priorityClass.value" "value" .Values.gpuFaultWatcher.priorityClass.value "min" -2147483648 "max" 1000000000 "note" " Kubernetes keeps values above 1000000000 for system classes.") }}
 preemptionPolicy: Never
 globalDefault: false
 description: "Union node agent running the GPU fault watcher only. Schedules ahead of ordinary pods but never preempts, so on a full node the watcher waits rather than evicting a task."
@@ -25,7 +25,7 @@ metadata:
   name: {{ include "nodeAgent.priorityClassName" . | quote }}
   labels:
     {{- include "nodeAgent.labels" . | nindent 4 }}
-value: {{ .Values.unionNodeAgent.priorityClass.value | int64 }}
+value: {{ include "dataplane.wholeNumber" (dict "key" "unionNodeAgent.priorityClass.value" "value" .Values.unionNodeAgent.priorityClass.value "min" -2147483648 "max" 1000000000 "note" " Kubernetes keeps values above 1000000000 for system classes.") }}
 globalDefault: false
 description: "Union node agent (node readiness, the uvol mount broker and the GPU fault watcher). Schedules ahead of task pods so a node's broker is not evicted under the pods that mount Volumes through it. A custom class, since GKE admits the reserved system classes outside kube-system only with a ResourceQuota."
 {{- end }}

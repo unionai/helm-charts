@@ -2710,10 +2710,13 @@ prometheus:
   # on the subchart. The chart's own ConfigMap (templates/prometheus/configmap.yaml)
   # adds the GPU fault handling parts to these jobs, so they also come with a value from
   # an older chart or your own: with the GPU fault watcher or quarantine on, the
-  # kube-state-metrics job's first keep rule on __name__ also keeps the series the GPU
-  # alerts and dashboard read. With the watcher, a union-gpufaultwatcher job scrapes
+  # kube-state-metrics job's keep rules on __name__ also keep the series the GPU alerts
+  # and dashboard read. With the watcher, a union-gpufaultwatcher job scrapes
   # the agent pods. With config.gpuQuarantine.enabled the union-services job labels
-  # the operator's quarantine metrics with their namespace.
+  # the operator's quarantine metrics with their namespace. The chart adds only the
+  # watcher's job: a value of your own must keep the kube-state-metrics and
+  # union-services jobs, or scrape the same targets in other jobs, for the agent
+  # availability, unresolved fault and quarantine alerts and panels.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics

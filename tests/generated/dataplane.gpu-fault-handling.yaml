@@ -13774,13 +13774,17 @@ spec:
               replace the node.
 
         # Reads only kube-state-metrics, so it also renders with quarantine and no
-        # watcher, where the controller acts on a condition that is already set. The
+        # watcher, where the controller acts on a condition that is already set. While
+        # kube-state-metrics reports any node, the current condition counts, so a node
+        # deleted just before the hour ends drops out at once. While it reports none, the
         # last value of the last 5m carries the condition over a scrape gap or a
         # kube-state-metrics restart, so the 1h timer does not start again.
         - alert: UnionDPGPUFaultUnresolved
           expr: |
-            max by (node) (
-              last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m])
+            (
+              max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"})
+              or
+              (max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m])) unless on() count(kube_node_info))
             ) == 1
           for: 1h
           labels:
@@ -13816,9 +13820,11 @@ spec:
         #   DaemonSet cannot create a pod for. Nodes without the agent, such as CPU nodes
         #   next to the watcher alone, do not hide it.
         # - kube-state-metrics reports no agent DaemonSet at all, as after it was deleted.
-        # Each input takes its last value of the last 5m, so a scrape gap or a
-        # kube-state-metrics restart does not start a timer again, and a node reported by
-        # two kube-state-metrics targets counts once.
+        # A node counts while kube-state-metrics reports it, so a deleted node drops out
+        # at once. While kube-state-metrics reports no node at all, and for the other
+        # inputs, the last value of the last 5m counts, so a scrape gap or a
+        # kube-state-metrics restart does not start a timer again. A node reported by two
+        # kube-state-metrics targets counts once.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             (
@@ -13826,7 +13832,14 @@ spec:
                 max_over_time(kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[20m])
               )
               and on(node)
-              (max by (node) (last_over_time(kube_node_created[5m])) < time() - 600)
+              (
+                (
+                  max by (node) (kube_node_created)
+                  or
+                  (max by (node) (last_over_time(kube_node_created[5m])) unless on() count(kube_node_info))
+                )
+                < time() - 600
+              )
               unless on(namespace, node)
               max by (namespace, node) (
                 last_over_time(kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[5m])
@@ -13851,7 +13864,12 @@ spec:
             )
             > scalar(
               count(
-                max by (node) (last_over_time(kube_node_created[5m])) > time() - 600
+                (
+                  max by (node) (kube_node_created)
+                  or
+                  (max by (node) (last_over_time(kube_node_created[5m])) unless on() count(kube_node_info))
+                )
+                > time() - 600
                 and on(node)
                 max by (node) (max_over_time(kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[10m]))
               )
@@ -13883,7 +13901,8 @@ spec:
         # does with all of the node's conditions, so a node it stops reporting does not
         # look held, and the operator's held count must agree. The quarantine series come
         # from this release's namespace only, so a second dataplane on the same Prometheus
-        # cannot raise this release's alert. Each input takes its last value of the last
+        # cannot raise this release's alert. A deleted node drops out at once, as in
+        # UnionDPGPUFaultUnresolved. The other inputs take their last value of the last
         # 5m, so a scrape gap, an operator restart or a change of leader does not start
         # the 1h timer again.
         - alert: UnionDPGPUQuarantineHeld
@@ -13894,7 +13913,11 @@ spec:
               max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) == 1)
             )
             and on(node)
-            max by (node) (last_over_time(kube_node_info[5m]))
+            (
+              max by (node) (kube_node_info)
+              or
+              (max by (node) (last_over_time(kube_node_info[5m])) unless on() count(kube_node_info))
+            )
             and on(namespace)
             (max by (namespace) (last_over_time(union_gpuquarantine_held_nodes{namespace="union"}[5m])) > 0)
           for: 1h

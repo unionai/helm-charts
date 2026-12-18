@@ -47,7 +47,13 @@
   and the watcher to their own node (`unionNodeAgent.restrictNodeWrites`, default
   true). On a cluster whose service account tokens name no node
   (ServiceAccountTokenPodNodeInfo off), set it false, or new nodes keep their startup
-  taint.
+  taint. Helm applies the policies after the RBAC bindings and the DaemonSet, since it
+  applies kinds it does not know last, and each API server enforces a new policy about
+  a second after it sees it. So in the upgrade that first turns on readiness or the
+  watcher, agent pods are not held to their node for a few seconds. If that upgrade
+  fails before the policies exist, the grants stay without them: use
+  `--rollback-on-failure` (`--atomic` in Helm 3), or check that the policies and their
+  bindings exist before the agent runs.
 - Outside `singleNamespace`, readiness without the watcher records its node events
   through the Role `<namespace>-node-agent-node-events` in `default`, not a
   cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and

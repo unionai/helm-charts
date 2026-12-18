@@ -509,6 +509,16 @@ To move the broker back, do the same steps in the other direction: first turn th
 broker component off, then turn `uvolMountBroker.enabled` on. The agent needs at least
 one component, so when the broker is its only component, also set
 `unionNodeAgent.enabled: false` in the upgrade that turns the broker component off.
+Helm can return while old agent pods still run the broker, and with readiness or the
+watcher on the DaemonSet stays and replaces its pods one by one. Before the second
+upgrade, wait until no agent pod with the broker's `kubelet-dir` volume is left,
+terminating pods included:
+
+```sh
+while kubectl get pods -n <namespace> -l app.kubernetes.io/name=union-node-agent \
+    -o jsonpath='{range .items[*]}{.spec.volumes[*].name}{"\n"}{end}' \
+    | grep -qw kubelet-dir; do sleep 10; done
+```
 If readiness waits for the broker, put `union-uvol-broker` back in
 `nodeobserver.config.criticalDaemonSets` in the upgrade that turns
 `uvolMountBroker.enabled` on.
@@ -546,7 +556,8 @@ gets `create` on events through the Role `<namespace>-node-agent-node-events` in
 Readiness updates its node to remove the startup taint. RBAC cannot hold that update
 to one node, so with `unionNodeAgent.restrictNodeWrites` (default true) the chart
 installs the own-node admission policies for the agent (see
-[GPU fault handling](#gpu-fault-handling)). They need Kubernetes 1.30 and later and a
+[GPU fault handling](#gpu-fault-handling), which also covers the few seconds after
+the first install before they hold). They need Kubernetes 1.30 and later and a
 cluster that serves ValidatingAdmissionPolicy. On an older cluster, or one without the
 API, they are left out and the update is not held to one node.
 
@@ -751,12 +762,15 @@ cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later
 because the admission policies hold the node status and event writes to the node of the
 watcher. An offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. On the
-first install, when you turn the watcher on, and on uninstall, Helm applies the
-policies and their bindings last and removes them first, so for a few seconds the
-node write grants are not held to the node of the agent. A normal upgrade keeps the
-policies in place, so there is no gap. If a rollout fails or applies only in part (Helm
-without `--atomic`, or a partial GitOps sync), check that the
-ValidatingAdmissionPolicies and their bindings exist before the agent runs. The privileged, host-PID DaemonSet is the same
+first install, when you turn the watcher or readiness on, and on uninstall, Helm
+applies the policies and their bindings last and removes them first, since it applies
+kinds it does not know after the RBAC bindings and the DaemonSet. Each API server
+enforces a new policy about a second after it sees it, so for a few seconds the node
+write grants are not held to the node of the agent. A normal upgrade keeps the policies
+in place, so there is no gap. If a rollout fails or applies only in part (Helm without
+`--rollback-on-failure`, `--atomic` in Helm 3, or a partial GitOps sync), the grants
+can stay without the policies: check that the ValidatingAdmissionPolicies and their
+bindings exist before the agent runs. The privileged, host-PID DaemonSet is the same
 in both modes. GPU quarantine stays refused
 with `singleNamespace`.
 
@@ -815,7 +829,9 @@ labels:
 With `monitoring.serviceMonitors.enabled`, the `union-gpufaultwatcher` PodMonitor
 scrapes each agent pod and adds the node it runs on as `node`, and
 `union-service-monitor` already scrapes the operator. It is a PodMonitor because the
-agent can run on more than 1000 nodes, the most one Endpoints object lists. The
+agent can run on more than 1000 nodes, the most one Endpoints object lists. It renders
+only when the cluster serves the PodMonitor CRD (an offline `helm template` needs
+`--api-versions monitoring.coreos.com/v1/PodMonitor`). The
 embedded Prometheus (`prometheus.enabled`) gets a `union-gpufaultwatcher` job that
 discovers the agent pods with the watcher on. A job of that name in
 `prometheus.extraScrapeConfigs` takes its place. The chart's Prometheus ConfigMap adds
@@ -823,7 +839,11 @@ the GPU parts to `prometheus.extraScrapeConfigs` when it renders, so they stay a
 `helm upgrade --reuse-values` and with a value of your own: with the watcher, the
 kube-state-metrics job also keeps the series above, and with
 `config.gpuQuarantine.enabled` the `union-services` job gives the operator's
-quarantine series the release namespace, which the dashboard filters on. With
+quarantine series the release namespace, which the dashboard filters on. The chart
+adds only the watcher's job. A value of your own must keep the `kube-state-metrics`
+and `union-services` jobs, or scrape the same targets in other jobs: the agent
+availability and unresolved fault alerts and panels read kube-state-metrics, and the
+quarantine alert and panels read the operator. With
 `prometheus.server.configMapOverrideName` cleared the subchart renders its own
 ConfigMap without these parts, so add them to your scrape config. The embedded Prometheus
 does not load PrometheusRules, so the alerts need Prometheus Operator or the rules

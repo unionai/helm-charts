@@ -49,11 +49,9 @@ data:
     {{- end }}
     {{- end }}
     {{- $cap := $quarantine.maxQuarantinedNodes }}
-    {{- if not (or (kindIs "invalid" $cap) (and (or (kindIs "float64" $cap) (kindIs "int64" $cap) (kindIs "int" $cap)) (eq (floor $cap) (float64 $cap)) (ge (float64 $cap) 0.0))) }}
-    {{- fail (printf "config.gpuQuarantine.maxQuarantinedNodes must be a whole number, 0 or more (0 means no cap), not %q." (toString $cap)) }}
-    {{- else if not (kindIs "invalid" $cap) }}
+    {{- if not (kindIs "invalid" $cap) }}
     {{- /* toYaml writes a large float64 such as 1000000 as 1e+06. */}}
-    {{- $_ := set $quarantine "maxQuarantinedNodes" (int64 $cap) }}
+    {{- $_ := set $quarantine "maxQuarantinedNodes" (int64 (include "dataplane.wholeNumber" (dict "key" "config.gpuQuarantine.maxQuarantinedNodes" "value" $cap "min" 0 "max" 2147483647 "note" " 0 means no cap."))) }}
     {{- end }}
     {{- $resync := $quarantine.resyncPeriod }}
     {{- if not (or (kindIs "invalid" $resync) (and (kindIs "string" $resync) (regexMatch `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$` $resync))) }}

@@ -683,6 +683,19 @@ the paths as written, so the parent may be mounted last and hide the child.
 {{- end -}}
 
 {{- /*
+.value as a whole number from .min to .max, printed in decimal, or a render failure
+that names .key. .what says what the number is, such as "a whole TCP port". A YAML
+number may be a float, and a plain int cast would silently change 9096.5 or 1e20.
+*/}}
+{{- define "dataplane.wholeNumber" -}}
+{{- $v := .value -}}
+{{- if not (and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (floor $v) (float64 $v)) (ge (float64 $v) (float64 .min)) (le (float64 $v) (float64 .max))) -}}
+{{- fail (printf "%s must be %s from %d to %d, not %q.%s" .key (.what | default "a whole number") .min .max (toString $v) (.note | default "")) -}}
+{{- end -}}
+{{- printf "%d" (int64 $v) -}}
+{{- end -}}
+
+{{- /*
 A host directory mounted into a privileged pod must be absolute and not the node's
 root, which would hand the pod the whole node.
 */}}
@@ -2254,9 +2267,10 @@ binds it, and the quarantine guard compares it with the operator's account.
 {{/*
 prometheus.extraScrapeConfigs, templated, with the GPU fault handling parts added to its
 jobs. They are added here rather than written in the value, so a value from an older
-chart (helm upgrade --reuse-values) or your own keeps them. The first keep rule on
-__name__ of the kube-state-metrics job also keeps every series the GPU alerts and the
-dashboard read. A keep rule without a regex keeps all series, so it stays as written.
+chart (helm upgrade --reuse-values) or your own keeps them. Each keep rule on __name__
+of the kube-state-metrics job also keeps every series the GPU alerts and the dashboard
+read, so a chain of rules keeps them too, and other series stay as filtered. A keep rule
+without a regex keeps all series, so it stays as written.
 With the watcher, a union-gpufaultwatcher job scrapes the agent pods directly, since one
 Endpoints object lists at most 1000. Its name is not gpufaultwatcher, the name of the
 older chart's job, which scraped a Service the chart no longer renders and which
@@ -2282,9 +2296,8 @@ Without either, the value renders as written.
 {{- range $job := $jobs -}}
 {{- $names = append $names (toString $job.job_name) -}}
 {{- if eq (toString $job.job_name) "kube-state-metrics" -}}
-{{- $extended := false -}}
 {{- range $rule := $job.metric_relabel_configs | default list -}}
-{{- if and (not $extended) (eq (toString $rule.action) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") (hasKey $rule "regex") -}}
+{{- if and (eq (toString $rule.action) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") (hasKey $rule "regex") -}}
 {{- $regex := toString $rule.regex -}}
 {{- range $name := $keep -}}
 {{- if not (regexMatch (printf "^(?:%s)$" $regex) $name) -}}
@@ -2292,7 +2305,6 @@ Without either, the value renders as written.
 {{- end -}}
 {{- end -}}
 {{- $_ := set $rule "regex" $regex -}}
-{{- $extended = true -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

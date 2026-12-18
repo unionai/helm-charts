@@ -104,8 +104,11 @@ def render(
     admission_policy_api=True,
     chart=CHART,
     namespace="union",
+    pod_monitor_api=True,
 ):
     flags = ["--kube-version", kube_version, "--api-versions", "monitoring.coreos.com/v1"]
+    if pod_monitor_api:
+        flags += ["--api-versions", "monitoring.coreos.com/v1/PodMonitor"]
     if admission_policy_api:
         flags += ["--api-versions", ADMISSION_POLICY_API]
     result = helm("template", values, *flags, chart=chart, namespace=namespace)
@@ -374,6 +377,65 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertIn(65535, ports)
         config = yaml.safe_load(find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"])
         self.assertEqual(config["gpuFaultWatcher"]["metricsBindAddress"], ":65535")
+
+    def test_agent_numbers_are_whole_and_in_range(self):
+        # A YAML number may be a float, and a plain int cast would change it silently.
+        for values, expected in (
+            (
+                agent("broker", uvolMountBroker={"enabled": False, "profilerPort": 9.5}),
+                "uvolMountBroker.profilerPort must be a whole TCP port",
+            ),
+            (
+                agent("readiness", nodeobserver={"config": {"profilerPort": 70000}}),
+                "nodeobserver.config.profilerPort must be a whole TCP port",
+            ),
+            (
+                watcher(startupFailureThreshold=2.5),
+                "gpuFaultWatcher.startupFailureThreshold must be a whole number",
+            ),
+            (
+                watcher(priorityClass={"value": 1e10}),
+                "gpuFaultWatcher.priorityClass.value must be a whole number",
+            ),
+            (
+                {
+                    **agent("readiness"),
+                    "unionNodeAgent": {
+                        **agent("readiness")["unionNodeAgent"],
+                        "priorityClass": {"value": 1.5},
+                    },
+                },
+                "unionNodeAgent.priorityClass.value must be a whole number",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, render(values, success=False))
+
+    def test_broker_env_does_not_override_the_agent_env(self):
+        # The broker's podEnv follows the chart's env in the shared container, and the
+        # last entry of a name wins for every component.
+        for others, name in (
+            (("readiness",), "KUBE_NODE_NAME"),
+            (("readiness",), "LOG_LEVEL"),
+            (("gpuFaultWatcher",), "KUBE_NODE_NAME"),
+            (("gpuFaultWatcher",), "GPU_FAULT_WATCHER_NODE_EVENTS"),
+        ):
+            with self.subTest(others=others, name=name):
+                values = agent(
+                    "broker",
+                    *others,
+                    uvolMountBroker={"enabled": False, "podEnv": [{"name": name, "value": "x"}]},
+                )
+                self.assertIn(f"uvolMountBroker.podEnv sets {name}", render(values, success=False))
+        # The broker alone keeps its env as before, and other names pass.
+        for components, name in ((("broker",), "LOG_LEVEL"), (("broker", "readiness"), "GOGC")):
+            with self.subTest(components=components, name=name):
+                values = agent(
+                    *components,
+                    uvolMountBroker={"enabled": False, "podEnv": [{"name": name, "value": "x"}]},
+                )
+                env = agent_pod(render(values))["containers"][0]["env"]
+                self.assertEqual(env[-1], {"name": name, "value": "x"})
 
     def test_config_change_restarts_the_watcher(self):
         def checksum(values):
@@ -1953,6 +2015,9 @@ class GpuQuarantineTest(unittest.TestCase):
             ({"maxQuarantinedNodes": "5"}, "maxQuarantinedNodes must be a whole number"),
             ({"maxQuarantinedNodes": 1.5}, "maxQuarantinedNodes must be a whole number"),
             ({"maxQuarantinedNodes": -1}, "maxQuarantinedNodes must be a whole number"),
+            # A whole float past the int range would not survive the cast.
+            ({"maxQuarantinedNodes": 1e20}, "maxQuarantinedNodes must be a whole number"),
+            ({"maxQuarantinedNodes": 2147483648}, "maxQuarantinedNodes must be a whole number"),
             ({"resyncPeriod": ""}, "resyncPeriod must be a duration string"),
             ({"resyncPeriod": 600}, "resyncPeriod must be a duration string"),
             ({"resyncPeriod": "10 minutes"}, "resyncPeriod must be a duration string"),
@@ -2535,6 +2600,10 @@ class GpuMonitoringTest(unittest.TestCase):
 
         off = render({**WATCHER, "monitoring": {"serviceMonitors": {"enabled": False}}})
         self.assertIsNone(find(off, "PodMonitor", "union-gpufaultwatcher"))
+        # Prometheus Operator may serve ServiceMonitor without the PodMonitor CRD.
+        docs = render(WATCHER, pod_monitor_api=False)
+        self.assertIsNone(find(docs, "PodMonitor", "union-gpufaultwatcher"))
+        self.assertIsNotNone(find(docs, "ServiceMonitor", "union-service-monitor"))
 
     def test_embedded_prometheus_scrapes_the_watcher_only_when_enabled(self):
         def scrape_jobs(values):
@@ -2643,16 +2712,33 @@ class GpuMonitoringTest(unittest.TestCase):
             }
             <= metrics
         )
-        for name, extra in (("default", {}), ("own", {"prometheus": {"extraScrapeConfigs": own}})):
+        # A chain of keep rules: each one is extended, and the second still drops the
+        # other series the first keeps.
+        chain = (
+            own
+            + """    - source_labels: [__name__]
+      regex: "kube_pod_info|other_metric"
+      action: keep
+    - source_labels: [__name__]
+      regex: "kube_pod_info"
+      action: keep
+"""
+        )
+        for name, value in (("default", None), ("own", own), ("chain", chain)):
+            extra = {"prometheus": {"extraScrapeConfigs": value}} if value else {}
             rules = kube_state_metrics_job({**on, **extra})["metric_relabel_configs"]
-            keep = next(
+            keeps = [
                 r for r in rules if r["action"] == "keep" and r["source_labels"] == ["__name__"]
-            )
-            for metric in metrics:
-                with self.subTest(value=name, metric=metric):
-                    self.assertRegex(metric, f"^(?:{keep['regex']})$")
-            # Names the regex already keeps are not added again.
-            self.assertEqual(keep["regex"].count("kube_pod_info"), 1)
+            ]
+            for keep in keeps:
+                for metric in metrics:
+                    with self.subTest(value=name, metric=metric):
+                        self.assertRegex(metric, f"^(?:{keep['regex']})$")
+                # Names the regex already keeps are not added again.
+                self.assertEqual(keep["regex"].count("kube_pod_info"), 1)
+        self.assertEqual(len(keeps), 3)
+        self.assertRegex("other_metric", f"^(?:{keeps[1]['regex']})$")
+        self.assertNotRegex("other_metric", f"^(?:{keeps[2]['regex']})$")
         # A keep rule without a regex keeps every series, so it stays as written.
         no_regex = own.replace('      regex: "kube_pod_info"\n', "")
         job = kube_state_metrics_job({**on, "prometheus": {"extraScrapeConfigs": no_regex}})
@@ -3416,6 +3502,46 @@ PROMTOOL_CASES = [
         ],
         [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
     ),
+    # A node whose agent is down from 10m is deleted at 38m, just before its timer
+    # ends, while kube-state-metrics keeps reporting another node. The deleted node
+    # leaves at once, not 5 minutes later.
+    (
+        [
+            *agent_daemonset("0x10 1x28 0x52"),
+            *node_metrics("kept"),
+            *agent_pod_metrics("ready", node="kept", ready="1x90"),
+            *node_metrics("deleted", present="1x38 stale"),
+            *agent_pod_metrics(
+                "crash", node="deleted", present="1x38 stale", ready="1x10 0x28 stale"
+            ),
+        ],
+        [("39m", UNAVAILABLE, []), ("42m", UNAVAILABLE, [])],
+    ),
+    # A new node joins every 2 minutes and the DaemonSet creates its pod only 8 minutes
+    # later, so 4 nodes always lack a pod and only 1 new node has one. The DaemonSet
+    # counts a node only once its pod can run there, so this is pod creation failing.
+    (
+        [
+            *agent_daemonset("4x90", desired="4x90", current="0x90"),
+            *[
+                series
+                for k in range(45)
+                for spec in (
+                    node_metrics(f"n-{k}", created=120 * k, present=f"{gap(2 * k)}1x{90 - 2 * k}"),
+                    agent_pod_metrics(
+                        f"late-{k}",
+                        node=f"n-{k}",
+                        created=120 * k + 480,
+                        present=f"{gap(2 * k + 8)}1x{max(82 - 2 * k, 0)}",
+                        ready=f"{gap(2 * k + 8)}0 1x{max(81 - 2 * k, 0)}",
+                    ),
+                )
+                for series in spec
+                if "x0" not in series["values"]
+            ],
+        ],
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+    ),
     # A node stops qualifying for the agent at 10m, and the DaemonSet deletes its pod,
     # while a new GPU node starts every 4 minutes and its pod is not ready for the first
     # 2, so the DaemonSet always reports a pod unavailable. The node leaves the 20m of
@@ -3540,6 +3666,19 @@ PROMTOOL_CASES = [
             ("55m", "UnionDPGPUFaultUnresolved", []),
             ("65m", "UnionDPGPUFaultUnresolved", [fired(node="n")]),
         ],
+    ),
+    # UnionDPGPUFaultUnresolved: the faulted node is deleted at 58m, just before the 1h
+    # timer ends, while kube-state-metrics keeps reporting another node.
+    (
+        [
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="gone"}',
+                "values": "1x58 stale",
+            },
+            {"series": 'kube_node_info{node="gone"}', "values": "1x58 stale"},
+            {"series": 'kube_node_info{node="kept"}', "values": "1x90"},
+        ],
+        [("61m", "UnionDPGPUFaultUnresolved", [])],
     ),
     # UnionDPGPUQuarantineHeld: the operator leader changes at 30m, and the new leader
     # reports the held node 2 minutes later. The 1h timer does not restart.
