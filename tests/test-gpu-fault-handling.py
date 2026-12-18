@@ -939,6 +939,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertEqual(policies(render({}, "1.30.0")), [])
         # On with the agent off: both policies and bindings, named by namespace, so two
         # releases in two namespaces do not collide.
+        policy_names = [(kind, name) for kind in kinds for name in ("status", "events")]
         names = {}
         for namespace in ("team-a", "team-b"):
             docs = render(preinstall, "1.30.0", namespace=namespace)
@@ -946,13 +947,20 @@ class GpuFaultWatcherTest(unittest.TestCase):
             names[namespace] = {(d["kind"], d["metadata"]["name"]) for d in policies(docs)}
             self.assertEqual(
                 names[namespace],
-                {
-                    (kind, f"{namespace}-node-agent-own-node-{name}")
-                    for kind in kinds
-                    for name in ("status", "events")
-                },
+                {(kind, f"{namespace}-node-agent-own-node-{name}") for kind, name in policy_names},
             )
         self.assertFalse(names["team-a"] & names["team-b"])
+
+        # The value adds only the 2 policies and 2 bindings to the agent-off render.
+        def objects(docs):
+            return [(d["kind"], d["metadata"]["name"]) for d in docs]
+
+        added = list(objects(render(preinstall, "1.30.0")))
+        for item in objects(render({}, "1.30.0")):
+            added.remove(item)
+        self.assertCountEqual(
+            added, [(kind, f"union-node-agent-own-node-{name}") for kind, name in policy_names]
+        )
         # The pre-installed node policy holds the agent as it does with the agent on.
         status = find(
             render(preinstall, "1.30.0"), "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[0]

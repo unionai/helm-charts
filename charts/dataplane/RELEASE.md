@@ -51,9 +51,10 @@
 - The upgrade that turns readiness or the watcher on and creates the policies leaves
   the agent's node writes unchecked for a few seconds. To avoid this, first upgrade
   with `unionNodeAgent.preinstallAdmissionPolicies: true` (default false) and the
-  agent off, then turn the agent on. The installer then needs create, update and
-  delete on validatingadmissionpolicies and validatingadmissionpolicybindings. See
-  "Installing the admission policies before the agent" in the README.
+  agent off, then turn the agent on. The installer then needs get, create, patch and
+  delete on validatingadmissionpolicies and validatingadmissionpolicybindings, as it
+  already does with the agent on. See "Installing the admission policies before the
+  agent" in the README.
 - Outside `singleNamespace`, readiness without the watcher records its node events
   through the Role `<namespace>-node-agent-node-events` in `default`, not a
   cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and

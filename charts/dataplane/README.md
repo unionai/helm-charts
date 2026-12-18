@@ -567,9 +567,10 @@ to one node, so with `unionNodeAgent.restrictNodeWrites` (default true) the char
 installs the own-node admission policies for the agent (see
 [GPU fault handling](#gpu-fault-handling), and
 [Installing the admission policies before the agent](#installing-the-admission-policies-before-the-agent)
-for the few seconds after the first install before they hold). They need Kubernetes 1.30 and later and a
-cluster that serves ValidatingAdmissionPolicy. On an older cluster, or one without the
-API, they are left out and the update is not held to one node.
+for the few seconds after the first install before they hold). They need Kubernetes
+1.30 and later and a cluster that serves ValidatingAdmissionPolicy. On an older
+cluster, or one without the API, they are left out and the update is not held to one
+node.
 
 With the watcher, the readiness probe reads the watcher's `/readyz`, which also
 includes the broker's CSI registration when the broker runs. A watcher whose pod
@@ -757,9 +758,10 @@ its node for a few seconds. To install with no window:
    `kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings | grep <namespace>-node-agent-own-node`.
 3. Turn the agent on in a second upgrade.
 
-With the value true, the installer needs create, update and delete on
+With the value true, the installer needs get, create, patch and delete on
 `validatingadmissionpolicies` and `validatingadmissionpolicybindings`
-(`admissionregistration.k8s.io`). The value has no effect with
+(`admissionregistration.k8s.io`), the same rights it already needs when the agent is
+on. The value has no effect with
 `unionNodeAgent.restrictNodeWrites: false` or on a cluster that does not serve the
 API. Once the policies exist, upgrades keep them in place, and an uninstall removes
 them after the DaemonSet and the RBAC bindings. If an upgrade that turns the agent on
