@@ -2514,6 +2514,11 @@ union-operator-cluster-read read core nodes get
 union-operator-cluster-read read core pods get,list,watch
 union-operator-cluster-read read - /metrics get
 
+# The operator proxy, for the console's GPUs tab, with proxy.gpuNodes.enabled (on by
+# default). It lists the nodes, and the pods on them, from informer caches.
+union-proxy-cluster-read read core nodes list,watch
+union-proxy-cluster-read read core pods list,watch
+
 union-nodeobserver-cluster-read read core nodes get
 union-nodeobserver-cluster-read read core pods list
 union-nodeobserver-cluster-write unpinned-write core nodes update

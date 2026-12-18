@@ -654,10 +654,10 @@ still make two of them the same.
 {{- $ctx := .ctx -}}
 {{- with .ctx -}}
 {{- $accounts := list (dict "name" "the operator" "sa" (include "operator.serviceAccountName" .)) (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
-{{- with .Values.additionalPodSpec -}}
-{{- with .serviceAccountName | default .serviceAccount -}}
-{{- $accounts = append $accounts (dict "name" "every Union pod, through additionalPodSpec," "sa" .) -}}
-{{- end -}}
+{{- /* The key renders after the pod's own serviceAccountName and wins, so "" runs every Union pod as default. */ -}}
+{{- $podSpec := .Values.additionalPodSpec | default dict -}}
+{{- if or (hasKey $podSpec "serviceAccountName") (hasKey $podSpec "serviceAccount") -}}
+{{- $accounts = append $accounts (dict "name" "every Union pod, through additionalPodSpec," "sa" ($podSpec.serviceAccountName | default $podSpec.serviceAccount | default "default")) -}}
 {{- end -}}
 {{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
 {{- $accounts = append $accounts (dict "name" "the leaseworker" "sa" (include "leaseworker.serviceAccountName" .)) -}}
@@ -701,11 +701,12 @@ still make two of them the same.
 {{- $accounts = append $accounts (dict "name" (printf "the legacy Knative %s" $sa) "sa" $sa) -}}
 {{- end -}}
 {{- end -}}
-{{- /* The KnativeServing that the chart renders for the legacy operator runs in the release namespace, with the upstream Serving accounts. */ -}}
+{{- /* The KnativeServing that the chart renders for the legacy operator runs in the release namespace, with the upstream Serving and net-kourier accounts. */ -}}
 {{- if include "serving.useKnativeOperator" . -}}
 {{- range $sa := list "controller" "activator" -}}
 {{- $accounts = append $accounts (dict "name" (printf "Knative Serving %s" $sa) "sa" $sa) -}}
 {{- end -}}
+{{- $accounts = append $accounts (dict "name" "the Knative net-kourier controller" "sa" "net-kourier") -}}
 {{- end -}}
 {{- if .Values.prometheus.enabled -}}
 {{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
@@ -852,7 +853,7 @@ workload that runs on it.
 {{- end -}}
 {{- $podSpec := .Values.additionalPodSpec | default dict -}}
 {{- if or (hasKey $podSpec "serviceAccountName") (hasKey $podSpec "serviceAccount") -}}
-{{- fail "config.gpuQuarantine.enabled cannot be used with a service account in additionalPodSpec: it replaces the operator's account in its pod, so the operator would run without the quarantine grant, and every other Union pod would share that account. Remove serviceAccountName and serviceAccount from additionalPodSpec." -}}
+{{- fail "config.gpuQuarantine.enabled cannot be used with a service account in additionalPodSpec: it replaces the operator's account in its pod, so the operator would run without the quarantine grant, and every other Union pod would share that account. An empty name replaces it too, with default. Remove serviceAccountName and serviceAccount from additionalPodSpec." -}}
 {{- end -}}
 {{- if eq (include "operator.serviceAccountName" .) "default" -}}
 {{- fail "config.gpuQuarantine.enabled needs the operator on its own service account, not default: every pod in the namespace that names no account, a Helm test pod for example, runs as default and would get the grant to patch any node. Set operator.serviceAccount.name to another account." -}}

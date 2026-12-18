@@ -2001,6 +2001,9 @@ class GpuQuarantineTest(unittest.TestCase):
             with self.subTest(account=account):
                 values = {**QUARANTINE, **legacy, "operator": {"serviceAccount": {"name": account}}}
                 self.assertIn(f"Knative Serving {account}", render(values, success=False))
+        # Its net-kourier controller runs as net-kourier.
+        values = {**QUARANTINE, **legacy, "operator": {"serviceAccount": {"name": "net-kourier"}}}
+        self.assertIn("the Knative net-kourier controller", render(values, success=False))
         # In a namespace of its own the account is another one.
         values = {
             **QUARANTINE,
@@ -2069,11 +2072,13 @@ class GpuQuarantineTest(unittest.TestCase):
 
     def test_service_account_in_additional_pod_spec_fails(self):
         # It replaces the operator's account in its pod and every other Union pod's.
+        # An empty name renders after the pod's own and wins, so the pods run as default.
         for key in ("serviceAccountName", "serviceAccount"):
-            with self.subTest(key=key):
-                values = {**QUARANTINE, "additionalPodSpec": {key: "custom"}}
-                stderr = render(values, success=False)
-                self.assertIn("a service account in additionalPodSpec", stderr)
+            for name in ("custom", ""):
+                with self.subTest(key=key, name=name):
+                    values = {**QUARANTINE, "additionalPodSpec": {key: name}}
+                    stderr = render(values, success=False)
+                    self.assertIn("a service account in additionalPodSpec", stderr)
         # The node agent's account is checked the same way.
         values = agent("readiness", additionalPodSpec={"serviceAccountName": "union-node-agent"})
         self.assertIn(
@@ -2642,9 +2647,92 @@ class GpuNodesApiTest(unittest.TestCase):
             "proxy.gpuNodes.enabled must be a YAML boolean", render(values, success=False)
         )
 
-    def test_single_namespace_proxy_gets_no_node_rule(self):
+    def test_proxy_account_reads_nodes_and_pods_cluster_wide_in_every_setup(self):
+        # The GPUs tab needs both reads. Each setup gets them through the cluster-wide
+        # bindings of the proxy's account.
+        apps_off = {"apps": {"enabled": False}, "knative-operator": {"enabled": False}}
+        setups = {
+            "default": {"singleNamespace": True},
+            "singleNamespace false": {"singleNamespace": False},
+            "per-component-sa": {
+                "singleNamespace": True,
+                "commonServiceAccount": {"enabled": False},
+            },
+            "apps-disabled": {
+                "singleNamespace": True,
+                "zero_trust": {"enabled": False},
+                **apps_off,
+            },
+            "apps-disabled with clusterWidePods": {
+                "singleNamespace": True,
+                "zero_trust": {"enabled": False},
+                **apps_off,
+                "config": {
+                    "operator": {
+                        "clusterHealth": {
+                            "nodeCapacity": {"enabled": True, "clusterWidePods": True}
+                        }
+                    }
+                },
+            },
+            "zero-trust-apps-disabled": {
+                "singleNamespace": True,
+                "zero_trust": {"enabled": True},
+                **apps_off,
+            },
+        }
+
+        def cluster_reads(docs):
+            proxy = next(
+                d
+                for d in docs
+                if d["kind"] == "Deployment" and d["metadata"]["name"] == "union-operator-proxy"
+            )
+            account = proxy["spec"]["template"]["spec"]["serviceAccountName"]
+            roles = {d["metadata"]["name"]: d for d in docs if d["kind"] == "ClusterRole"}
+            verbs = {"nodes": set(), "pods": set()}
+            for binding in (d for d in docs if d["kind"] == "ClusterRoleBinding"):
+                if not any(
+                    s.get("kind") == "ServiceAccount"
+                    and s["name"] == account
+                    and s.get("namespace") == "union"
+                    for s in binding.get("subjects") or []
+                ):
+                    continue
+                for rule in roles[binding["roleRef"]["name"]].get("rules") or []:
+                    if not {"", "*"} & set(rule.get("apiGroups") or []):
+                        continue
+                    for resource in verbs:
+                        if {resource, "*"} & set(rule.get("resources") or []):
+                            verbs[resource] |= set(rule["verbs"])
+            return verbs
+
+        for name, values in setups.items():
+            with self.subTest(setup=name):
+                verbs = cluster_reads(render(values))
+                self.assertTrue({"list", "watch"} <= verbs["nodes"], verbs)
+                self.assertTrue({"list", "watch"} <= verbs["pods"], verbs)
+                off = render({**values, "proxy": {"gpuNodes": {"enabled": False}}})
+                self.assertIsNone(find(off, "ClusterRole", "union-proxy-cluster-read"))
+
+    def test_proxy_reads_nothing_more_in_single_namespace(self):
         docs = render({"singleNamespace": True})
-        self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
+        role = find(docs, "ClusterRole", "union-proxy-cluster-read")
+        self.assertEqual(
+            role["rules"],
+            [
+                {"apiGroups": [""], "resources": ["nodes"], "verbs": ["list", "watch"]},
+                {"apiGroups": [""], "resources": ["pods"], "verbs": ["list", "watch"]},
+            ],
+        )
+
+    def test_proxy_gpu_nodes_must_be_a_map(self):
+        for gpu_nodes in (True, False, "true"):
+            with self.subTest(gpu_nodes=gpu_nodes):
+                self.assertIn(
+                    "proxy.gpuNodes must be a map",
+                    render({"proxy": {"gpuNodes": gpu_nodes}}, success=False),
+                )
 
 
 def watcher_series(
