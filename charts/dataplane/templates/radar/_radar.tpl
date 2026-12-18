@@ -315,6 +315,12 @@ it in the cluster resource manager's config (clusterResourcesPrivate.app.isServe
 {{- $crm := dig "config" dict (.Values.clusterresourcesync | default dict) -}}
 {{- if or (dig "clusterResourcesPrivate" "app" "isServerless" false $crm) (dig "cluster_resources" "isServerless" false $crm) -}}
 true
+{{- else -}}
+{{- range $key := list "clusterresourcesprivate.app.isserverless" "cluster_resources.isserverless" -}}
+{{- range $v := include "radar.loadedLeaves" (list $ "union-clusterresourcesync-config" $key) | fromJsonArray -}}
+{{- if eq (lower (toString $v)) "true" }}true{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -326,6 +332,104 @@ this, so the guard checks the policy that is actually rendered.
 {{- if and .Values.radar.enabled (dig "proxyNetworkPolicy" "enabled" false .Values.radar) -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+The values a ConfigMap's files give a key, in any key case, as JSON (null where a parent or the
+value is not what the loader can read). Takes (list <root> <ConfigMap name> <key in lower case>).
+It renders the ConfigMap's template with radar.enabled off, so no Radar helper (this one's
+callers among them) runs inside it; Radar adds no setting these helpers read.
+*/}}
+{{- define "radar.loadedLeaves" -}}
+{{- $root := index . 0 }}
+{{- $name := index . 1 }}
+{{- $keys := splitList "." (index . 2) }}
+{{- $file := get (dict "union-operator" "operator/configmap.yaml" "union-clusterresourcesync-config" "clusterresourcesync/configmap.yaml") $name }}
+{{- $values := deepCopy $root.Values }}
+{{- $_ := set $values.radar "enabled" false }}
+{{- $ctx := dict "Values" $values "Release" $root.Release "Chart" $root.Chart "Capabilities" $root.Capabilities "Template" $root.Template "Files" $root.Files }}
+{{- $out := list }}
+{{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $root.Template.BasePath "/" $file) $ctx) -1 }}
+{{- $cm := fromYaml $doc }}
+{{- if eq (dig "metadata" "name" "" $cm) $name }}
+{{- range $k, $data := ($cm.data | default dict) }}
+{{- if hasSuffix ".yaml" $k }}
+{{- $out = concat $out (include "radar.leavesAt" (list (fromYaml (toString $data)) $keys) | fromJsonArray | default list) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson $out }}
+{{- end -}}
+
+{{/*
+radar.loadedLeaves' search of one file: the values at <keys> (list <node> <keys>), null for a
+present parent that is not a map.
+*/}}
+{{- define "radar.leavesAt" -}}
+{{- $node := index . 0 }}
+{{- $keys := index . 1 }}
+{{- $out := list }}
+{{- if not $keys }}
+{{- $out = append $out $node }}
+{{- else if kindIs "map" $node }}
+{{- range $k, $v := $node }}
+{{- if eq (lower $k) (first $keys) }}
+{{- $out = concat $out (include "radar.leavesAt" (list $v (rest $keys)) | fromJsonArray | default list) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- $out = append $out nil }}
+{{- end }}
+{{- toJson $out }}
+{{- end -}}
+
+{{/*
+"true" when the loader's files set the key and every value they give it is true (the conservative
+reading of a switch that relaxes a guard: a false, null or broken value anywhere counts as off,
+whichever file the loader reads last). Takes radar.loadedLeaves' (list <root> <ConfigMap> <key>).
+*/}}
+{{- define "radar.loadedAllTrue" -}}
+{{- $leaves := include "radar.loadedLeaves" . | fromJsonArray }}
+{{- $on := gt (len $leaves) 0 }}
+{{- range $v := $leaves }}
+{{- if ne (lower (toString $v)) "true" }}{{ $on = false }}{{ end }}
+{{- end }}
+{{- if $on }}true{{ end }}
+{{- end -}}
+
+{{/*
+Environment variables that a config loader would read as config keys, as JSON
+[[<where>, <name>], ...]. flytestdlib binds each config key to the variable named by the key in
+upper case with "-" as "_" and the dots kept (flyte/flytestdlib/config/viper/viper.go:117, then
+AutomaticEnv at :131), so RADAR.FIX.ENABLED sets radar.fix.enabled and NAMESPACE_MAPPING.TEMPLATE
+sets namespace_mapping.template, beside the files the guards read. Every config key is nested,
+so a name without a dot is never one; any name with a dot, in any case, counts. It reads the env
+of the rendered Deployments whose loaders the guards check (the operator, its proxy, the
+dataproxy, the leaseworkers, propeller, clusterresourcesync, the pod webhook) and the chart-wide
+variables Radar's runtime and agent get (radar.additionalEnv). envFrom is not read.
+*/}}
+{{- define "radar.configEnv" -}}
+{{- $found := list }}
+{{- range $file := list "operator/deployment.yaml" "operator/deployment-proxy.yaml" "dataproxy/deployment.yaml" "leaseworker/deployment.yaml" "inline-leaseworker/deployment.yaml" "propeller/deployment.yaml" "clusterresourcesync/deployment.yaml" "webhook/deployment.yaml" }}
+{{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
+{{- $obj := fromYaml $doc }}
+{{- $pod := dig "spec" "template" "spec" dict $obj }}
+{{- range $c := concat ($pod.containers | default list) ($pod.initContainers | default list) }}
+{{- range $e := $c.env | default list }}
+{{- if contains "." (toString $e.name) }}
+{{- $found = append $found (list (printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name) $e.name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $e := include "radar.additionalEnv" $ | fromYamlArray }}
+{{- if contains "." (toString $e.name) }}
+{{- $found = append $found (list "Radar's runtime and agent (additionalPodEnvVars)" $e.name) }}
+{{- end }}
+{{- end }}
+{{- toJson $found }}
 {{- end -}}
 
 {{/*
@@ -399,9 +503,8 @@ loaders read keys.
 Each section in radar.loaderSections that no file sets to a string is recorded too, as "" (the
 loader's default), however the values remove it (null key, null or missing parent).
 A ConfigMap or file that does not parse fails the render, as its loader would not start.
-Known limits: flytestdlib also reads each key from an environment variable named with dots
-(NAMESPACE_MAPPING.TEMPLATE), which podEnv or additionalPodEnvVars could set; and config that
-reaches a loader outside these ConfigMaps (flytepropeller.extraArgs, another
+Variables named like config keys (NAMESPACE_MAPPING.TEMPLATE) are refused (radar.configEnv).
+Known limits: config that reaches a loader outside these ConfigMaps (flytepropeller.extraArgs, another
 flytepropeller.configPath, operator.additionalVolumes mounted in a config directory) is not read.
 Nor is the raw output path a v2 run takes from the control plane (the org's raw data settings), so
 Radar's bucket must also stay out of those.
@@ -556,6 +659,10 @@ for (unionai/cloud radar/README.md, Security).
        sends every task to the release namespace or to a secret store namespace (the proxy's is
        where the console saves the agent's model key). */}}
 {{- include "radar.keySpelling" . }}
+{{- with include "radar.configEnv" . | fromJsonArray }}
+{{- $e := first . }}
+{{- fail (printf "radar: %s sets the environment variable %s, which the config loader reads as the config key %s, so it would bypass Radar's guards, which check the config files. Set it in the chart's config values instead (or leave radar.enabled off)" (index $e 0) (index $e 1) (lower (index $e 1))) }}
+{{- end }}
 {{- if include "singleNamespace" . }}
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own (singleNamespace: false; low_privilege is its older name). In single-namespace mode tasks run in %s beside Radar's signing, caller and model keys and the operator proxy, and a task could read them. Leave radar.enabled off" .Release.Namespace) }}
 {{- end }}
@@ -591,10 +698,19 @@ for (unionai/cloud radar/README.md, Security).
 {{- range $n := $namespaces }}
 {{- $ns := index $n 0 }}
 {{- if regexMatch $pattern $ns }}
-{{- if regexMatch $placeholder $taskNamespace }}
-{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s %s puts a project's tasks in %s for some project or domain name: %s. Use a template no project or domain can turn into %s (a fixed prefix such as tasks-{{ project }}-{{ domain }}), or leave radar.enabled off" $source $taskNamespace $ns (index $n 1) $ns) }}
+{{- /* A loader's default needs the way to set it. */}}
+{{- $hint := "" }}
+{{- if contains "(unset, the loader's default)" (print $source (index $n 1)) }}
+{{- if and (contains "union-operator" $source) (contains "namespace_mapping.template" $source) }}
+{{- $hint = " The operator proxy reads namespace_mapping from union-operator and, when clusterresourcesync is on, from its ConfigMap: set config.configOverrides.namespace_mapping.template, or turn clusterresourcesync on." }}
+{{- else }}
+{{- $hint = " That key is unset, so the loader uses its default: set it in that ConfigMap's config (for union-operator, config.configOverrides)." }}
 {{- end }}
-{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s puts every task in %s: %s. Use a template per project and domain, or leave radar.enabled off" $source $ns (index $n 1)) }}
+{{- end }}
+{{- if regexMatch $placeholder $taskNamespace }}
+{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s %s puts a project's tasks in %s for some project or domain name: %s. Use a template no project or domain can turn into %s (a fixed prefix such as tasks-{{ project }}-{{ domain }}), or leave radar.enabled off.%s" $source $taskNamespace $ns (index $n 1) $ns $hint) }}
+{{- end }}
+{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s puts every task in %s: %s. Use a template per project and domain, or leave radar.enabled off.%s" $source $ns (index $n 1) $hint) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -645,8 +761,8 @@ for (unionai/cloud radar/README.md, Security).
 {{- if and .Values.radar.signing.acceptUnsignedUntil (not .Values.radar.storageContainer) }}
 {{- fail "radar: radar.signing.acceptUnsignedUntil needs radar.storageContainer; in the metadata bucket a task pod could plant unsigned objects during the window" }}
 {{- end }}
-{{- if and .Values.radar.storageContainer (not .Values.storage.enableMultiContainer) }}
-{{- fail "radar: radar.storageContainer needs storage.enableMultiContainer, or Radar cannot reach its bucket" }}
+{{- if and .Values.radar.storageContainer (not (include "radar.loadedAllTrue" (list . "union-operator" "storage.enable-multicontainer"))) }}
+{{- fail "radar: radar.storageContainer needs storage.enableMultiContainer (enable-multicontainer: true in every union-operator file, config.configOverrides included), or Radar cannot reach its bucket" }}
 {{- end }}
 {{- /* Without a caller key the operator proxy refuses every call but its agent's, so Radar's pages
        show it as not set up; a cluster whose key comes on a later sync still renders. The proxy

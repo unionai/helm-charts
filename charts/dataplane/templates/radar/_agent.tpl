@@ -71,13 +71,12 @@ true
 "true" when the agent takes the model people save in the console (Radar > Settings > Agent): the
 settings the operator proxy saves in this cluster's secret store (radar__<org>__agent-model, out
 of tasks' reach). Off when these values mount a key or gateway headers (they decide then), or when
-the proxy has no secret store (config.proxy.smConfig.enabled, from proxy.secretManager.enabled),
-since it would have nowhere to save them.
+the proxy has no secret store, since it would have nowhere to save them: proxy.smConfig.enabled
+as the proxy loads it (radar.loadedAllTrue, so config.configOverrides counts too).
 */}}
 {{- define "radar.agent.modelFromConsole" -}}
 {{- $model := .Values.radar.agent.model }}
-{{- $store := tpl (toString (dig "proxy" "smConfig" "enabled" false (.Values.config | default dict))) . }}
-{{- if and (not $model.apiKeySecret.name) (not $model.headersSecret.name) (eq $store "true") -}}
+{{- if and (not $model.apiKeySecret.name) (not $model.headersSecret.name) (include "radar.loadedAllTrue" (list . "union-operator" "proxy.smconfig.enabled")) -}}
 true
 {{- end -}}
 {{- end -}}

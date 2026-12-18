@@ -438,6 +438,13 @@ ROWS
 must_fail "ConfigMap union-operator: namespace_mapping.template $sectiontpl" \
   -f "$tmp/secure.yaml" -f "$tmp/safe.yaml" --namespace union-production --set clusterresourcesync.enabled=false
 must_render -f "$tmp/secure.yaml" -f "$tmp/safe.yaml" --namespace union-production $crs
+# Review fix10 LOW: the message gives the way out.
+must_fail "set config.configOverrides.namespace_mapping.template, or turn clusterresourcesync on" \
+  -f "$tmp/secure.yaml" -f "$tmp/safe.yaml" --namespace union-production --set clusterresourcesync.enabled=false
+must_render -f "$tmp/secure.yaml" -f "$tmp/safe.yaml" --namespace union-production --set clusterresourcesync.enabled=false \
+  --set-string 'config.configOverrides.namespace_mapping.template=tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+must_fail "That key is unset, so the loader uses its default: set it in that ConfigMap's config" \
+  --set radar.enabled=true --namespace union-production
 # Without a template the operator's own default counts (no values path needed).
 must_fail "ConfigMap union-operator: operator.org.namespacetemplate $sectiontpl" --set radar.enabled=true --namespace union-production
 # The same values with each section set render.
@@ -553,6 +560,47 @@ must_fail "stay off while" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=
 must_fail "needs radar.storageContainer" --set radar.enabled=true --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z
 must_fail "needs orgName" --set radar.enabled=true --set global.ORG_NAME=
 must_fail "storage.enableMultiContainer" --set radar.enabled=true --set radar.storageContainer=acme-radar --set storage.enableMultiContainer=false
+# Copilot fix10: switches a loader reads from its files count as loaded (radar.loadedAllTrue): an
+# override that turns one off counts, in any case.
+cat > "$tmp/mc-off.yaml" <<'YAML'
+config:
+  configOverrides:
+    Storage:
+      enable-multicontainer: false
+YAML
+must_fail "storage.enableMultiContainer (enable-multicontainer: true in every union-operator file" \
+  --set radar.enabled=true --set radar.storageContainer=acme-radar -f "$tmp/mc-off.yaml"
+must_render --set radar.enabled=true --set radar.storageContainer=acme-radar
+# A serverless mark in any clusterresourcesync file counts (config.admin reaches admin.yaml).
+must_fail "serverless (multi-org)" --set radar.enabled=true --set clusterresourcesync.enabled=true \
+  --set config.admin.cluster_resources.isServerless=true
+must_render --set radar.enabled=true --set clusterresourcesync.enabled=true
+# Copilot fix10: chart-wide or component environment variables named like config keys (with a
+# dot: flytestdlib binds RADAR.FIX.ENABLED to radar.fix.enabled) would bypass the guards, which read
+# the config files; the render fails and names where each is set. Other names render.
+while IFS='|' read -r kind name where; do
+  [ -z "$kind" ] && continue
+  case $kind in
+    global) set_env=(--set "additionalPodEnvVars.${name//./\\.}=x") ;;
+    proxy) set_env=(--set-json "proxy.podEnv=[{\"name\":\"$name\",\"value\":\"x\"}]") ;;
+    leaseworker) set_env=(--set-json "leaseworker.podEnv=[{\"name\":\"$name\",\"value\":\"x\"}]") ;;
+  esac
+  if [ "$where" = render ]; then
+    must_render --set radar.enabled=true "${set_env[@]}"
+  else
+    must_fail "$where sets the environment variable $name, which the config loader reads as the config key" \
+      --set radar.enabled=true "${set_env[@]}"
+  fi
+done <<ROWS
+global|RADAR.FIX.ENABLED|Deployment union-operator, container operator
+global|radar.fix.enabled|Deployment union-operator, container operator
+global|NAMESPACE_MAPPING.TEMPLATE|Deployment union-operator, container operator
+proxy|PROXY.SMCONFIG.K8SCONFIG.NAMESPACE|Deployment union-operator-proxy, container operator-proxy
+leaseworker|NAMESPACE_MAPPING.TEMPLATE|Deployment leaseworker, container leaseworker
+global|HTTPS_PROXY|render
+proxy|SOME_SETTING|render
+ROWS
+must_render --set radar.enabled=false --set 'additionalPodEnvVars.RADAR\.FIX\.ENABLED=true'
 # Copilot fix6: Radar's bucket is never a bucket task pods write, in any spelling: the metadata
 # bucket (global.METADATA_BUCKET through tpl, or storage.custom.container), the fast-registration
 # bucket, or the metadata prefix's bucket. A bucket of its own renders.
@@ -738,6 +786,20 @@ expect proxyconfig 'modelFromSecret: false'
 expect service 'RADAR_AGENT_MODEL_API_KEY_FILE'
 must_render -f "$tmp/agent-base.yaml" -f "$tmp/openai.yaml" --set radar.agent.model.headersSecret.name=gateway-headers
 expect proxyconfig 'modelFromSecret: false'
+# Copilot fix10: the proxy's secret store counts as the proxy loads it, overrides included: off
+# in any file (or null, or a broken parent) and the agent needs a model from the values.
+while IFS='|' read -r yaml; do
+  [ -z "$yaml" ] && continue
+  printf '%b' "$yaml" > "$tmp/store.yaml"
+  must_fail "provider anthropic needs radar.agent.model.apiKeySecret.name" -f "$tmp/agent-base.yaml" \
+    --set radar.agent.model.provider=anthropic -f "$tmp/store.yaml"
+done <<ROWS
+config:\n  configOverrides:\n    proxy:\n      smConfig:\n        enabled: false\n
+config:\n  configOverrides:\n    Proxy:\n      SmConfig:\n        Enabled: "False"\n
+config:\n  configOverrides:\n    proxy:\n      smConfig:\n        enabled: null\n
+config:\n  configOverrides:\n    proxy:\n      smConfig: null\n
+ROWS
+must_render -f "$tmp/agent-base.yaml" --set radar.agent.model.provider=anthropic
 # Without a secret store the console cannot save the settings.
 must_render "${agent[@]}" "${nostore[@]}"
 expect proxyconfig 'modelFromSecret: false'
