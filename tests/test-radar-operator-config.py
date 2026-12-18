@@ -55,7 +55,12 @@ PROXY_RADAR = {
         "prices": None,
         "metrics": None,
     },
-    "jobs": {"relay": None, "maxTokens": None, "tokensPerProjectDay": None, "networkCheckImage": None},
+    "jobs": {
+        "relay": None,
+        "maxTokens": None,
+        "tokensPerProjectDay": None,
+        "networkCheckImage": None,
+    },
 }
 # dataproxy.radar: RadarConfig and RadarFixConfig in unionai/cloud dataproxy/config/config.go.
 DATAPROXY_RADAR = {
@@ -98,7 +103,9 @@ class RadarOperatorConfigTest(unittest.TestCase):
                         continue  # Not zero trust: no dataplane dataproxy.
                     self.assertIsNotNone(radar, f"{section}.radar is missing")
                     self.assertEqual(unknown_keys(radar, allowed, f"{section}.radar"), [])
-                    self.assertIs(radar.get("enabled"), True, f"{section}.radar.enabled is not true")
+                    self.assertIs(
+                        radar.get("enabled"), True, f"{section}.radar.enabled is not true"
+                    )
                     if section == "dataproxy":
                         self.assertIs((radar.get("fix") or {}).get("enabled", False), fixes)
 
