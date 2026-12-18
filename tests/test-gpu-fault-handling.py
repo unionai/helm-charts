@@ -3640,11 +3640,17 @@ PROMTOOL_CASES = [
         [*agent_daemonset("0x10 1x80", current="1x10 0x80"), *node_metrics("old")],
         [("45m", UNAVAILABLE, []), ("52m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
+    # The DaemonSet lacks a pod from the first scrape. The window needs 10 samples, so
+    # the timer starts at 9m, not at 0m.
+    (
+        [*agent_daemonset("1x90", current="0x90"), *node_metrics("old")],
+        [("38m", UNAVAILABLE, []), ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+    ),
     # An old node never gets an agent pod while a new GPU node joins every 3 to 8
     # minutes and gets its pod at once. The new nodes do not hide the old one.
     (
         growing_fleet([5, 8, 13, 21, 25, 31, 38, 41, 46, 54, 58, 64, 71, 74, 79, 87], stuck=True),
-        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("25m", UNAVAILABLE, []), ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # A new GPU node joins every 3 to 8 minutes, and the DaemonSet status counts its pod
     # a minute after the node. The DaemonSet is short only for that minute.
@@ -3890,7 +3896,7 @@ PROMTOOL_CASES = [
                 if "x0" not in series["values"]
             ],
         ],
-        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("25m", UNAVAILABLE, []), ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # A node stops qualifying for the agent at 10m, and the DaemonSet deletes its pod,
     # while a new GPU node starts every 4 minutes and its pod is not ready for the first
@@ -3957,7 +3963,7 @@ PROMTOOL_CASES = [
                 )
             ],
         ],
-        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("25m", UNAVAILABLE, []), ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # kube-state-metrics restarts at 30m: its series stop for 2 minutes and come back
     # from a new instance. The agent is down from 10m, and the timer does not restart.
