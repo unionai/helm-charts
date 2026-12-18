@@ -789,13 +789,15 @@ whichever of the two features are on:
 
 | Alert | Fires when | What to do |
 | --- | --- | --- |
-| `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes, or reported one late, after a restart or a scrape gap, that is newer than any it reported in the hour before. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
+| `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes, or reported one late, after a restart or a scrape gap, that is newer than any it reported in the hour before. A fault the watcher reports after more than about 70 minutes down does not alert; `UnionDPGPUFaultUnresolved` covers it. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. It reads only kube-state-metrics, so it also comes with quarantine alone. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
 | `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, an agent pod that is Pending or Running, not being deleted, and created more than 10 minutes ago was not ready, so faults on its node go unreported. It also fires for a node that has a failed agent pod and no ready one, as when each new agent pod is evicted before it is 10 minutes old, when the DaemonSet could not create a pod for a node, and when kube-state-metrics reports no agent DaemonSet. New nodes whose agent pod is still starting do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | With the watcher alone, the agent reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop. Next to another component, it requests `unionNodeAgent.resources` and runs at the agent's priority class, so look first for a crash loop or a component that is not ready: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
 
 The alerts and the dashboard read these series. A Prometheus of your own must keep
-them, with their `namespace`, `pod`, `node` and `daemonset` labels:
+them, with their `namespace`, `pod`, `node`, `daemonset`, `created_by_kind`,
+`created_by_name`, `phase`, `condition`, `status`, `severity`, `kind` and `code`
+labels:
 
 - from kube-state-metrics: `kube_node_status_condition`, `kube_node_info`,
   `kube_pod_info`, `kube_pod_created`, `kube_pod_deletion_timestamp`,
@@ -814,8 +816,9 @@ With `monitoring.serviceMonitors.enabled`, the `union-gpufaultwatcher` PodMonito
 scrapes each agent pod and adds the node it runs on as `node`, and
 `union-service-monitor` already scrapes the operator. It is a PodMonitor because the
 agent can run on more than 1000 nodes, the most one Endpoints object lists. The
-embedded Prometheus (`prometheus.enabled`) gets a `gpufaultwatcher` job that
-discovers the agent pods with the watcher on. The chart's Prometheus ConfigMap adds
+embedded Prometheus (`prometheus.enabled`) gets a `union-gpufaultwatcher` job that
+discovers the agent pods with the watcher on. A job of that name in
+`prometheus.extraScrapeConfigs` takes its place. The chart's Prometheus ConfigMap adds
 the GPU parts to `prometheus.extraScrapeConfigs` when it renders, so they stay after
 `helm upgrade --reuse-values` and with a value of your own: with the watcher, the
 kube-state-metrics job also keeps the series above, and with

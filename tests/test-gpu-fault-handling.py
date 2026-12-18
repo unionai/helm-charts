@@ -1312,6 +1312,17 @@ class NodeAgentTest(unittest.TestCase):
                 },
                 "the union-uvol-broker mount /run/kubelet/uvol is inside its Bidirectional mount",
             ),
+            (
+                {
+                    "uvolMountBroker": {
+                        "enabled": True,
+                        "kubeletDir": "/run/kubelet/x",
+                        "socketDir": "/var/run/kubelet",
+                    }
+                },
+                "the union-uvol-broker mount of uvolMountBroker.kubeletDir (/run/kubelet/x) is "
+                "inside its mount /var/run/kubelet only through the /var/run link to /run",
+            ),
             # Its fixed mounts count too.
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc"}},
@@ -1677,6 +1688,36 @@ class NodeAgentTest(unittest.TestCase):
                 ),
                 "the union-node-agent mounts a and b both use /run/x",
             ),
+            # A parent through the link may be mounted last and hide the kubelet mount.
+            (
+                agent(
+                    "readiness",
+                    "broker",
+                    uvolMountBroker={"enabled": False, "kubeletDir": "/run/kubelet"},
+                    nodeobserver={
+                        "additionalVolumes": [{"name": "a", "hostPath": {"path": "/opt/a"}}],
+                        "additionalVolumeMounts": [{"name": "a", "mountPath": "/var/run"}],
+                    },
+                ),
+                "the union-node-agent mount kubelet-dir (/run/kubelet) is inside the mount a "
+                "(/var/run) only through the /var/run link to /run",
+            ),
+            # The watcher's pod-resources socket under the other name of the broker's
+            # Bidirectional kubelet mount.
+            (
+                agent(
+                    "broker",
+                    "gpuFaultWatcher",
+                    uvolMountBroker={"enabled": False, "kubeletDir": "/run/kubelet"},
+                    gpuFaultWatcher={
+                        "config": {
+                            "podResourcesSocket": "/var/run/kubelet/pod-resources/kubelet.sock"
+                        }
+                    },
+                ),
+                "(/var/run/kubelet/pod-resources) is inside the Bidirectional mount kubelet-dir "
+                "(/run/kubelet)",
+            ),
             (
                 agent(
                     "broker",
@@ -1853,7 +1894,10 @@ class GpuQuarantineTest(unittest.TestCase):
             ({"dryRun": ""}, "config.gpuQuarantine.dryRun must be a YAML boolean"),
             ({"cordon": "true"}, "config.gpuQuarantine.cordon must be a YAML boolean"),
             ({"faultHistory": {"enabled": "false"}}, "faultHistory.enabled must be a YAML boolean"),
-            ({"faultHistory": True}, "config.gpuQuarantine.faultHistory must be a map"),
+            (
+                {"faultHistory": True},
+                'faultHistory must be a map such as {enabled: true}, not "true"',
+            ),
             ({"maxQuarantinedNodes": ""}, "maxQuarantinedNodes must be a whole number"),
             ({"maxQuarantinedNodes": "5"}, "maxQuarantinedNodes must be a whole number"),
             ({"maxQuarantinedNodes": 1.5}, "maxQuarantinedNodes must be a whole number"),
@@ -1864,6 +1908,9 @@ class GpuQuarantineTest(unittest.TestCase):
         ):
             with self.subTest(settings=settings):
                 self.assertIn(expected, render(quarantine(**settings), success=False))
+        # A values file gives whole numbers as float64; a large one must stay whole.
+        config = operator_config(render(quarantine(maxQuarantinedNodes=1000000)))
+        self.assertEqual(config["gpuQuarantine"]["maxQuarantinedNodes"], 1000000)
         config = operator_config(
             render(quarantine(maxQuarantinedNodes=0, resyncPeriod="1h30m", cordon=False))
         )["gpuQuarantine"]
@@ -2446,8 +2493,8 @@ class GpuMonitoringTest(unittest.TestCase):
             prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
             return {job["job_name"]: job for job in prometheus["scrape_configs"]}
 
-        self.assertNotIn("gpufaultwatcher", scrape_jobs({}))
-        job = scrape_jobs(WATCHER)["gpufaultwatcher"]
+        self.assertNotIn("union-gpufaultwatcher", scrape_jobs({}))
+        job = scrape_jobs(WATCHER)["union-gpufaultwatcher"]
         self.assertTrue(job["honor_labels"])
         self.assertIn(
             {"source_labels": ["__meta_kubernetes_pod_node_name"], "target_label": "node"},
@@ -2486,19 +2533,30 @@ class GpuMonitoringTest(unittest.TestCase):
             "kube_pod_status_ready",
             jobs["kube-state-metrics"]["metric_relabel_configs"][0]["regex"],
         )
-        self.assertIn("gpufaultwatcher", jobs)
+        self.assertIn("union-gpufaultwatcher", jobs)
         self.assertEqual(
             jobs["union-services"]["metric_relabel_configs"][0]["target_label"], "namespace"
         )
-        # A job of that name in the value is kept as it is, not added twice.
-        own = older + "- job_name: gpufaultwatcher\n  static_configs: []\n"
-        values["prometheus"]["extraScrapeConfigs"] = own
-        config = find(render(values), "ConfigMap", "gpu-test-prometheus")
-        names = [
-            j["job_name"]
-            for j in yaml.safe_load(config["data"]["prometheus.yml"])["scrape_configs"]
-        ]
-        self.assertEqual(names.count("gpufaultwatcher"), 1)
+        # A job of that name in the value is kept as it is, not added twice. The older
+        # gpufaultwatcher job, which scraped a Service the chart no longer renders, does
+        # not stop the chart's own.
+        for name, count in (("union-gpufaultwatcher", 1), ("gpufaultwatcher", 2)):
+            with self.subTest(job=name):
+                own = older + f"- job_name: {name}\n  static_configs: []\n"
+                values["prometheus"]["extraScrapeConfigs"] = own
+                config = find(render(values), "ConfigMap", "gpu-test-prometheus")
+                jobs = yaml.safe_load(config["data"]["prometheus.yml"])["scrape_configs"]
+                self.assertEqual(
+                    len([j for j in jobs if "gpufaultwatcher" in j["job_name"]]), count
+                )
+        # An empty value still gets the watcher job, and with quarantine alone nothing.
+        for extra, expected in ((WATCHER, ["union-gpufaultwatcher"]), (QUARANTINE, [])):
+            with self.subTest(empty=expected):
+                values = {**extra, "prometheus": {"extraScrapeConfigs": ""}}
+                config = find(render(values), "ConfigMap", "gpu-test-prometheus")
+                jobs = yaml.safe_load(config["data"]["prometheus.yml"])["scrape_configs"]
+                self.assertEqual([j["job_name"] for j in jobs][1:], expected)
+        values = {**WATCHER, **QUARANTINE, "prometheus": {"extraScrapeConfigs": older}}
         values["prometheus"]["extraScrapeConfigs"] = "a: b"
         self.assertIn("is not a YAML list of scrape jobs", render(values, success=False))
 
@@ -2683,6 +2741,42 @@ class GpuMonitoringTest(unittest.TestCase):
         self.assertEqual(data, source.replace("__NAMESPACE__", "union").rstrip("\n"))
 
 
+def proxy_cluster_reads(docs, resources=None):
+    """Verbs by (apiGroup, resource) that ClusterRoleBindings give the proxy's account,
+    or by resource for the core resources named in resources."""
+    proxy = next(
+        d
+        for d in docs
+        if d["kind"] == "Deployment" and d["metadata"]["name"] == "union-operator-proxy"
+    )
+    account = proxy["spec"]["template"]["spec"]["serviceAccountName"]
+    roles = {d["metadata"]["name"]: d for d in docs if d["kind"] == "ClusterRole"}
+    verbs = {r: set() for r in resources} if resources else {}
+    for binding in (d for d in docs if d["kind"] == "ClusterRoleBinding"):
+        if not any(
+            s.get("kind") == "ServiceAccount"
+            and s["name"] == account
+            and s.get("namespace") == "union"
+            for s in binding.get("subjects") or []
+        ):
+            continue
+        for rule in roles[binding["roleRef"]["name"]].get("rules") or []:
+            groups = rule.get("apiGroups") or ["-"]
+            names = rule.get("resources") or rule.get("nonResourceURLs") or []
+            if resources:
+                if not {"", "*"} & set(groups):
+                    continue
+                for resource in verbs:
+                    if {resource, "*"} & set(names):
+                        verbs[resource] |= set(rule["verbs"])
+                continue
+            for group in groups:
+                for name in names:
+                    key = (group, name, tuple(rule.get("resourceNames") or []))
+                    verbs[key] = verbs.get(key, set()) | set(rule["verbs"])
+    return verbs
+
+
 class GpuNodesApiTest(unittest.TestCase):
     def test_proxy_lists_and_watches_nodes_and_pods(self):
         docs = render({"singleNamespace": False})
@@ -2747,38 +2841,43 @@ class GpuNodesApiTest(unittest.TestCase):
             },
         }
 
-        def cluster_reads(docs):
-            proxy = next(
-                d
-                for d in docs
-                if d["kind"] == "Deployment" and d["metadata"]["name"] == "union-operator-proxy"
-            )
-            account = proxy["spec"]["template"]["spec"]["serviceAccountName"]
-            roles = {d["metadata"]["name"]: d for d in docs if d["kind"] == "ClusterRole"}
-            verbs = {"nodes": set(), "pods": set()}
-            for binding in (d for d in docs if d["kind"] == "ClusterRoleBinding"):
-                if not any(
-                    s.get("kind") == "ServiceAccount"
-                    and s["name"] == account
-                    and s.get("namespace") == "union"
-                    for s in binding.get("subjects") or []
-                ):
-                    continue
-                for rule in roles[binding["roleRef"]["name"]].get("rules") or []:
-                    if not {"", "*"} & set(rule.get("apiGroups") or []):
-                        continue
-                    for resource in verbs:
-                        if {resource, "*"} & set(rule.get("resources") or []):
-                            verbs[resource] |= set(rule["verbs"])
-            return verbs
-
         for name, values in setups.items():
             with self.subTest(setup=name):
-                verbs = cluster_reads(render(values))
+                verbs = proxy_cluster_reads(render(values), {"nodes", "pods"})
                 self.assertTrue({"list", "watch"} <= verbs["nodes"], verbs)
                 self.assertTrue({"list", "watch"} <= verbs["pods"], verbs)
                 off = render({**values, "proxy": {"gpuNodes": {"enabled": False}}})
                 self.assertIsNone(find(off, "ClusterRole", "union-proxy-cluster-read"))
+                self.assertFalse(
+                    [
+                        b
+                        for b in off
+                        if b["kind"] == "ClusterRoleBinding"
+                        and b["roleRef"]["name"] == "union-proxy-cluster-read"
+                    ]
+                )
+        # With split accounts and singleNamespace nothing else gives proxy-system these
+        # reads, so with the switch off it has neither.
+        off = render(
+            {
+                **setups["per-component-sa"],
+                "proxy": {"gpuNodes": {"enabled": False}},
+            }
+        )
+        self.assertEqual(
+            proxy_cluster_reads(off, {"nodes", "pods"}), {"nodes": set(), "pods": set()}
+        )
+
+    def test_shared_account_with_apps_on_gains_nothing(self):
+        # Other roles on union-system already grant the reads, so its cluster-wide
+        # rules are the same with the switch on and off.
+        for mode in (True, False):
+            with self.subTest(singleNamespace=mode):
+                on = proxy_cluster_reads(render({"singleNamespace": mode}))
+                off = proxy_cluster_reads(
+                    render({"singleNamespace": mode, "proxy": {"gpuNodes": {"enabled": False}}})
+                )
+                self.assertEqual(on, off)
 
     def test_proxy_reads_nothing_more_in_single_namespace(self):
         docs = render({"singleNamespace": True})

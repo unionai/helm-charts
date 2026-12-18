@@ -106,12 +106,19 @@ most images, so both paths count.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /*
+The runtime mounts a parent before its child by the paths as written, which it cannot do
+for a nesting that only the /var/run link to /run makes, so the parent may be mounted
+last and hide the child.
+*/}}
 {{- range $outer := $mounts }}
-{{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
 {{- range $inner := $mounts }}
 {{- $self := and (eq $inner.name $outer.name) (eq (clean $inner.mountPath) (clean $outer.mountPath)) }}
 {{- if and (not $self) (include "dataplane.mountWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
+{{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
 {{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}
+{{- else if not (include "dataplane.pathWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
+{{- fail (printf "the union-node-agent mount %s (%s) is inside the mount %s (%s) only through the /var/run link to /run, so the runtime may mount %s last and hide %s. Write both paths under /run, or both under /var/run." $inner.name $inner.mountPath $outer.name $outer.mountPath $outer.name $inner.name) }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -22,14 +22,19 @@ both are set and disagree. Write these keys as unquoted booleans.
 
 - Union's workloads, tasks and apps included, run in the release namespace. Every grant
   that can be namespaced is namespaced.
-- Cluster-scoped reads come only from a fixed allowlist. Most have no namespaced form:
-  nodes, node and API server metrics, IngressClass, and Knative's informers. The others
-  read pods in all namespaces: the operator proxy lists and watches nodes and pods for
-  the console's GPUs tab (`proxy.gpuNodes.enabled`, on by default); nodeobserver and the
-  Union node agent's readiness component list pods, and its GPU fault watcher lists and
-  watches them, to find the pods on their own node, which the API server authorizes at
-  cluster scope even with a node field selector; and the operator reads pods with
-  `config.operator.clusterHealth.nodeCapacity.clusterWidePods`.
+- Cluster-scoped reads come only from a fixed allowlist (`SCOPE_ALLOWLIST` in
+  `tests/test-rbac-guards.sh`). Most have no namespaced form: nodes, namespaces for
+  kube-state-metrics, node and API server metrics, IngressClass, the
+  `flyte-pod-webhook` MutatingWebhookConfiguration that the webhook cleanup hook reads
+  and deletes, and Knative's informers. The others read pods in all namespaces:
+  - the operator proxy lists and watches nodes and pods for the console's GPUs tab
+    (`proxy.gpuNodes.enabled`, on by default);
+  - Knative's autoscaler and net-kourier list and watch pods, with app serving on;
+  - nodeobserver and the Union node agent's readiness component list pods, and its GPU
+    fault watcher lists and watches them, to find the pods on their own node. The API
+    server authorizes such a list at cluster scope even with a node field selector;
+  - the operator reads pods with
+    `config.operator.clusterHealth.nodeCapacity.clusterWidePods`.
 - Cluster-scoped writes are pinned to named objects. The exceptions are all off by default:
   nodeobserver, node-bootstrap and the node agent's readiness component update their own
   node to remove a startup taint, and the node agent's GPU fault watcher patches

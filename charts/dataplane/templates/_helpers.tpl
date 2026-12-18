@@ -2205,14 +2205,16 @@ prometheus.extraScrapeConfigs, templated, with the GPU fault handling parts adde
 its jobs. They are added here rather than written in the value, so a value from an
 older chart (helm upgrade --reuse-values) or your own keeps them. With the watcher, the
 first keep rule on __name__ of the kube-state-metrics job also keeps the series that
-UnionDPGPUFaultWatcherUnavailable and the dashboard read, and a gpufaultwatcher job
-scrapes the agent pods directly, since one Endpoints object lists at most 1000. With
+UnionDPGPUFaultWatcherUnavailable and the dashboard read, and a union-gpufaultwatcher
+job scrapes the agent pods directly, since one Endpoints object lists at most 1000. Its
+name is not gpufaultwatcher, the name of the older chart's job, which scraped a Service
+the chart no longer renders and which --reuse-values may keep. With
 quarantine, the union-services job gives the operator's quarantine series without a
 namespace the release namespace, the only one it discovers. Without either, the value
 renders as written.
 */}}
 {{- define "prometheus.extraScrapeConfigs" -}}
-{{- $configs := tpl .Values.prometheus.extraScrapeConfigs . -}}
+{{- $configs := tpl (.Values.prometheus.extraScrapeConfigs | default "") . -}}
 {{- $watcher := include "gpuFaultWatcher.enabled" . -}}
 {{- $quarantine := include "gpuQuarantine.enabled" . -}}
 {{- if or $watcher $quarantine -}}
@@ -2237,10 +2239,12 @@ renders as written.
 {{- $_ := set $job "metric_relabel_configs" (append ($job.metric_relabel_configs | default list) $relabel) -}}
 {{- end -}}
 {{- end -}}
-{{- if and $watcher (not (has "gpufaultwatcher" $names)) -}}
+{{- if and $watcher (not (has "union-gpufaultwatcher" $names)) -}}
 {{- $jobs = append $jobs (fromYaml (include "prometheus.gpuFaultWatcherJob" .)) -}}
 {{- end -}}
+{{- if $jobs -}}
 {{- toYaml $jobs -}}
+{{- end -}}
 {{- else -}}
 {{- $configs -}}
 {{- end -}}
@@ -2252,7 +2256,7 @@ watcher runs on becomes the node label, and honor_labels keeps the faulting pod'
 namespace and pod on union_gpufaultwatcher_pod_faults_total.
 */}}
 {{- define "prometheus.gpuFaultWatcherJob" -}}
-job_name: gpufaultwatcher
+job_name: union-gpufaultwatcher
 metrics_path: /metrics
 scrape_interval: 1m
 honor_labels: true

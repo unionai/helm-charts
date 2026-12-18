@@ -69,9 +69,10 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   granted by the Role `<namespace>-operator-node-events` in `default`. Before you turn quarantine
   off, release the quarantined nodes (README, "Turning quarantine off").
 - With `monitoring.serviceMonitors.enabled`, the PodMonitor `union-gpufaultwatcher`
-  scrapes each agent pod. The embedded Prometheus gets a `gpufaultwatcher` job and keeps
-  the kube-state-metrics series the alerts read. Its ConfigMap template adds these to
-  `prometheus.extraScrapeConfigs`, so `helm upgrade --reuse-values` keeps them. With
+  scrapes each agent pod. The embedded Prometheus gets a `union-gpufaultwatcher` job
+  and keeps the kube-state-metrics series the alerts read. Its ConfigMap template adds
+  these to `prometheus.extraScrapeConfigs`, so `helm upgrade --reuse-values` keeps
+  them. With
   `monitoring.alerting.enabled`, four alerts are added: a recent critical fault, a
   fault unresolved for 1h, a node held in quarantine for 1h and an agent pod not ready
   for 30m. With `monitoring.dashboards.enabled`, a GPU faults dashboard is added.
