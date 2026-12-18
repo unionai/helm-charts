@@ -236,13 +236,11 @@ radar.writes all read it here.
 {{- end -}}
 
 {{/*
-Fails the render when a map that a config loader reads case-insensitively spells a key the chart
-reads in another case. The runtime, propeller, clusterresourcesync, the leaseworker and the
-operator all match keys in any case, so Fix.Enabled, namespace_mapping.Template or
-leaseworker.raw_config.Namespace-Template would reach them while the chart's guards, which read the
-exact key, saw nothing. Each row is a values path and the keys the chart reads or writes there (the
-agent's: templates/radar/configmap.yaml). The one place for this rule: a new case-sensitive read in
-a Radar guard gets a row here.
+Fails the render when the values spell a key of Radar's that the chart reads in another case. The
+runtime's config loader matches keys in any case, so Fix.Enabled or connection.Host would reach it
+while the chart, which reads the exact key, saw nothing. Each row is a values path and the keys the
+chart reads or writes there (the agent's: templates/radar/configmap.yaml). Namespace templates are
+not here: radar.loadedNamespaceTemplates reads them from the rendered config files, in any case.
 */}}
 {{- define "radar.keySpelling" -}}
 {{- $rows := list
@@ -253,14 +251,6 @@ a Radar guard gets a row here.
       (list "radar.config.retention" (list "conversations"))
       (list "radar.config.detectors" (list "cost"))
       (list "radar.config.detectors.cost" (list "cloud"))
-      (list "namespace_mapping" (list "template"))
-      (list "config.operator.org" (list "namespaceTemplate"))
-      (list "leaseworker.config" (list "namespace-template"))
-      (list "leaseworker.raw_config" (list "namespace-template"))
-      (list "config.configOverrides" (list "operator" "namespace_mapping"))
-      (list "config.configOverrides.operator" (list "org"))
-      (list "config.configOverrides.operator.org" (list "namespaceTemplate"))
-      (list "config.configOverrides.namespace_mapping" (list "template"))
       (list "config.union.connection" (list "host")) }}
 {{- range $row := $rows }}
 {{- $path := index $row 0 }}
@@ -339,6 +329,73 @@ true
 {{- end -}}
 
 {{/*
+The namespace templates in the config files that the operator, its proxy, the leaseworker, propeller
+and clusterresourcesync load, as (list (list <where> <template>) ...) in JSON. It renders their
+ConfigMaps and reads each *.yaml file in them as its loader does, so every values path that reaches
+a file (namespace_mapping, leaseworker.config and raw_config, config.configOverrides, config.k8s,
+config.admin, config.core, ...) is covered. At any depth and in any key case, as the loaders read
+keys: namespaceTemplate and namespace-template (operator.org, the leaseworker, the image builder's
+org depot), and namespace_mapping.template (propeller, clusterresourcesync, the proxy). The
+operator puts apps (user code) in operator.org.namespaceTemplate (unionai/cloud
+operator/apps/controller.go AppNamespace); the others place tasks. A file that does not parse fails
+the render, as its loader would not start.
+*/}}
+{{- define "radar.loadedNamespaceTemplates" -}}
+{{- $found := list }}
+{{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" }}
+{{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
+{{- $cm := fromYaml $doc }}
+{{- /* union-clusterresource-template holds resource templates, not config. */}}
+{{- if and (eq (toString $cm.kind) "ConfigMap") (ne (dig "metadata" "name" "" $cm) "union-clusterresource-template") }}
+{{- range $key, $data := ($cm.data | default dict) }}
+{{- if hasSuffix ".yaml" $key }}
+{{- $parsed := fromYaml (toString $data) }}
+{{- if hasKey $parsed "Error" }}
+{{- fail (printf "radar: ConfigMap %s, %s does not parse, so its namespace templates cannot be checked: %s" $cm.metadata.name $key $parsed.Error) }}
+{{- end }}
+{{- $where := printf "ConfigMap %s, %s:" $cm.metadata.name $key }}
+{{- $found = concat $found (include "radar.namespaceTemplatesIn" (list $parsed $where) | fromJsonArray) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson $found }}
+{{- end -}}
+
+{{/*
+radar.loadedNamespaceTemplates' search of one parsed file. Takes (list <node> <path>).
+*/}}
+{{- define "radar.namespaceTemplatesIn" -}}
+{{- $node := index . 0 }}
+{{- $path := index . 1 }}
+{{- $found := list }}
+{{- if kindIs "map" $node }}
+{{- range $k, $v := $node }}
+{{- $p := ternary (printf "%s %s" $path $k) (printf "%s.%s" $path $k) (hasSuffix ":" $path) }}
+{{- if and (has (lower $k) (list "namespacetemplate" "namespace-template")) (kindIs "string" $v) }}
+{{- $found = append $found (list $p $v) }}
+{{- end }}
+{{- if and (eq (lower $k) "namespace_mapping") (kindIs "map" $v) }}
+{{- range $k2, $v2 := $v }}
+{{- if and (eq (lower $k2) "template") (kindIs "string" $v2) }}
+{{- $found = append $found (list (printf "%s.%s" $p $k2) $v2) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if or (kindIs "map" $v) (kindIs "slice" $v) }}
+{{- $found = concat $found (include "radar.namespaceTemplatesIn" (list $v $p) | fromJsonArray) }}
+{{- end }}
+{{- end }}
+{{- else if kindIs "slice" $node }}
+{{- range $i, $v := $node }}
+{{- $found = concat $found (include "radar.namespaceTemplatesIn" (list $v (printf "%s[%d]" $path $i)) | fromJsonArray) }}
+{{- end }}
+{{- end }}
+{{- toJson $found }}
+{{- end -}}
+
+{{/*
 Fails the render when Radar's settings are unsafe or inconsistent. Fixes and jobs act on objects
 other processes write and hold write credentials, so they need everything the security review asks
 for (unionai/cloud radar/README.md, Security).
@@ -365,37 +422,21 @@ for (unionai/cloud radar/README.md, Security).
 {{- if include "singleNamespace" . }}
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own (singleNamespace: false; low_privilege is its older name). In single-namespace mode tasks run in %s beside Radar's signing, caller and model keys and the operator proxy, and a task could read them. Leave radar.enabled off" .Release.Namespace) }}
 {{- end }}
-{{- /* Each placeholder ({{ project }}, {{ domain }}) stands for any project or domain name, so a
-       template fails when some project or domain makes it the release namespace or the secret
-       store namespace (project union, domain production gives union-production). An empty
-       template is the operator's default, {{ project }}-{{ domain }}. The leaseworker keeps its
-       own namespace-template from leaseworker.config and leaseworker.raw_config
-       (leaseworker/configmap.yaml), so each of those is checked too. So are the two that
-       config.configOverrides can set in the operator's config-overrides.yaml, which the operator
-       and its proxy load beside config.yaml: operator.org.namespaceTemplate, the namespace the
-       operator puts apps (user code) in (unionai/cloud operator/cmd/root.go startAppWorkers,
-       operator/apps/controller.go AppNamespace), and namespace_mapping.template, the task
-       namespace the proxy reads (operator/dataproxy/radar_register.go, agent_handler.go). Other
-       spellings of these keys are refused by radar.keySpelling. */}}
-{{- $templates := list (list "namespace_mapping.template" (include "dataplane.namespaceTemplate" .)) }}
-{{- if .Values.leaseworker.enabled }}
-{{- range $source := list "config" "raw_config" }}
-{{- with get (index $.Values.leaseworker $source | default dict) "namespace-template" }}
-{{- $templates = append $templates (list (printf "leaseworker.%s.namespace-template" $source) .) }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- $overrides := .Values.config.configOverrides | default dict }}
-{{- with dig "operator" "org" "namespaceTemplate" "" $overrides }}
-{{- $templates = append $templates (list "config.configOverrides.operator.org.namespaceTemplate" .) }}
-{{- end }}
-{{- with dig "namespace_mapping" "template" "" $overrides }}
-{{- $templates = append $templates (list "config.configOverrides.namespace_mapping.template" .) }}
+{{- /* Each namespace template in the config files the operator, its proxy, the leaseworker,
+       propeller and clusterresourcesync load (radar.loadedNamespaceTemplates), however the values
+       put it there, and, when namespace_mapping.template is unset, the components' default,
+       {{ project }}-{{ domain }}. Each placeholder ({{ project }}, {{ domain }}) stands for any project
+       or domain name, so a template fails when some project or domain makes it the release
+       namespace or the secret store namespace (project union, domain production gives
+       union-production). */}}
+{{- $templates := include "radar.loadedNamespaceTemplates" . | fromJsonArray }}
+{{- if not (include "dataplane.namespaceTemplate" .) }}
+{{- $templates = prepend $templates (list "the default template" "") }}
 {{- end }}
 {{- $placeholder := "\\{\\{[^}]*\\}\\}" }}
 {{- range $t := $templates }}
 {{- $source := index $t 0 }}
-{{- $taskNamespace := tpl (index $t 1 | toString) $ | trim }}
+{{- $taskNamespace := index $t 1 | toString | trim }}
 {{- if not $taskNamespace }}
 {{- $taskNamespace = "{{ project }}-{{ domain }}" }}
 {{- end }}

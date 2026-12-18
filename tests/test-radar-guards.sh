@@ -354,40 +354,55 @@ must_fail "$single" --set radar.enabled=true -f "$tmp/ns-project.yaml" --namespa
 must_fail "template {{ project }}-{{ domain }} puts a project's tasks in union-production" --set radar.enabled=true --namespace union-production
 must_render --set singleNamespace=true
 must_render --set radar.enabled=false --set singleNamespace=null
-# Copilot, PR 643: the leaseworker keeps its own namespace-template from leaseworker.config and
-# leaseworker.raw_config, so each is checked as namespace_mapping.template is (other spellings:
-# the radar.keySpelling table below).
-must_fail "leaseworker.config.namespace-template puts every task in union" --set radar.enabled=true \
-  --set leaseworker.config.namespace-template=union
+# Every values path that puts a namespace template in a config file the operator, its proxy, the
+# leaseworker, propeller or clusterresourcesync loads, in any key case, is checked: the guard reads
+# the rendered files (radar.loadedNamespaceTemplates). One row per path: the --set that puts
+# "union" there (the release namespace), and where the error must say it is. Copilot and reviews
+# of PR 643, rounds 1 to 4.
+crs="--set clusterresourcesync.enabled=true"
+prop="--set flytepropeller.enabled=true"
+while IFS='|' read -r extra set where; do
+  [ -z "$set" ] && continue
+  # shellcheck disable=SC2086
+  must_fail "$where" --set radar.enabled=true $extra --set "$set=union"
+  # The same path with a template no project or domain can turn into a Radar namespace renders.
+  # shellcheck disable=SC2086
+  must_render --set radar.enabled=true $extra --set "$set=tasks-shared"
+done <<ROWS
+|namespace_mapping.template|config.yaml: operator.org.namespaceTemplate puts every task in union
+|leaseworker.config.namespace-template|ConfigMap leaseworker, config.yaml: leaseworker.namespace-template puts every task
+|leaseworker.raw_config.Namespace-Template|ConfigMap leaseworker, config.yaml: leaseworker.Namespace-Template puts every task
+|config.operator.org.NamespaceTemplate|config.yaml: operator.org.NamespaceTemplate puts every task
+|config.configOverrides.operator.org.namespaceTemplate|config-overrides.yaml: operator.org.namespaceTemplate puts every task
+|config.configOverrides.Operator.Org.NamespaceTemplate|config-overrides.yaml: Operator.Org.NamespaceTemplate puts every task
+|config.configOverrides.namespace_mapping.template|config-overrides.yaml: namespace_mapping.template puts every task
+|config.k8s.operator.org.namespaceTemplate|k8s.yaml: operator.org.namespaceTemplate puts every task
+$crs|config.admin.namespace_mapping.template|ConfigMap union-clusterresourcesync-config, admin.yaml: namespace_mapping.template puts every task
+$crs|config.domain.namespace_mapping.template|ConfigMap union-clusterresourcesync-config
+$crs|clusterresourcesync.config.namespace_mapping.template|ConfigMap union-clusterresourcesync-config
+$prop|config.core.namespace_config.namespace_mapping.Template|ConfigMap flyte-propeller-config, core.yaml: namespace_config.namespace_mapping.Template puts every task
+ROWS
+# Templates with placeholders: one a project can turn into the release namespace fails, a prefixed
+# one renders.
 cat > "$tmp/lw-raw.yaml" <<'YAML'
 leaseworker:
   raw_config:
     namespace-template: '{{`{{ project }}`}}'
 YAML
-must_fail "leaseworker.raw_config.namespace-template {{ project }} puts a project's tasks in union" \
+must_fail "leaseworker.namespace-template {{ project }} puts a project's tasks in union" \
   --set radar.enabled=true -f "$tmp/lw-raw.yaml"
 must_render --set radar.enabled=true -f "$tmp/lw-raw.yaml" --set leaseworker.enabled=false
 cat > "$tmp/lw-prefix.yaml" <<'YAML'
 leaseworker:
   config:
     namespace-template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
-YAML
-must_render --set radar.enabled=true -f "$tmp/lw-prefix.yaml"
-# Review fix3: config.configOverrides reaches the operator's config-overrides.yaml, where
-# operator.org.namespaceTemplate places apps (user code) and namespace_mapping.template is the
-# proxy's task namespace, so both are checked too.
-must_fail "config.configOverrides.operator.org.namespaceTemplate puts every task in union" --set radar.enabled=true \
-  --set config.configOverrides.operator.org.namespaceTemplate=union
-must_fail "config.configOverrides.namespace_mapping.template puts every task in union" --set radar.enabled=true \
-  --set config.configOverrides.namespace_mapping.template=union
-cat > "$tmp/overrides-prefix.yaml" <<'YAML'
 config:
   configOverrides:
     operator:
       org:
         namespaceTemplate: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
 YAML
-must_render --set radar.enabled=true -f "$tmp/overrides-prefix.yaml"
+must_render --set radar.enabled=true -f "$tmp/lw-prefix.yaml"
 
 # useRuntimeCredentials stands in for the writer only in the dogfood org.
 must_fail "dogfood org only" -f "$tmp/secure.yaml" --set radar.fixWriter.secretName= --set radar.config.fix.enabled=true \
@@ -711,18 +726,9 @@ must_render --set radar.enabled=true --set-string radar.config.agent.enabled=fal
 for spelling in radar.config.fix.Orgs radar.config.fix.Writer.useRuntimeCredentials \
   radar.config.fix.writer.UseRuntimeCredentials radar.config.Retention.conversations \
   radar.config.retention.Conversations radar.config.Detectors.cost.cloud \
-  radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud \
-  namespace_mapping.Template config.operator.org.NamespaceTemplate \
-  leaseworker.config.Namespace-Template leaseworker.raw_config.NAMESPACE-TEMPLATE \
-  config.configOverrides.Operator.org.namespaceTemplate config.configOverrides.operator.ORG.namespaceTemplate \
-  config.configOverrides.operator.org.NamespaceTemplate config.configOverrides.Namespace_Mapping.template \
-  config.configOverrides.namespace_mapping.Template config.union.connection.Host; do
+  radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud config.union.connection.Host; do
   must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=union"
 done
-# Review fix2 MUST: propeller and clusterresourcesync read namespace_mapping in any case, so a
-# mis-cased template that puts tasks beside Radar's keys is refused, with propeller on too.
-must_fail "write namespace_mapping.Template as namespace_mapping.template" -f "$tmp/secure.yaml" \
-  --set flytepropeller.enabled=true --set namespace_mapping.Template=union
 # The agent keys the chart writes (templates/radar/configmap.yaml): another case would reach the
 # runtime beside the chart's.
 for spelling in radar.config.agent.Timeout radar.config.agent.URL radar.config.agent.DailyDiagnoses \
