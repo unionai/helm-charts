@@ -14,6 +14,259 @@ fails when `namespace_mapping.template` can produce the release namespace or the
 store namespace (for example release namespace `union-production` with the default
 `{{ project }}-{{ domain }}`). Releases with Scale off are unchanged. See README, Scale.
 
+### Virtual-hosted requests for S3-compatible stores
+
+`storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.
+Before, no template read it, so every Go service sent path-style requests
+whenever `storage.endpoint` was set. With `storage.s3ForcePathStyle: false`, the
+stow config carries `disable_force_path_style: "true"`, and task pods and the
+inline leaseworker get `FLYTE_AWS_S3_ADDRESSING_STYLE=virtual`. This is for
+stores that refuse path-style requests, such as CoreWeave AI Object Storage. The
+default stays `true`, so existing installs render the same.
+
+## 2026.12.3
+
+`version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
+images. Lockstep release with the `controlplane` chart. No dataplane template or
+default changes.
+
+Notable image changes (unionai/cloud `release/2026.12.2..release/2026.12.3`, `b3f8d11f23`):
+
+- **GPU history:** the operator proxy labels GPU workload history with its org and hides entries that have none ([cloud#20910](https://github.com/unionai/cloud/pull/20910)).
+- **GPU quarantine:** the operator image carries a controller that taints and cordons a GPU node after a critical Xid ([cloud#18752](https://github.com/unionai/cloud/pull/18752)). This chart has no setting for it, so it stays off.
+- **Flyte, scheduling, secrets:** see the `controlplane` notes.
+
+## 2026.12.2
+
+`version` and `appVersion` move `2026.12.1` → `2026.12.2`; lockstep release with
+the `controlplane` chart.
+
+### Node bootstrap on containerd 2.x nodes ([cloud#20783](https://github.com/unionai/cloud/pull/20783))
+
+With `nodeBootstrap.enabled`, the installer now writes the containerd 2.x
+settings on every node whose containerd is 2.x. Before, it chose the layout from
+the `version` line of the node's main containerd config. On a node that runs
+containerd 2.x with a config that still says `version = 2` (seen on AKS with
+Ubuntu 24.04), containerd ignored the Nydus settings and every Nydus image
+failed to pull. The installer also checks what containerd resolved, and fails
+the bootstrap when the snapshotter is not Nydus. Nodes that are already
+bootstrapped do not change until they are replaced or rebooted.
+
+### Chart: inline leaseworker ([#712](https://github.com/unionai/helm-charts/pull/712))
+
+The chart now runs the `inline-leaseworker` Deployment beside the leaseworker
+(`inlineLeaseworker.enabled`, on by default). It runs orchestrator tasks
+(`flyte.orchestrator.task`), which have no pod; without it those tasks waited in
+the queue. It reuses the leaseworker's control plane connection, service
+account, priority class and scheduling, and reads object storage settings from
+`storage`. It is not rendered with
+`config.union.connection.insecureSkipVerify`.
+
+**Upgrade impact:** every dataplane with the leaseworker enabled gains one pod
+that requests 500m CPU and 1Gi of memory.
+
+### Chart: image lookup with basic auth ([#696](https://github.com/unionai/helm-charts/pull/696))
+
+With `imageBuilder.authenticationType: basic`, the operator proxy's image
+lookup now gets its credentials from `imageBuilder.basicAuth` (`username`,
+`passwordSecretName`, `passwordPlainText`). Before, nothing passed them on and
+the proxy failed to start with `basicAuth.username is required`. An explicit
+`config.proxy.imageBuilderConfig.basicAuth` still wins. In Depot mode the
+lookup now gets the Depot defaults (`x-token`, `DEPOT_TOKEN`).
+
+### Support agent session limit ([cloud#20874](https://github.com/unionai/cloud/pull/20874))
+
+The support agent's limit of forwarded connections is now a setting,
+`operator.support.maxSessions`, and its default moves from 256 to 2048.
+
+### Startup taint on worker nodes from the webhook (`nodeStartupTaints`)
+
+Off by default. With `nodeBootstrap.enabled`, a worker node must not take a pod
+before the Nydus snapshotter runs on it. On EKS and GKE the node pool carries
+the startup taint (`nodeBootstrap.startupTaintKey`) and node bootstrap removes
+it. AKS refuses to let anything remove a taint set on a node pool, so there the
+webhook adds the taint as the node registers:
+
+```yaml
+config:
+  core:
+    webhook:
+      nodeStartupTaints:
+        enabled: true
+```
+
+This one switch turns on the mutator and registers its path in the
+MutatingWebhookConfiguration, for nodes labelled `flyte.org/node-role: worker`
+only (`flytepropellerwebhook.webhook.webhooks.nodeStartupTaints`). It fails the
+render without `nodeBootstrap.enabled` and a `startupTaintKey`, because nothing
+else removes the taint. Like the other webhooks here it fails closed: while the
+webhook is down, a new worker node cannot register. So the webhook needs a pool
+other than the worker pool that it can always schedule on. Without one, once
+the worker nodes are gone no new worker node can register.
+
+With `flytepropellerwebhook.managedConfig: false`:
+
+- With `singleNamespace: false` the webhook registers its own
+  MutatingWebhookConfiguration, named `union-pod-webhook`. After you switch
+  such an install to `managedConfig: true`, delete `union-pod-webhook`. The
+  chart does not delete it, and a stale node rule in it can stop worker nodes
+  from registering. Delete it only after this switch: an install that stays on
+  `managedConfig: false` still uses it.
+- In single-namespace mode (the default) nothing registers the node rule.
+  Register it yourself.
+
+### Workload identity (opt-in): task pods without EAGER_API_KEY
+
+`workloadIdentity.enabled: true` lets task and app pods authenticate to the
+control plane with their own projected service-account token in place of the
+long-lived EAGER_API_KEY: a task pod acts as its run's creator, held to the
+run's project and domain, and an app's pod as the app. Off by default; nothing
+renders differently while it is off.
+
+With it on:
+
+- the operator publishes the cluster's service-account issuer and its public
+  keys on every status report. It reads them from the API server's OIDC
+  discovery, which every service account may read by default. With apps
+  enabled it also gets read-only access to ReplicaSets and Deployments, to tell
+  an app's pods by their Knative controller chain, and the apps controller's
+  `workloadIdentity` is turned on with the same token path (set its `enabled:
+  false` to keep apps on the key; a different `tokenMountPath` fails the
+  render);
+- the leaseworker tells each covered task pod which attempt it runs, and
+  reports the UID of the pod it created on its lease heartbeats. Settings under
+  `leaseworker.config.workloadIdentity` (plugins, reusable environments) are
+  kept; the chart sets only `enabled` and the token file;
+- the `task-template` PodTemplate gives task pods a projected service-account
+  token (audience `union-control-plane`) at `workloadIdentity.tokenMountPath`;
+- the chart creates the `union-workload-identity` ConfigMap; the operator may
+  update it and the leaseworker read it (that object only). The operator
+  records there whether the control plane verifies this cluster's pods' own
+  tokens. Until it says so, task and app pods keep EAGER_API_KEY; the answer
+  decides how new pods are built, and pods already running keep theirs.
+
+Covered pods: single-pod tasks, reusable environment workers and apps whose
+task or app was serialized by flyte-sdk 2.15.0 or later. Ray, Spark and Dask
+pods use their token but keep EAGER_API_KEY as a fallback, as do older SDKs.
+
+**Turn on the control plane side first** (the cluster service's
+`workloadIdentity.enabled` and the edge's `workloadTokenVerifyURL`). A task pod
+told to authenticate as itself stops using EAGER_API_KEY, so its control-plane
+calls fail if the control plane does not accept them yet (the control plane's
+handshake keeps pods on the key until it does). Needs Union images with workload
+identity (unionai/cloud#19529) and tasks built with flyte-sdk 2.15.0 or later;
+pods of older SDKs keep EAGER_API_KEY.
+
+## 2026.12.1
+
+`version` and `appVersion` move `2026.12.0` → `2026.12.1`; lockstep release with
+the `controlplane` chart. No dataplane template changes.
+
+### Cluster resource sync removes dropped template fields ([cloud#20760](https://github.com/unionai/cloud/pull/20760))
+
+With `clusterresourcesync.enabled`, cluster resource sync now removes fields dropped
+from templates after it records its first baseline. Fields removed before that
+baseline still require manual cleanup. Resources whose snapshots exceed the
+annotation budget keep syncing without automatic field-removal tracking; fields
+removed during that gap also require manual cleanup. Concurrent syncs are now
+serialized, and the template checksum cache is safe for concurrent use
+([unionai/flyte#1055](https://github.com/unionai/flyte/pull/1055),
+[#1059](https://github.com/unionai/flyte/pull/1059),
+[#1060](https://github.com/unionai/flyte/pull/1060)).
+
+### Operator proxy shares its object stores ([cloud#20742](https://github.com/unionai/cloud/pull/20742))
+
+`union-operator-proxy` creates one set of object stores shared by its gRPC and
+Connect handlers instead of one set per handler, and no longer leaks a goroutine
+for each proxied request.
+
+### Envoy 1.39.6 ([cloud#20769](https://github.com/unionai/cloud/pull/20769))
+
+Union's Envoy image moves from Envoy 1.38.9 to 1.39.6.
+
+The v2 executor also shares one Kubernetes event watcher across plugin managers
+and fixes two data races ([flyteorg/flyte#8502](https://github.com/flyteorg/flyte/pull/8502),
+[#8472](https://github.com/flyteorg/flyte/pull/8472),
+[#8492](https://github.com/flyteorg/flyte/pull/8492)). The `controlplane` notes list
+the other image changes.
+
+## 2026.12.0
+
+`version` and `appVersion` move `2026.11.15` → `2026.12.0`; lockstep release with
+the `controlplane` chart. No dataplane template changes.
+
+### Leaseworker omits unconfigured zero-valued resources ([cloud#20750](https://github.com/unionai/cloud/pull/20750))
+
+The leaseworker no longer sends zero-valued resource requests and limits for
+dimensions that are not configured. This prevents pods from being evicted for
+ephemeral-storage usage against a zero limit; explicitly configured storage
+defaults continue to apply. The `controlplane` notes list the other image changes.
+
+## 2026.11.15
+
+`version` and `appVersion` move `2026.11.14` → `2026.11.15`; lockstep release with
+the `controlplane` chart. No template changes (task pod security defaults are now
+documented, [#697](https://github.com/unionai/helm-charts/pull/697)). The
+`controlplane` notes list the image changes.
+
+## 2026.11.14
+
+`version` and `appVersion` move `2026.11.12` → `2026.11.14`; lockstep release with
+the `controlplane` chart. No dataplane template changes. The `controlplane` notes
+list the image changes.
+
+## 2026.11.12
+
+`version` and `appVersion` move `2026.11.11` → `2026.11.12`; lockstep release with
+the `controlplane` chart.
+
+### Chart: executor overlay shims removed ([#700](https://github.com/unionai/helm-charts/pull/700))
+
+The images no longer run the executor, so the chart no longer adjusts overlays that
+still set executor keys. **Overlays must drop `config.operator.dependenciesHeartbeat.executor`
+and move any `executor.task_logs` to `leaseworker.task_logs`.**
+
+The `controlplane` notes list the image changes.
+
+## 2026.11.11
+
+`version` and `appVersion` move `2026.11.10` → `2026.11.11`; lockstep release with
+the `controlplane` chart.
+
+### Chart: proxy configuration types declared ([#693](https://github.com/unionai/helm-charts/pull/693))
+
+The values schema declares the 58 supported `config.proxy.*` fields it was missing,
+such as `config.proxy.imageBuilderConfig.orgDepot.enabled` (boolean) and
+`namespaceTemplate` and `secret` (strings), so a mistyped value fails schema validation.
+
+Notable data-plane image changes (unionai/cloud `release/2026.11.7..4a17cf980b`,
+tagged `release/2026.11.11`):
+
+- **Runs:** see the run-loss fix in the `controlplane` notes ([cloud#20266](https://github.com/unionai/cloud/pull/20266)).
+- **leaseworker:** a fasttask worker is recycled after its task is aborted ([cloud#19663](https://github.com/unionai/cloud/pull/19663)).
+- **operator:** a KService whose app no longer exists in the control plane is deleted
+  ([cloud#20282](https://github.com/unionai/cloud/pull/20282)).
+- **node agent:** no nested pod-resources mount under the broker's bidirectional kubelet
+  mount ([cloud#20167](https://github.com/unionai/cloud/pull/20167)).
+- **Image builder:** each build step's `sh -c` runs unsplit ([cloud#20227](https://github.com/unionai/cloud/pull/20227)).
+
+## 2026.11.10
+
+`version` and `appVersion` move `2026.11.7` → `2026.11.10`; lockstep release with
+the `controlplane` chart. 2026.11.8 and 2026.11.9 were not released.
+
+One chart change, below. No dataplane image changes: this release's fixes are in
+the control plane.
+
+### Chart: the legacy webhook cleanup Job uses the common service account ([#690](https://github.com/unionai/helm-charts/pull/690))
+
+When `commonServiceAccount.enabled` is true, the `flyte-webhook-cleanup` pre-upgrade
+Job now runs as `commonServiceAccount.name` and its RoleBindings target that account.
+The hook no longer creates its dedicated `flyte-webhook-cleanup` ServiceAccount in
+this mode, so its image can inherit `commonServiceAccount.imagePullSecrets` when no
+hook-specific image pull secrets are set. With the common account disabled, the
+existing dedicated account and behavior are kept.
+
 ## 2026.11.7
 
 `version` and `appVersion` move `2026.11.6` → `2026.11.7`, picking up the new

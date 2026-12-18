@@ -30,6 +30,14 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: {{ include "unionai.name" $service }}
+        {{- /* Roll the pods when the service's ConfigMap changes: services read
+               config.yaml once at startup. leasor's ConfigMap is rendered by
+               templates/leasor/configmap.yaml, so hash that file for it. */}}
+        {{- if eq $serviceKey "leasor" }}
+        checksum/config: {{ include (print $.Template.BasePath "/leasor/configmap.yaml") $ | sha256sum }}
+        {{- else }}
+        checksum/config: {{ include "unionai.configMap" $service | sha256sum }}
+        {{- end }}
         {{- $podAnnotations := include "unionai.podAnnotations" $service | fromYaml }}
         {{- with $podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -148,9 +156,14 @@ spec:
               mountPath: {{ include "controlplane.apiKeyOverride.mountDir" $ident }}
               readOnly: true
             {{- end }}
-          {{- $env := include "unionai.env" $service }}
-          {{- if $env }}
           env:
+            - name: HELM_CHART_VERSION
+              value: {{ $.Chart.Version | quote }}
+            - name: HELM_APP_VERSION
+              value: {{ $.Chart.AppVersion | quote }}
+          {{- $env := include "unionai.env" $service }}
+          {{- /* An explicit `env: []` renders as "[]"; skip it so it isn't appended to the list above. */}}
+          {{- if and $env (ne (trim $env) "[]") }}
             {{- $env | nindent 12 }}
           {{- end }}
           {{- $res := include "unionai.resources" $service }}

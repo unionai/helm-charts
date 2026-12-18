@@ -73,6 +73,8 @@ ALLOWLIST = {
     # Scale (opt-in, scale.enabled): not yet a component the operator's cluster snapshot
     # reports. Label it once "scale" is in componentIDs in unionai/cloud operator/pkg/components.go.
     "scale",
+    # The inline leaseworker, beside the leaseworker; no Component value yet.
+    "inline-leaseworker",
 }
 
 

@@ -402,6 +402,11 @@ expect-role-resource "the full-privilege overlay, which collects every namespace
 expect-binding-subject "bound cluster-wide, not by a Role in the release namespace" \
   ClusterRoleBinding release-name-kube-state-metrics release-name-kube-state-metrics \
   --values "${CHART}/examples/values.full-privilege.yaml"
+expect-role-resource "and Prometheus reads pods cluster-wide, for app-llm-metrics" \
+  present union-prometheus-cluster-read pods --values "${CHART}/examples/values.full-privilege.yaml"
+expect-role-resource "but not when kube-state-metrics names its namespaces" \
+  absent union-prometheus-cluster-read pods --values "${CHART}/examples/values.full-privilege.yaml" \
+  --set "prometheus.kube-state-metrics.namespaces=${NAMESPACE}"
 expect-refusal "an empty collector list, which the subchart reads as all 28" \
   "must name at least one collector" \
   --set prometheus.kube-state-metrics.collectors=null
@@ -1282,12 +1287,13 @@ function expect-verb-resources {
 
 function expect-cleanup-grant-exact {
   local desc=$1; shift
-  local out got job
+  local service_account=$1; shift
+  local out got job job_service_account created_service_account want_created_service_account
   local want_job="deployment/flytepropeller-webhook
 deployment/union-operator-prometheus
 mutatingwebhookconfiguration/flyte-pod-webhook
 secret/flyte-pod-webhook"
-  read -r -d '' want_rbac <<'EXPECTED' || true
+  read -r -d '' want_rbac <<EXPECTED || true
 kind: ClusterRole
 metadata:
   name: flyte-webhook-cleanup-union
@@ -1306,7 +1312,7 @@ roleRef:
   name: flyte-webhook-cleanup-union
 subjects:
   - kind: ServiceAccount
-    name: flyte-webhook-cleanup
+    name: ${service_account}
     namespace: union
 kind: Role
 metadata:
@@ -1334,7 +1340,7 @@ roleRef:
   name: flyte-webhook-cleanup-union
 subjects:
   - kind: ServiceAccount
-    name: flyte-webhook-cleanup
+    name: ${service_account}
     namespace: union
 EXPECTED
   checks=$((checks + 1))
@@ -1360,7 +1366,30 @@ EXPECTED
       for (i=1; i<NF; i++) if ($i == "delete") {print $(i+1) "/" $(i+2); break}
     }
   ' <<<"${out}" | sort -u)
-  if [[ "${got}" == "${want_rbac}" && "${job}" == "${want_job}" ]]; then
+  job_service_account=$(awk '
+    /^# Source: / {src=$3; kind=""}
+    src !~ /pre-upgrade-cleanup\.yaml$/ {next}
+    /^kind: / {kind=$2; next}
+    kind == "Job" && /^      serviceAccountName:/ {
+      sub(/^ *serviceAccountName: */, ""); gsub(/^["\047]|["\047]$/, ""); print; exit
+    }
+  ' <<<"${out}")
+  created_service_account=$(awk '
+    /^# Source: / {src=$3; kind=""; inmetadata=0}
+    src !~ /pre-upgrade-cleanup\.yaml$/ {next}
+    /^kind: / {kind=$2; next}
+    kind == "ServiceAccount" && /^metadata:$/ {inmetadata=1; next}
+    kind == "ServiceAccount" && inmetadata && /^  name:/ {
+      sub(/^ *name: */, ""); print; exit
+    }
+  ' <<<"${out}")
+  want_created_service_account=""
+  if [[ "${service_account}" == "flyte-webhook-cleanup" ]]; then
+    want_created_service_account="flyte-webhook-cleanup"
+  fi
+  if [[ "${got}" == "${want_rbac}" && "${job}" == "${want_job}" &&
+        "${job_service_account}" == "${service_account}" &&
+        "${created_service_account}" == "${want_created_service_account}" ]]; then
     echo "  ok       ${desc}"
   else
     echo "  FAILED   ${desc}"
@@ -1371,6 +1400,12 @@ EXPECTED
     if [[ "${job}" != "${want_job}" ]]; then
       echo "           Job deletions differ from the four legacy objects:"
       diff <(echo "${want_job}") <(echo "${job}") | sed 's/^/             /'
+    fi
+    if [[ "${job_service_account}" != "${service_account}" ]]; then
+      echo "           Job uses ${job_service_account:-<no service account>} instead of ${service_account}"
+    fi
+    if [[ "${created_service_account}" != "${want_created_service_account}" ]]; then
+      echo "           cleanup ServiceAccount object: expected ${want_created_service_account:-<absent>}, got ${created_service_account:-<absent>}"
     fi
     failures=$((failures + 1))
   fi
@@ -1463,9 +1498,12 @@ EXPECTED
   fi
 }
 
-expect-cleanup-grant-exact "its grant is exactly the four objects its Job deletes"
+expect-cleanup-grant-exact "its grant is exactly the four objects its Job deletes" union-system
 expect-cleanup-grant-exact "and outside singleNamespace too" \
+  union-system \
   --set singleNamespace=false --set clusterresourcesync.enabled=true
+expect-cleanup-grant-exact "and keeps its dedicated identity when the common account is disabled" \
+  flyte-webhook-cleanup --set commonServiceAccount.enabled=false
 expect-manifest "and every cleanup object is hook-scoped" \
   present "helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed"
 
@@ -1618,6 +1656,13 @@ expect-binding-subject "with per-component identities too, where it would be vis
 echo
 echo "- cluster-wide reads follow the code paths that make them"
 
+expect-resource-group "the operator lists Kueue LocalQueues cluster-wide outside singleNamespace, for the entitlement check" \
+  union-operator-work-ns-cluster-read localqueues "kueue.x-k8s.io" \
+  --set singleNamespace=false
+expect-resource-group "and lists namespaces to place them, with the image builder off" \
+  union-operator-work-ns-cluster-read namespaces "(core)" \
+  --set singleNamespace=false --set imageBuilder.enabled=false
+
 expect-resource-group "the pod-metrics list appears outside singleNamespace with default billing" \
   union-operator-work-ns-cluster-read pods "(core),metrics.k8s.io" \
   --set singleNamespace=false
@@ -1644,7 +1689,7 @@ expect-resource-group "and with billing None, while collectUsages is on" \
   union-operator-comp-ns-read pods "metrics.k8s.io" \
   --set config.operator.billing.model=None
 expect-verb-resources "and not with billing None and collectUsages off" \
-  union-operator-comp-ns-read list "daemonsets,deployments,statefulsets" \
+  union-operator-comp-ns-read list "daemonsets,deployments,localqueues,statefulsets" \
   --set config.operator.billing.model=None --set config.operator.collectUsages.enabled=false \
   --set imageBuilder.enabled=false
 expect-verb-resources "and not outside singleNamespace, where the cluster-wide grant covers it" \
@@ -1847,8 +1892,8 @@ expect-provisioner-matches-chart "the provisioner's binding still matches the ch
 
 expect-verb-resources "leaseworker's comp-ns-read is its Endpoints watch and nothing else" \
   union-leaseworker-comp-ns-read get "endpoints"
-expect-verb-resources "and the operator's is its pod-metrics list, the image builder's informers and the snapshot's workload reads" \
-  union-operator-comp-ns-read list "configmaps,daemonsets,deployments,pods,secrets,statefulsets"
+expect-verb-resources "and the operator's is its pod-metrics list, the image builder's informers, the snapshot's workload reads and its Kueue LocalQueue count" \
+  union-operator-comp-ns-read list "configmaps,daemonsets,deployments,localqueues,pods,secrets,statefulsets"
 expect-verb-resources "with get on the snapshot's workloads, component ConfigMaps and shard PodTemplate" \
   union-operator-comp-ns-read get "configmaps,daemonsets,deployments,podtemplates,statefulsets"
 expect-verb-resources "and the same get with the image builder off" \

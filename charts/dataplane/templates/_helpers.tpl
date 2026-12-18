@@ -840,6 +840,17 @@ app.kubernetes.io/component: kube-state-metrics
 {{- end }}
 {{- end -}}
 
+{{/*
+Virtual-hosted requests (https://<bucket>.<endpoint>) for an S3-compatible store that refuses
+path-style ones. flyte-sdk reads this; the Go services read disable_force_path_style in the
+stow config, which storage.base sets from the same value.
+*/}}
+{{- define "var.FLYTE_AWS_S3_ADDRESSING_STYLE" -}}
+{{- if and (has .Values.storage.provider (list "compat" "oci")) (eq (toString .Values.storage.s3ForcePathStyle) "false") }}
+- FLYTE_AWS_S3_ADDRESSING_STYLE: virtual
+{{- end }}
+{{- end -}}
+
 {{- define "var.FLYTE_AWS_ACCESS_KEY_ID" -}}
 {{- if .Values.storage.credentialsSecretRef.name }}
 {{- $secret := lookup "v1" "Secret" (.Values.storage.credentialsSecretRef.namespace | default .Release.Namespace) .Values.storage.credentialsSecretRef.name }}
@@ -872,6 +883,7 @@ plugins:
     default-env-vars:
       {{- if and ($.Values.storage.injectPodEnvVars) (eq $.Values.storage.authType "accesskey") }}
       {{ include "var.FLYTE_AWS_ENDPOINT" . | indent 6 }}
+      {{ include "var.FLYTE_AWS_S3_ADDRESSING_STYLE" . | indent 6 }}
       {{ include "var.FLYTE_AWS_ACCESS_KEY_ID" . | indent 6 }}
       {{ include "var.FLYTE_AWS_SECRET_ACCESS_KEY" . | indent 6 }}
       {{- end }}
@@ -1335,6 +1347,34 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
+The operator's proxy configuration (config.proxy). When the image lookup authenticates
+with "basic", its credentials come from imageBuilder.basicAuth, unless
+config.proxy.imageBuilderConfig.basicAuth is set. Without credentials the operator
+rejects a "basic" lookup at startup. The registry host is left for the operator to
+take from the repository it probes.
+*/}}
+{{- define "operator.proxyConfig" -}}
+{{- with .Values.config.proxy -}}
+{{- $proxy := deepCopy . -}}
+{{- $lookup := $proxy.imageBuilderConfig | default dict -}}
+{{- $type := tpl ($lookup.authenticationType | default "" | toString) $ -}}
+{{- if and (eq $type "basic") (not (hasKey $lookup "basicAuth")) -}}
+{{- $configured := $.Values.imageBuilder.basicAuth | default dict -}}
+{{- $basicAuth := dict "username" ($configured.username | default "") -}}
+{{- with $configured.passwordSecretName -}}
+{{- $_ := set $basicAuth "passwordSecretName" . -}}
+{{- end -}}
+{{- with $configured.passwordPlainText -}}
+{{- $_ := set $basicAuth "passwordPlainText" . -}}
+{{- end -}}
+{{- $_ := set $lookup "basicAuth" $basicAuth -}}
+{{- $_ := set $proxy "imageBuilderConfig" $lookup -}}
+{{- end -}}
+{{- toYaml $proxy -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Check if Depot should be enabled for image building.
 True when imageBuilder is enabled, buildkit is not, and no custom buildkitUri is set.
 */}}
@@ -1715,6 +1755,17 @@ union-webhook-system
 {{- end -}}
 
 {{/*
+Returns the legacy webhook cleanup Job service account name, using the common SA when enabled.
+*/}}
+{{- define "webhook.cleanupServiceAccountName" -}}
+{{- if include "useCommonServiceAccount" . -}}
+{{- include "common.serviceAccountName" . -}}
+{{- else -}}
+flyte-webhook-cleanup
+{{- end -}}
+{{- end -}}
+
+{{/*
 Returns the fluentbit service account name, using the common SA when enabled.
 */}}
 {{- define "fluentbit.serviceAccountName" -}}
@@ -1921,9 +1972,6 @@ the caller that emits directly (the operator) applies tpl itself.
 {{- range $key, $value := .Values.config.operator.dependenciesHeartbeat }}
 {{- if and (eq $key "propeller") (not $.Values.flytepropeller.enabled) }}
 {{- else if and (eq $key "leaseworker") (not $.Values.leaseworker.enabled) }}
-{{- /* The executor was removed from this chart; drop stale overlay entries so
-       the operator doesn't heartbeat a nonexistent service. */}}
-{{- else if eq $key "executor" }}
 {{- else if and (eq $key "prometheus") (not $.Values.prometheus.enabled) }}
 {{- else }}
 {{- $_ := set $heartbeat $key $value }}
@@ -2030,12 +2078,11 @@ when none of them is configured.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* The task logs of the dispatcher that runs: the leaseworker's, as its ConfigMap
-     picks them (the deprecated executor.task_logs first), with no fallback to
-     propeller's, which the leaseworker does not read either. */ -}}
+{{- /* The task logs of the dispatcher that runs: the leaseworker's, with no
+     fallback to propeller's, which the leaseworker does not read either. */ -}}
 {{- $taskLogs := dict -}}
 {{- if .Values.leaseworker.enabled -}}
-{{- $taskLogs = (.Values.executor | default dict).task_logs | default .Values.leaseworker.task_logs | default dict -}}
+{{- $taskLogs = .Values.leaseworker.task_logs | default dict -}}
 {{- else -}}
 {{- $taskLogs = index $values "task_logs" | default dict -}}
 {{- end -}}
@@ -2140,5 +2187,18 @@ an external buildkitUri / buildkitUriArm must carry nydus-image already.
 true
 {{- else -}}
 false
+{{- end -}}
+{{- end -}}
+
+{{/*
+workloadIdentity.appsEnabled: apps' pods authenticate as the app (workload identity on, apps on, and
+config.operator.apps.controller.workloadIdentity.enabled not set to false). Gates the apps controller's
+setting and the operator's ReplicaSet/Deployment informer rules.
+*/}}
+{{- define "workloadIdentity.appsEnabled" -}}
+{{- if and .Values.workloadIdentity.enabled (include "apps.enabled" .) -}}
+{{- $controller := get (.Values.config.operator.apps | default dict) "controller" | default dict -}}
+{{- $wi := get $controller "workloadIdentity" | default dict -}}
+{{- if or (not (hasKey $wi "enabled")) $wi.enabled -}}true{{- end -}}
 {{- end -}}
 {{- end -}}

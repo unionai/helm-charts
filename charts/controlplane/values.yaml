@@ -616,7 +616,10 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host: '{{ .Values.global.DB_HOST }}'
-        options: sslmode=disable
+        # Every database client in this chart requires TLS to Postgres. For a server
+        # without TLS, set each `options` back to sslmode=disable.
+        # artifactDatabaseConfig.postgres.options below must match this one.
+        options: sslmode=require
         username: '{{ .Values.global.DB_USER }}'
         port: 5432
         passwordPath: /etc/db/pass.txt
@@ -644,7 +647,7 @@ services:
             postgres:
               dbname: '{{ .Values.global.DB_NAME }}'
               host: '{{ .Values.global.DB_HOST }}'
-              options: sslmode=disable
+              options: sslmode=require
               passwordPath: /etc/db/pass.txt
               port: 5432
               # Default to the same host as the primary DB.
@@ -827,6 +830,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host: '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username:  '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -904,6 +908,24 @@ services:
                 )[5m:])) by (project, domain, name, le))
               EXECUTION_METRIC_APP_REPLICA_COUNT: |
                 sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.AppName{{ "}}" }}.*"} == 1) or vector(0)
+              EXECUTION_METRIC_APP_TTFT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+                sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_AVG: |
+                sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_AVG: |
+                sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
               EXECUTION_METRIC_ALLOCATED_CPU_AVG: |
                 max by (namespace, pod) (
                   (
@@ -1065,6 +1087,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host: '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username: '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -1120,6 +1143,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host:  '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username:  '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -1129,6 +1153,16 @@ services:
           maxConnectionLifetime: 1m
       cloudEventsProcessor:
         cloudProvider: Local
+      # Optional webhook target CIDR allowlist for self-hosted control planes.
+      # Matching private, link-local, or loopback IPs resolved by webhook URLs
+      # bypass the notification service's IP safety checks. Keep this empty on
+      # shared, multi-tenant control planes and leave cloud metadata ranges out.
+      notifications_v2:
+        webhook:
+          allowedCIDRs: []
+          # Example:
+          # allowedCIDRs:
+          #   - 10.20.0.0/16
       # The events-proxy defaults RecorderType to RedisStream, which requires
       # a Redis instance. Selfhosted environments do not provision Redis, so
       # this must be set to RunService (uses existing gRPC service mesh).
@@ -1321,6 +1355,24 @@ services:
                 )[5m:])) by (project, domain, name, le))
               EXECUTION_METRIC_APP_REPLICA_COUNT: |
                 sum (kube_pod_status_phase{phase=~"Running|Pending", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.AppName{{ "}}" }}.*"} == 1) or vector(0)
+              EXECUTION_METRIC_APP_TTFT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:time_to_first_token_seconds_bucket|sglang:time_to_first_token_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P50: |
+                histogram_quantile(0.5, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P90: |
+                histogram_quantile(0.9, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_P95: |
+                histogram_quantile(0.95, sum by (le) (rate({__name__=~"vllm:inter_token_latency_seconds_bucket|sglang:inter_token_latency_seconds_bucket", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}]))) or vector(NaN)
+              EXECUTION_METRIC_APP_GENERATION_TOKENS_PER_SEC: |
+                sum(rate({__name__=~"vllm:generation_tokens_total|sglang:generation_tokens_total", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TTFT_AVG: |
+                sum(rate({__name__=~"vllm:time_to_first_token_seconds_sum|sglang:time_to_first_token_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:time_to_first_token_seconds_count|sglang:time_to_first_token_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
+              EXECUTION_METRIC_APP_TPOT_AVG: |
+                sum(rate({__name__=~"vllm:inter_token_latency_seconds_sum|sglang:inter_token_latency_seconds_sum", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) / sum(rate({__name__=~"vllm:inter_token_latency_seconds_count|sglang:inter_token_latency_seconds_count", namespace="{{ "{{" }}.Namespace{{ "}}" }}", pod=~"{{ "{{" }}.PodName{{ "}}" }}"}[{{ "{{" }}.RateWindow{{ "}}" }}])) or vector(NaN)
               EXECUTION_METRIC_ALLOCATED_CPU_AVG: |
                 max by (namespace, pod) (
                   (
@@ -1476,6 +1528,7 @@ services:
         debug: '{{ .Values.global.DB_DEBUG }}'
         dbname: '{{ .Values.global.DB_NAME }}'
         host:  '{{ .Values.global.DB_HOST }}'
+        options: sslmode=require
         username:  '{{ .Values.global.DB_USER }}'
         passwordPath: /etc/db/pass.txt
         port: 5432
@@ -1620,25 +1673,6 @@ services:
 # shard via the actions-shard-id header — the same routing semantics used in
 # Union's managed control plane.
 #
-# actionsLeasor: DEPRECATED, no-op. v2-actions CreateRun routing is now
-# unconditional — templates/_helpers.tpl (unionai.configMap) always injects
-# useActionsServiceForOrgs=[global.UNION_ORG] and rejectLegacySDKVersions=true
-# into the executions config. The key is kept only so existing overlays that
-# set it don't look load-bearing; it is ignored and will be removed in a
-# future release. Drop it from overlays.
-#
-# DEPRECATION TIMELINE
-#   2026-06-30 — queue + executor services formally deprecated. SDK <2.0.4 still
-#                works through the legacy path but customers should migrate.
-#   2026-07-31 — complete switch-over. Chart default flips to `enabled: true`;
-#                every deployment routes CreateRun through the v2 actions
-#                service and rejects sub-2.0.4 SDK CreateRun.
-#   2026-07-28 — queue service templates removed from this chart (2026.8.0);
-#                this knob became a no-op. SDK <2.0.4 CreateRun hard-fails.
-#                Deployments that need the legacy path must pin chart <= 2026.7.2.
-actionsLeasor:
-  enabled: true
-
 # Self-hosted runs 10 fixed shards (the same count Union's managed control
 # planes run). Each shard is its own single-replica Deployment owning a
 # contiguous slice of the 1024 partitions. The Watch endpoint is heavy, so this
@@ -2174,6 +2208,7 @@ flyte:
         # -- Create a user called flyteadmin
         username: "{{ .Values.global.DB_USER }}"
         host: "{{ .Values.global.DB_HOST }}"
+        options: sslmode=require
         # -- Use a specific DB name for datacatalog
         dbname: datacatalog
         passwordPath: /etc/db/pass.txt
@@ -2186,6 +2221,7 @@ flyte:
         # -- Create a user called flyteadmin
         username: "{{ .Values.global.DB_USER }}"
         host: "{{ .Values.global.DB_HOST }}"
+        options: sslmode=require
         # -- Use a specific DB name for flyteadmin
         dbname: flyteadmin
         passwordPath: /etc/db/pass.txt
@@ -2198,6 +2234,7 @@ flyte:
         # -- Create a user called flyteadmin
         username: "{{ .Values.global.DB_USER }}"
         host: "{{ .Values.global.DB_HOST }}"
+        options: sslmode=require
         # -- Use a specific DB name for cacheservice
         dbname: cacheservice
         passwordPath: /etc/db/pass.txt
@@ -2410,22 +2447,16 @@ flyte:
             - authorization
             - flyte-authorization
             - x-user-token
+      # cloudcacheservice's sharedService and cacheService sections are derived from these settings
+      # (templates/cacheservice/configmap.yaml). A sharedService section here overrides the derived one.
       cacheservice:
         storage-prefix: cached_outputs
         metrics-scope: flyte
         profiler-port: 10254
         heartbeat-grace-period-multiplier: 3
         max-reservation-heartbeat: 30s
-      cache-server:
-        grpcPort: 8089
-        httpPort: 8080
-        grpcServerReflection: true
       otel:  # Ref: https://github.com/flyteorg/flyte/blob/master/flytestdlib/otelutils/config.go
         type: noop
-      private:
-        app:
-          cacheProviderConfig:
-            kind: bypass
     sharedService:
       connectPort: 8089
       httpPort: 8088
