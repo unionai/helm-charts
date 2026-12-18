@@ -42,34 +42,65 @@ radar[_:].*|.+:radar_storage:.*
 {{- regexReplaceAll "[?#].*$" $url "" }}
 {{- end -}}
 
-{{- /* One line per remote_write that would ship Radar's metrics: "<values path>[i] <url>".
-       Nothing with Radar off: no Radar series exist then. */ -}}
+{{- /* One line per remote_write that would ship Radar's metrics: "<where> <url>". It reads the
+       rendered configs, so every way a queue gets there counts (prometheus.server.remoteWrite,
+       serverFiles["prometheus.yml"].remote_write, extraScrapeConfigs, kube-prometheus-stack's
+       remoteWrite, additionalRemoteWrite, additionalConfig and additionalConfigString), also through
+       tpl: the chart's own prometheus ConfigMap (configmap.yaml, which adds the drop), or the upstream
+       prometheus ConfigMap when prometheus.server.configMapOverrideName is emptied, and
+       kube-prometheus-stack's Prometheus. Nothing with Radar off: no Radar series exist then. */ -}}
 {{- define "dataplane.radarMetrics.leaks" -}}
 {{- if (.Values.radar | default dict).enabled }}
 {{- $mon := .Values.monitoring | default dict }}
 {{- if and $mon.enabled (dig "prometheus" "enabled" true $mon) }}
-{{- range $field := list "remoteWrite" "additionalRemoteWrite" }}
-{{- $kpQueues := dig "prometheus" "prometheusSpec" $field list $mon }}
-{{- if not (kindIs "slice" $kpQueues) }}{{ $kpQueues = list }}{{ end }}
-{{- range $i, $rw := $kpQueues }}
+{{- range $doc := regexSplit "(?m)^---\\s*$" (include "dataplane.radarMetrics.subchart" (list $ "monitoring" "prometheus/prometheus.yaml")) -1 }}
+{{- $obj := fromYaml $doc }}
+{{- if has (toString $obj.kind) (list "Prometheus" "PrometheusAgent") }}
+{{- $queues := dig "spec" "remoteWrite" list $obj }}
+{{- if not (kindIs "slice" $queues) }}{{ $queues = list }}{{ end }}
+{{- range $i, $rw := $queues }}
 {{- if not (kindIs "map" $rw) }}{{ $rw = dict }}{{ end }}
 {{- if not (include "dataplane.radarMetrics.hasDrop" (dict "rules" (get $rw "writeRelabelConfigs") "key" "sourceLabels")) }}
-- monitoring.prometheus.prometheusSpec.{{ $field }}[{{ $i }}] {{ include "dataplane.radarMetrics.safeUrl" (get $rw "url") }}
+- kube-prometheus-stack {{ $obj.kind }} {{ dig "metadata" "name" "" $obj }} spec.remoteWrite[{{ $i }}] {{ include "dataplane.radarMetrics.safeUrl" (get $rw "url") }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- $prom := .Values.prometheus | default dict }}
-{{- $server := $prom.server | default dict }}
-{{- if and $prom.enabled (not $server.configMapOverrideName) }}
-{{- $queues := $server.remoteWrite }}
+{{- if $prom.enabled }}
+{{- $rendered := "" }}
+{{- if ($prom.server | default dict).configMapOverrideName }}
+{{- $rendered = include (print $.Template.BasePath "/prometheus/configmap.yaml") $ }}
+{{- else }}
+{{- $rendered = include "dataplane.radarMetrics.subchart" (list $ "prometheus" "cm.yaml") }}
+{{- end }}
+{{- range $doc := regexSplit "(?m)^---\\s*$" $rendered -1 }}
+{{- $cm := fromYaml $doc }}
+{{- with get ($cm.data | default dict) "prometheus.yml" }}
+{{- $config := fromYaml (toString .) }}
+{{- $queues := get $config "remote_write" }}
 {{- if not (kindIs "slice" $queues) }}{{ $queues = list }}{{ end }}
 {{- range $i, $rw := $queues }}
 {{- if not (kindIs "map" $rw) }}{{ $rw = dict }}{{ end }}
 {{- if not (include "dataplane.radarMetrics.hasDrop" (dict "rules" (get $rw "write_relabel_configs") "key" "source_labels")) }}
-- prometheus.server.remoteWrite[{{ $i }}] {{ include "dataplane.radarMetrics.safeUrl" (get $rw "url") }}
+- ConfigMap {{ dig "metadata" "name" "" $cm }} prometheus.yml remote_write[{{ $i }}] {{ include "dataplane.radarMetrics.safeUrl" (get $rw "url") }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- /* A subchart's template rendered as the subchart renders it: (list <root> <alias> <path under
+       its templates>), with the subchart's values. Only what the template writes from its values
+       is read; its labels may differ from the real render, as .Chart is not the subchart's. */ -}}
+{{- define "dataplane.radarMetrics.subchart" -}}
+{{- $root := index . 0 }}
+{{- $alias := index . 1 }}
+{{- $base := printf "%s/charts/%s/templates" (dir $root.Template.BasePath) $alias }}
+{{- $name := printf "%s/%s" $base (index . 2) }}
+{{- $ctx := dict "Values" (get $root.Values $alias) "Release" $root.Release "Chart" (dict "Name" $alias "Version" "" "AppVersion" "") "Capabilities" $root.Capabilities "Template" (dict "BasePath" $base "Name" $name) "Files" $root.Files }}
+{{- include $name $ctx }}
 {{- end -}}

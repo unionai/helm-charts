@@ -173,26 +173,26 @@ kp_old='{"url":"https://kp-old.example/push","writeRelabelConfigs":[{"sourceLabe
 notes "defaults" none
 notes "zero trust on, own queue (the chart adds the drop)" none --set zero_trust.enabled=true --set-json "prometheus.server.remoteWrite=[$own]"
 notes "kube-prometheus-stack off, queue set" none --set monitoring.enabled=false --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_own]"
-notes "kube-prometheus-stack queue without the drop" "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp.example/push" \
+notes "kube-prometheus-stack queue without the drop" "spec.remoteWrite[0] https://kp.example/push" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_own]"
 notes "kube-prometheus-stack queue with the drop" none \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_dropped]"
-notes "kube-prometheus-stack queue with only radar_.* dropped" "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp-old.example/push" \
+notes "kube-prometheus-stack queue with only radar_.* dropped" "spec.remoteWrite[0] https://kp-old.example/push" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_old]"
 notes "kube-prometheus-stack: one with, two without (one keeps radar_)" "$(printf '%s\n%s' \
-  "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp.example/push" \
-  "monitoring.prometheus.prometheusSpec.remoteWrite[2] https://kp-keep.example/push")" \
+  "spec.remoteWrite[0] https://kp.example/push" \
+  "spec.remoteWrite[2] https://kp-keep.example/push")" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_own,$kp_dropped,$kp_keep]"
 # Of those three, the queue that has the drop is not named.
 if grep -qF "kp-dropped.example" "$tmp/notes"; then
   echo "FAIL [notes]: a queue with the drop is named"; failures=$((failures + 1))
 fi
-notes "emptied override, own queue without the drop" "prometheus.server.remoteWrite[0] https://amp.example/api/v1/remote_write" \
+notes "emptied override, own queue without the drop" "prometheus.yml remote_write[0] https://amp.example/api/v1/remote_write" \
   --set "$kps" --set-json "prometheus.server.remoteWrite=[$own]"
 notes "emptied override, own queue with the drop" none --set "$kps" --set-json "prometheus.server.remoteWrite=[$own_dropped]"
 notes "emptied override, no queues" none --set "$kps"
 # kube-prometheus-stack appends additionalRemoteWrite to remoteWrite: checked the same way.
-notes "kube-prometheus-stack additionalRemoteWrite without the drop" "monitoring.prometheus.prometheusSpec.additionalRemoteWrite[0] https://kp.example/push" \
+notes "kube-prometheus-stack additionalRemoteWrite without the drop" "spec.remoteWrite[0] https://kp.example/push" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.additionalRemoteWrite=[$kp_own]"
 notes "kube-prometheus-stack additionalRemoteWrite with the drop" none \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.additionalRemoteWrite=[$kp_dropped]"
@@ -202,13 +202,13 @@ rename_kp='{"sourceLabels":["__name__"],"regex":"(.*)","targetLabel":"__name__",
 rename_own='{"source_labels":["__name__"],"regex":"(.*)","target_label":"__name__","replacement":"x_${1}","action":"replace"}'
 kp_late='{"url":"https://kp-late.example/push","writeRelabelConfigs":['"$rename_kp"',{"sourceLabels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"drop"}]}'
 own_late='{"url":"https://amp-late.example/push","write_relabel_configs":['"$rename_own"',{"source_labels":["__name__"],"regex":"radar[_:].*|.+:radar_storage:.*","action":"drop"}]}'
-notes "kube-prometheus-stack queue with the drop after a rename" "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp-late.example/push" \
+notes "kube-prometheus-stack queue with the drop after a rename" "spec.remoteWrite[0] https://kp-late.example/push" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_late]"
-notes "emptied override, own queue with the drop after a rename" "prometheus.server.remoteWrite[0] https://amp-late.example/push" \
+notes "emptied override, own queue with the drop after a rename" "prometheus.yml remote_write[0] https://amp-late.example/push" \
   --set "$kps" --set-json "prometheus.server.remoteWrite=[$own_late]"
 notes "both at once" "$(printf '%s\n%s' \
-  "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp.example/push" \
-  "prometheus.server.remoteWrite[0] https://amp.example/api/v1/remote_write")" \
+  "spec.remoteWrite[0] https://kp.example/push" \
+  "prometheus.yml remote_write[0] https://amp.example/api/v1/remote_write")" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_own]" \
   --set "$kps" --set-json "prometheus.server.remoteWrite=[$own]"
 
@@ -221,13 +221,51 @@ notes "Radar off, emptied override, own queue without the drop" none --set radar
 # A queue's URL is named without the user, password or query it may carry (in NOTES and in the
 # ConfigMap, which anyone who reads ConfigMaps in the namespace sees).
 kp_creds='{"url":"https://scrape-user:not-a-real-password@kp-creds.example/push?token=not-a-real-token"}'
-notes "kube-prometheus-stack queue with credentials in the URL" "monitoring.prometheus.prometheusSpec.remoteWrite[0] https://kp-creds.example/push" \
+notes "kube-prometheus-stack queue with credentials in the URL" "spec.remoteWrite[0] https://kp-creds.example/push" \
   --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.remoteWrite=[$kp_creds]"
 for f in "$tmp/notes" "$tmp/warning"; do
   for secret in scrape-user not-a-real-password not-a-real-token; do
     if grep -qF -- "$secret" "$f"; then echo "FAIL [credentials]: $(basename "$f") holds '$secret'"; failures=$((failures + 1)); fi
   done
 done
+
+# Copilot on f2924ae7: every way a queue reaches a rendered Prometheus config counts. The chart's
+# ConfigMap adds the drop to serverFiles["prometheus.yml"].remote_write too, and the warning reads
+# the rendered configs, so a source the chart cannot change is named however it gets there.
+cat > "$tmp/sf.yaml" <<'YAML'
+prometheus:
+  serverFiles:
+    prometheus.yml:
+      remote_write:
+        - url: https://sf.example/push
+YAML
+cat > "$tmp/extra.yaml" <<'YAML'
+prometheus:
+  extraScrapeConfigs: |
+    remote_write:
+      - url: https://extra.example/push
+YAML
+cat > "$tmp/kptpl.yaml" <<'YAML'
+monitoring:
+  enabled: true
+  prometheus:
+    prometheusSpec:
+      remoteWrite:
+        - url: '{{ "https://kp-tpl.example/push" }}'
+YAML
+check "zero trust off, serverFiles queue" 1 --set zero_trust.enabled=false -f "$tmp/sf.yaml"
+check "zero trust off, serverFiles queue, Radar's drop kept once" 1 --set zero_trust.enabled=false -f "$tmp/sf.yaml" \
+  --set-json 'prometheus.serverFiles.prometheus\.yml.remote_write[0].write_relabel_configs=[]'
+# Each row: name, the text the warning names ("none" for no warning), helm args.
+notes "serverFiles queue (the chart adds the drop)" none --set zero_trust.enabled=false -f "$tmp/sf.yaml"
+notes "emptied override, serverFiles queue" "prometheus.yml remote_write[0] https://sf.example/push" --set "$kps" -f "$tmp/sf.yaml"
+notes "extraScrapeConfigs queue" "prometheus.yml remote_write[0] https://extra.example/push" --set zero_trust.enabled=false -f "$tmp/extra.yaml"
+notes "emptied override, extraScrapeConfigs queue" "prometheus.yml remote_write[0] https://extra.example/push" --set "$kps" -f "$tmp/extra.yaml"
+notes "kube-prometheus-stack queue whose URL is a template" "spec.remoteWrite[0] https://kp-tpl.example/push" -f "$tmp/kptpl.yaml"
+notes "kube-prometheus-stack additionalConfig queue" "spec.remoteWrite[0] https://kp-ac.example/push" --set monitoring.enabled=true \
+  --set-json 'monitoring.prometheus.prometheusSpec.additionalConfig={"remoteWrite":[{"url":"https://kp-ac.example/push"}]}'
+notes "kube-prometheus-stack additionalConfigString queue" "spec.remoteWrite[0] https://kp-acs.example/push" --set monitoring.enabled=true \
+  --set-string 'monitoring.prometheus.prometheusSpec.additionalConfigString=remoteWrite: [{url: "https://kp-acs.example/push"}]'
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)"

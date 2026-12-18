@@ -1143,5 +1143,36 @@ else
   echo "FAIL: should render the radar ConfigMap with every own key on"; cat "$tmp/err"; failures=$((failures + 1))
 fi
 
+# Copilot on f2924ae7: variables the services read directly (radar.directEnv) cannot be set in the
+# loader pods' env or the chart-wide env, in any case; the entries the chart sets itself render.
+unsigned=RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL
+env_rows=(
+  "--set-json proxy.podEnv=[{\"name\":\"$unsigned\",\"value\":\"2099-01-01T00:00:00Z\"}]|container operator-proxy sets the environment variable $unsigned"
+  "--set additionalPodEnvVars.$unsigned=2099-01-01T00:00:00Z|sets the environment variable $unsigned"
+  "--set additionalPodEnvVars.radar_signing_accept_unsigned_until=2099|sets the environment variable radar_signing_accept_unsigned_until"
+  "--set additionalPodEnvVars.POD_NAMESPACE=union|sets the environment variable POD_NAMESPACE"
+  "--set-json proxy.podEnv=[{\"name\":\"POD_NAME\",\"value\":\"x\"}]|sets the environment variable POD_NAME"
+  "--set additionalPodEnvVars.CLUSTER_NAME=other|sets the environment variable CLUSTER_NAME"
+  "--set additionalPodEnvVars.TUNNEL_TOKEN_FILE=/tmp/t|sets the environment variable TUNNEL_TOKEN_FILE"
+  "--set additionalPodEnvVars.KUBERNETES_SERVICE_HOST=10.0.0.1|sets the environment variable KUBERNETES_SERVICE_HOST"
+  "--set additionalPodEnvVars.KUBERNETES_SERVICE_PORT=443|sets the environment variable KUBERNETES_SERVICE_PORT"
+)
+for row in "${env_rows[@]}"; do
+  # shellcheck disable=SC2086
+  must_fail "${row#*|}" -f "$tmp/secure.yaml" ${row%%|*}
+done
+must_render -f "$tmp/secure.yaml" --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z
+expect proxydeploy "name: $unsigned"
+must_render -f "$tmp/secure.yaml" --set additionalPodEnvVars.SOME_SETTING=1
+must_render --set radar.enabled=false --set additionalPodEnvVars.KUBERNETES_SERVICE_HOST=10.0.0.1
+
+# Copilot on f2924ae7: radar.loadedLeaves renders the loaders' ConfigMaps with the real values (only
+# Radar's own sections left out), so a template in the values reads radar.enabled as it is.
+printf 'storage:\n  enableMultiContainer: '"'"'{{ .Values.radar.enabled }}'"'"'\n' >"$tmp/mc.yaml"
+must_render -f "$tmp/secure.yaml" -f "$tmp/mc.yaml"
+printf 'config:\n  configOverrides:\n    proxy:\n      smConfig:\n        enabled: '"'"'{{ .Values.radar.enabled }}'"'"'\n' >"$tmp/sm.yaml"
+must_render -f "$tmp/agent-base.yaml" --set radar.agent.model.provider=anthropic -f "$tmp/sm.yaml"
+expect proxyconfig "modelFromSecret: true"
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

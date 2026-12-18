@@ -436,17 +436,17 @@ true
 {{/*
 The values a ConfigMap's files give a key, in any key case, as JSON (null where a parent or the
 value is not what the loader can read). Takes (list <root> <ConfigMap name> <key in lower case>).
-It renders the ConfigMap's template with radar.enabled off, so no Radar helper (this one's
-callers among them) runs inside it; Radar adds no setting these helpers read.
+It renders the ConfigMap's template with the real values and radarInspect set in the context
+(not in the values, so no setting can set it), which leaves out only the sections Radar writes
+there (proxy.radar, dataproxy.radar): no Radar helper (this one's callers among them) runs inside
+it, and a template in the values sees what it sees in the real render.
 */}}
 {{- define "radar.loadedLeaves" -}}
 {{- $root := index . 0 }}
 {{- $name := index . 1 }}
 {{- $keys := splitList "." (index . 2) }}
 {{- $file := get (dict "union-operator" "operator/configmap.yaml" "union-clusterresourcesync-config" "clusterresourcesync/configmap.yaml") $name }}
-{{- $values := deepCopy $root.Values }}
-{{- $_ := set $values.radar "enabled" false }}
-{{- $ctx := dict "Values" $values "Release" $root.Release "Chart" $root.Chart "Capabilities" $root.Capabilities "Template" $root.Template "Files" $root.Files }}
+{{- $ctx := dict "Values" $root.Values "Release" $root.Release "Chart" $root.Chart "Capabilities" $root.Capabilities "Template" $root.Template "Files" $root.Files "radarInspect" true }}
 {{- $out := list }}
 {{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $root.Template.BasePath "/" $file) $ctx) -1 }}
 {{- $cm := fromYaml $doc }}
@@ -498,6 +498,46 @@ whichever file the loader reads last). Takes radar.loadedLeaves' (list <root> <C
 {{- end -}}
 
 {{/*
+Environment variables the operator, its proxy, the dataproxy and Radar's runtime read directly
+(os.Getenv, not through a config file the guards check), each with the one entry the chart sets
+for it ("" when the chart never sets it), as JSON. In unionai/cloud:
+RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL radar/seal/seal.go:87 (accepts unsigned calls until then);
+POD_NAMESPACE operator/cmd/root.go:320,1031, operator/dataproxy/reverse_proxy.go:473,
+log_service.go:1504, spark_history_handler.go:24, operator/support/run.go:174;
+POD_NAME operator/dataproxy/radar_service.go:212; CLUSTER_NAME dataproxy/service/hooks.go:475;
+TUNNEL_TOKEN_FILE operator/cmd/tunnel.go:25; KUBERNETES_SERVICE_HOST and _PORT
+operator/dataproxy/radar_job_netcheck.go:324 and client-go's in-cluster config.
+*/}}
+{{- define "radar.directEnv" -}}
+{{- $unsigned := dict }}
+{{- with .Values.radar.signing.acceptUnsignedUntil }}{{ $unsigned = dict "name" "RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL" "value" (toString .) }}{{ end }}
+{{- dict
+      "RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL" $unsigned
+      "POD_NAMESPACE" (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace")))
+      "POD_NAME" (dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name")))
+      "CLUSTER_NAME" (dict "name" "CLUSTER_NAME" "valueFrom" (dict "secretKeyRef" (dict "name" "operator-cluster-name" "key" "cluster_name")))
+      "TUNNEL_TOKEN_FILE" dict
+      "KUBERNETES_SERVICE_HOST" dict
+      "KUBERNETES_SERVICE_PORT" dict
+    | toJson }}
+{{- end -}}
+
+{{/*
+"true" unless the env entry (list <root> <entry>) names, in any case, a variable of radar.directEnv
+and is not the entry the chart sets for it.
+*/}}
+{{- define "radar.directEnvAllowed" -}}
+{{- $e := index . 1 }}
+{{- $direct := include "radar.directEnv" (index . 0) | fromJson }}
+{{- $name := upper (toString $e.name) }}
+{{- if not (hasKey $direct $name) -}}
+true
+{{- else if and (get $direct $name) (eq (toJson $e) (toJson (get $direct $name))) -}}
+true
+{{- end }}
+{{- end -}}
+
+{{/*
 Environment variables that a config loader would read as config keys, as JSON
 [[<where>, <name>], ...]. flytestdlib binds each config key to the variable named by the key in
 upper case with "-" as "_" and the dots kept (flyte/flytestdlib/config/viper/viper.go:117, then
@@ -510,6 +550,8 @@ variables Radar's runtime and agent get (radar.additionalEnv). envFrom there cou
 name "envFrom": the guards cannot see the names it brings. No chart value renders envFrom in these
 Deployments, but additionalPodSpec reaches the whole pod spec of most of them (its containers or
 initContainers would replace the chart's), so the rendered pods are read, not the values.
+Variables the services read directly (radar.directEnv) count too, as [<where>, <name>, "direct"],
+unless the entry is the one the chart sets.
 */}}
 {{- define "radar.configEnv" -}}
 {{- $found := list }}
@@ -521,9 +563,12 @@ initContainers would replace the chart's), so the rendered pods are read, not th
 {{- if $c.envFrom }}
 {{- $found = append $found (list (printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name) "envFrom") }}
 {{- end }}
+{{- $where := printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name }}
 {{- range $e := $c.env | default list }}
 {{- if contains "." (toString $e.name) }}
-{{- $found = append $found (list (printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name) $e.name) }}
+{{- $found = append $found (list $where $e.name) }}
+{{- else if not (include "radar.directEnvAllowed" (list $ $e)) }}
+{{- $found = append $found (list $where $e.name "direct") }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -532,6 +577,8 @@ initContainers would replace the chart's), so the rendered pods are read, not th
 {{- range $e := include "radar.additionalEnv" $ | fromYamlArray }}
 {{- if contains "." (toString $e.name) }}
 {{- $found = append $found (list "Radar's runtime and agent (additionalPodEnvVars)" $e.name) }}
+{{- else if not (include "radar.directEnvAllowed" (list $ $e)) }}
+{{- $found = append $found (list "Radar's runtime and agent (additionalPodEnvVars)" $e.name "direct") }}
 {{- end }}
 {{- end }}
 {{- toJson $found }}
@@ -802,6 +849,9 @@ for (unionai/cloud radar/README.md, Security).
 {{- end }}
 {{- with include "radar.configEnv" . | fromJsonArray }}
 {{- $e := first . }}
+{{- if eq (len $e) 3 }}
+{{- fail (printf "radar: %s sets the environment variable %s, which the service reads directly (it is not in a config file the guards check). Remove it: the chart sets it where it is needed, from the values the guards check (radar.signing.acceptUnsignedUntil for RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL)" (index $e 0) (index $e 1)) }}
+{{- end }}
 {{- if eq (index $e 1) "envFrom" }}
 {{- fail (printf "radar: %s takes environment variables from envFrom, whose names Radar's guards cannot check (flytestdlib reads a dotted name such as RADAR.FIX.ENABLED as a config key). Set them with env, or leave radar.enabled off" (index $e 0)) }}
 {{- end }}

@@ -167,7 +167,8 @@ data:
         {{- tpl (toYaml .Values.config.operator.apiKey) $ | nindent 8 }}
       {{- end }}
   {{- $proxyConfig := include "operator.proxyConfig" . }}
-  {{- if .Values.radar.enabled }}
+  {{- /* radarInspect: radar.loadedLeaves renders this file without Radar's own sections. */}}
+  {{- if and .Values.radar.enabled (not $.radarInspect) }}
   {{- /* Radar's settings for the operator proxy (templates/radar/_radar.tpl). */}}
   {{- $merged := $proxyConfig | fromYaml | default dict }}
   {{- $_ := set $merged "radar" (include "radar.proxyConfig" . | fromYaml) }}
@@ -182,7 +183,7 @@ data:
       clusterSelector:
         type: local
       secureTunnelTenantURLPattern: "http://{{ include "union-operator.fullname" . }}-proxy:8080"
-    {{- if .Values.radar.enabled }}
+    {{- if and .Values.radar.enabled (not $.radarInspect) }}
       # Serve this cluster's Radar issues to zero-trust callers.
       radar:
         {{- include "radar.dataproxyConfig" . | nindent 8 }}

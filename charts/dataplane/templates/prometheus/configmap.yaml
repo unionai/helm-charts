@@ -95,6 +95,17 @@ data:
 {{- range $rw := $remoteWrites }}
 {{- $_ := set $rw "write_relabel_configs" (prepend ($rw.write_relabel_configs | default list) $radarDrop) }}
 {{- end }}
+{{- /* The queues of serverFiles["prometheus.yml"].remote_write, which the file below gives as they
+       are, get the drop too. Queues this file cannot see (extraScrapeConfigs) are named by the
+       warning, which reads the rendered file (dataplane.radarMetrics.leaks). */ -}}
+{{- if and (kindIs "map" $value) (kindIs "slice" (get $value "remote_write")) }}
+{{- $value = deepCopy $value }}
+{{- range $rw := get $value "remote_write" }}
+{{- if kindIs "map" $rw }}
+{{- $_ := set $rw "write_relabel_configs" (prepend ((get $rw "write_relabel_configs") | default list) $radarDrop) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if $remoteWrites }}
     remote_write:
