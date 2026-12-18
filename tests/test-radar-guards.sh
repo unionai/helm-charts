@@ -348,7 +348,7 @@ must_fail "$single" --set radar.enabled=true -f "$tmp/ns-tight.yaml" --namespace
 must_fail "$single" --set radar.enabled=true --namespace union-production
 must_fail "$single" --set radar.enabled=true -f "$tmp/ns-template.yaml" --set proxy.secretManager.namespace=union-secrets
 must_fail "$single" --set radar.enabled=true --set proxy.secretManager.namespace=union-secrets
-must_render --set radar.enabled=true -f "$tmp/ns-prefix.yaml" --namespace union-production --set proxy.secretManager.namespace=union-secrets
+must_render --set radar.enabled=true -f "$tmp/ns-prefix.yaml" --namespace union-production --set proxy.secretManager.namespace=union-secrets --set clusterresourcesync.enabled=true
 must_fail "$single" --set radar.enabled=true -f "$tmp/ns-project.yaml" --namespace union-production
 # The message names the template and the namespace it can produce.
 must_fail "(unset, the loader's default) {{ project }}-{{ domain }} puts a project's tasks in union-production" --set radar.enabled=true --namespace union-production
@@ -430,9 +430,14 @@ fl|union|$lwoff $prop|config:\n  core:\n    webhook:\n      embeddedSecretManage
 fl|union|$podwh|config:\n  core:\n    webhook:\n      embeddedSecretManagerConfig:\n        k8sConfig: null\n|ConfigMap union-pod-webhook-config: $whstore
 safe|union-production||config:\n  configOverrides:\n    operator:\n      org: null\n|ConfigMap union-operator: operator.org.namespacetemplate $sectiontpl
 safe|union-production||config:\n  configOverrides:\n    operator:\n      org:\n        namespaceTemplate: null\n|config-overrides.yaml: operator.org.namespaceTemplate {{ project }}-{{ domain }} puts
-safe|union-production|$prop|config:\n  core:\n    namespace_config:\n      namespace_mapping: null\n|ConfigMap flyte-propeller-config: namespace_config.namespace_mapping.template $sectiontpl
-safe|union-production|$crs|clusterresourcesync:\n  config:\n    namespace_mapping: null\n|ConfigMap union-clusterresourcesync-config: namespace_mapping.template $sectiontpl
+safe|union-production|$crs|clusterresourcesync:\n  config:\n    namespace_mapping: null\n|union-clusterresourcesync-config: namespace_mapping.template $sectiontpl
 ROWS
+# Review fix9 SHOULD 1: the operator proxy reads namespace_mapping from the union-operator files
+# and, when clusterresourcesync is on (then mounted), its ConfigMap. Without it the proxy's default
+# counts; with it a safe template there renders.
+must_fail "ConfigMap union-operator: namespace_mapping.template $sectiontpl" \
+  -f "$tmp/secure.yaml" -f "$tmp/safe.yaml" --namespace union-production --set clusterresourcesync.enabled=false
+must_render -f "$tmp/secure.yaml" -f "$tmp/safe.yaml" --namespace union-production $crs
 # Without a template the operator's own default counts (no values path needed).
 must_fail "ConfigMap union-operator: operator.org.namespacetemplate $sectiontpl" --set radar.enabled=true --namespace union-production
 # The same values with each section set render.
@@ -459,7 +464,7 @@ leaseworker:
 YAML
 must_fail "leaseworker.namespace-template {{ project }}-{{ domain }} puts a project's tasks in union-system" \
   --set radar.enabled=true -f "$tmp/lw-null.yaml" --namespace union-system
-must_render --set radar.enabled=true -f "$tmp/lw-null.yaml" --set leaseworker.enabled=false --namespace union-system
+must_render --set radar.enabled=true -f "$tmp/lw-null.yaml" --set leaseworker.enabled=false --namespace union-system $crs
 cat > "$tmp/lw-prefix.yaml" <<'YAML'
 leaseworker:
   config:

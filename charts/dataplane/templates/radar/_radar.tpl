@@ -329,34 +329,40 @@ true
 {{- end -}}
 
 {{/*
-The config sections each loader reads for task placement and secret stores, by ConfigMap, with
-the key in lower case. Without a string there the loader uses its default: {{ project }}-{{ domain }}
-for templates (unionai/cloud operator/pkg/config/config.go:224, leaseworker/config/config.go:164,
-flyteadmin namespace_mapping), and for secretStores the webhook's flyte (flyteplugins
-pluginmachinery/secret/config DefaultSecretsNamespace). The proxy's own default is "", with which
-its k8s store cannot write, so checking flyte for it only refuses more.
+The loaders and the config sections each reads for task placement and secret stores, with the key
+in lower case. A loader reads the files of all its ConfigMaps that render (each is mounted exactly
+when it renders, Radar refusing singleNamespace); it counts when its first ConfigMap renders.
+Without a string there the loader uses its default: {{ project }}-{{ domain }} for templates
+(unionai/cloud operator/pkg/config/config.go:224, leaseworker/config/config.go:164, flyteadmin
+namespace_mapping, which the proxy reads: operator/dataproxy/agent_handler.go:303), and for
+secretStores the webhook's flyte (flyteplugins pluginmachinery/secret/config
+DefaultSecretsNamespace). The proxy's own store default is "", with which its k8s store cannot
+write, so checking flyte for it only refuses more. Propeller and the webhook read no namespace
+template; the propeller ConfigMap is here for the webhook's store.
 */}}
-{{- define "radar.loaderSections" -}}
-union-operator:
-  - {kind: templates, key: operator.org.namespacetemplate}
-  - {kind: secretStores, key: proxy.smconfig.k8sconfig.namespace}
-leaseworker:
-  - {kind: templates, key: leaseworker.namespace-template}
-  - {kind: secretStores, key: webhook.embeddedsecretmanagerconfig.k8sconfig.namespace}
-flyte-propeller-config:
-  - {kind: templates, key: namespace_config.namespace_mapping.template}
-  - {kind: secretStores, key: webhook.embeddedsecretmanagerconfig.k8sconfig.namespace}
-union-pod-webhook-config:
-  - {kind: secretStores, key: webhook.embeddedsecretmanagerconfig.k8sconfig.namespace}
-union-clusterresourcesync-config:
-  - {kind: templates, key: namespace_mapping.template}
+{{- define "radar.loaders" -}}
+- configMaps: [union-operator]
+  templates: [operator.org.namespacetemplate]
+  secretStores: [proxy.smconfig.k8sconfig.namespace]
+- configMaps: [union-operator, union-clusterresourcesync-config]
+  templates: [namespace_mapping.template]
+- configMaps: [leaseworker]
+  templates: [leaseworker.namespace-template]
+  secretStores: [webhook.embeddedsecretmanagerconfig.k8sconfig.namespace]
+- configMaps: [flyte-propeller-config]
+  secretStores: [webhook.embeddedsecretmanagerconfig.k8sconfig.namespace]
+- configMaps: [union-pod-webhook-config]
+  secretStores: [webhook.embeddedsecretmanagerconfig.k8sconfig.namespace]
+- configMaps: [union-clusterresourcesync-config]
+  templates: [namespace_mapping.template]
 {{- end -}}
 
 {{/*
 Where (list <node> <keys>) leads, matching each key in any case: "string" when it reaches a
 string, "broken" when a key on the way is present but not a map or the last one not a string
-(null, for example, which can replace the whole section when the files merge), "" when a key is
-missing. Several spellings of one key give each result once.
+(null, for example), "" when a key is missing. A broken path counts as the default although the
+loader may keep another file's map (a later null does not replace a map; one in the first file
+that sets the key does), so the rule refuses more, never less. Several spellings of one key give each result once.
 */}}
 {{- define "radar.pathState" -}}
 {{- $node := index . 0 }}
@@ -402,6 +408,7 @@ Radar's bucket must also stay out of those.
 */}}
 {{- define "radar.loadedConfig" -}}
 {{- $found := dict "templates" list "buckets" list "secretStores" list }}
+{{- $filesBy := dict }}
 {{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" "webhook/configmap.yaml" }}
 {{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
 {{- $cm := fromYaml $doc }}
@@ -425,16 +432,30 @@ Radar's bucket must also stay out of those.
 {{- with $in.secretStores }}{{ $_ := set $found "secretStores" (concat $found.secretStores .) }}{{ end }}
 {{- end }}
 {{- end }}
-{{- /* A section its loader reads that no file of the ConfigMap sets to a string, or that a file
-       breaks (the key or a parent of it null or not a map): the loader may use its default,
-       recorded as "". */}}
-{{- range $section := get (include "radar.loaderSections" $ | fromYaml) $cm.metadata.name | default list }}
+{{- $_ := set $filesBy $cm.metadata.name $files }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* A section its loader reads that no file of its ConfigMaps sets to a string, or that a file
+       breaks: the loader may use its default, recorded as "". */}}
+{{- range $loader := include "radar.loaders" $ | fromYamlArray }}
+{{- if hasKey $filesBy (first $loader.configMaps) }}
+{{- $files := list }}
+{{- $names := list }}
+{{- range $name := $loader.configMaps }}
+{{- if hasKey $filesBy $name }}
+{{- $files = concat $files (get $filesBy $name) }}
+{{- $names = append $names $name }}
+{{- end }}
+{{- end }}
+{{- range $kind := list "templates" "secretStores" }}
+{{- range $key := get $loader $kind | default list }}
 {{- $states := "" }}
 {{- range $f := $files }}
-{{- $states = print $states (include "radar.pathState" (list $f (splitList "." $section.key))) }}
+{{- $states = print $states (include "radar.pathState" (list $f (splitList "." $key))) }}
 {{- end }}
 {{- if or (not (contains "string" $states)) (contains "broken" $states) }}
-{{- $_ := set $found $section.kind (append (get $found $section.kind) (list (printf "ConfigMap %s: %s (unset, the loader's default)" $cm.metadata.name $section.key) "")) }}
+{{- $_ := set $found $kind (append (get $found $kind) (list (printf "ConfigMap %s: %s (unset, the loader's default)" (join " + " $names) $key) "")) }}
 {{- end }}
 {{- end }}
 {{- end }}
