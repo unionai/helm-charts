@@ -79,9 +79,9 @@ broker, else readiness.
 {{- $paths := dict }}
 {{- range $mounts }}
 {{- $_ := include "nodeAgent.bool" (dict "value" .readOnly "key" (printf "readOnly of the union-node-agent mount %s" .name)) }}
-{{- $path := .mountPath | clean }}
+{{- $path := include "dataplane.runPath" .mountPath }}
 {{- if hasKey $paths $path }}
-{{- fail (printf "the union-node-agent mounts %s and %s both use %s. Kubernetes refuses a container with two mounts at one path: give them different paths." (get $paths $path) .name $path) }}
+{{- fail (printf "the union-node-agent mounts %s and %s both use %s (/var/run links to /run in most images). Kubernetes refuses a container with two mounts at one path: give them different paths." (get $paths $path) .name $path) }}
 {{- end }}
 {{- $_ := set $paths $path .name }}
 {{- end }}
@@ -93,16 +93,15 @@ Bidirectional, which propagates the token mount to the host. /var/run links to /
 most images, so both paths count.
 */}}
 {{- if $usesAPI }}
-{{- range $token := list "/var/run/secrets/kubernetes.io/serviceaccount" "/run/secrets/kubernetes.io/serviceaccount" }}
+{{- $token := "/var/run/secrets/kubernetes.io/serviceaccount" }}
 {{- range $mounts }}
-{{- if include "dataplane.pathWithin" (dict "path" .mountPath "dir" $token) }}
-{{- fail (printf "the union-node-agent mount %s (%s) is at or below the service account token path %s. Kubernetes does not add the token to a container that mounts that path, so the agent cannot call the API. Give %s a path outside %s." .name .mountPath $token .name $token) }}
-{{- else if include "dataplane.pathWithin" (dict "path" $token "dir" .mountPath) }}
+{{- if include "dataplane.mountWithin" (dict "path" .mountPath "dir" $token) }}
+{{- fail (printf "the union-node-agent mount %s (%s) is at or below the service account token path %s (or /run/secrets/kubernetes.io/serviceaccount, as /var/run links to /run). Kubernetes does not add the token to a container that mounts that path, so the agent cannot call the API. Give %s a path outside it." .name .mountPath $token .name) }}
+{{- else if include "dataplane.mountWithin" (dict "path" $token "dir" .mountPath) }}
 {{- if .readOnly }}
-{{- fail (printf "the union-node-agent mount %s (%s) is read-only and holds the service account token path %s. The container runtime cannot make the token mount point in a read-only mount. Make %s writable or give it a path that does not hold %s." .name .mountPath $token .name $token) }}
+{{- fail (printf "the union-node-agent mount %s (%s) is read-only and holds the service account token path %s. The container runtime cannot make the token mount point in a read-only mount. Make %s writable or give it a path that does not hold the token path." .name .mountPath $token .name) }}
 {{- else if eq (.mountPropagation | default "") "Bidirectional" }}
-{{- fail (printf "the union-node-agent mount %s (%s) is Bidirectional and holds the service account token path %s. The token mount would propagate to the host. Give %s a path that does not hold %s." .name .mountPath $token .name $token) }}
-{{- end }}
+{{- fail (printf "the union-node-agent mount %s (%s) is Bidirectional and holds the service account token path %s. The token mount would propagate to the host. Give %s a path that does not hold the token path." .name .mountPath $token .name) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -111,7 +110,7 @@ most images, so both paths count.
 {{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
 {{- range $inner := $mounts }}
 {{- $self := and (eq $inner.name $outer.name) (eq (clean $inner.mountPath) (clean $outer.mountPath)) }}
-{{- if and (not $self) (include "dataplane.pathWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
+{{- if and (not $self) (include "dataplane.mountWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
 {{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}
 {{- end }}
 {{- end }}

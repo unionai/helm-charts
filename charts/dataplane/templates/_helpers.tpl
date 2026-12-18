@@ -616,6 +616,21 @@ of the minimum pass. Other tags, such as a commit SHA, are not checked.
 {{- if or (eq $path $dir) (hasPrefix (printf "%s/" $dir) $path) }}true{{ end -}}
 {{- end -}}
 
+{{- /* The path, cleaned, with a leading /var/run read as /run. */}}
+{{- define "dataplane.runPath" -}}
+{{- $path := clean . -}}
+{{- ternary (printf "/run%s" (trimPrefix "/var/run" $path)) $path (or (eq $path "/var/run") (hasPrefix "/var/run/" $path)) -}}
+{{- end -}}
+
+{{- /*
+"true" when the container path .path is .dir or below it. Most images link /var/run to
+/run, so the two name one directory. Where a host path must really be below another,
+use dataplane.pathWithin, since the host may not have the link.
+*/}}
+{{- define "dataplane.mountWithin" -}}
+{{- include "dataplane.pathWithin" (dict "path" (include "dataplane.runPath" .path) "dir" (include "dataplane.runPath" .dir)) -}}
+{{- end -}}
+
 {{- /*
 A host directory mounted into a privileged pod must be absolute and not the node's
 root, which would hand the pod the whole node.

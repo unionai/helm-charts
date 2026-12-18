@@ -1294,6 +1294,27 @@ class NodeAgentTest(unittest.TestCase):
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/"}},
                 "uvolMountBroker.stateDir must be an absolute directory",
             ),
+            # /var/run links to /run in most images, so the two name one directory.
+            (
+                {
+                    "uvolMountBroker": {
+                        "enabled": True,
+                        "kubeletDir": "/run/kubelet",
+                        "stateDir": "/var/run/kubelet/uvol",
+                    }
+                },
+                "the union-uvol-broker mount /var/run/kubelet/uvol is inside its Bidirectional mount",
+            ),
+            (
+                {
+                    "uvolMountBroker": {
+                        "enabled": True,
+                        "kubeletDir": "/var/run/kubelet",
+                        "socketDir": "/run/kubelet/uvol",
+                    }
+                },
+                "the union-uvol-broker mount /run/kubelet/uvol is inside its Bidirectional mount",
+            ),
             # Its fixed mounts count too.
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc"}},
@@ -1618,6 +1639,47 @@ class NodeAgentTest(unittest.TestCase):
                 ),
                 "mount gpu-state (/var/lib/kubelet/gpu-state) is inside the Bidirectional mount",
             ),
+            # /var/run links to /run in most images, in either direction. The broker
+            # does not reuse its kubelet mount for a socket under the other name, since
+            # the host may not have the link, and the nesting check refuses it.
+            (
+                agent(
+                    "broker",
+                    uvolMountBroker={
+                        "enabled": False,
+                        "kubeletDir": "/var/run/kubelet",
+                        "socketDir": "/run/kubelet/uvol",
+                    },
+                ),
+                "mount uvol-sockets (/run/kubelet/uvol) is inside the Bidirectional mount kubelet-dir (/var/run/kubelet)",
+            ),
+            (
+                agent(
+                    "broker",
+                    uvolMountBroker={
+                        "enabled": False,
+                        "kubeletDir": "/run/kubelet",
+                        "socketDir": "/var/run/kubelet/uvol",
+                    },
+                ),
+                "mount uvol-sockets (/var/run/kubelet/uvol) is inside the Bidirectional mount kubelet-dir (/run/kubelet)",
+            ),
+            (
+                agent(
+                    "readiness",
+                    nodeobserver={
+                        "additionalVolumes": [
+                            {"name": "a", "hostPath": {"path": "/opt/a"}},
+                            {"name": "b", "hostPath": {"path": "/opt/b"}},
+                        ],
+                        "additionalVolumeMounts": [
+                            {"name": "a", "mountPath": "/var/run/x"},
+                            {"name": "b", "mountPath": "/run/x/"},
+                        ],
+                    },
+                ),
+                "the union-node-agent mounts a and b both use /run/x",
+            ),
             (
                 agent(
                     "broker",
@@ -1656,11 +1718,13 @@ class NodeAgentTest(unittest.TestCase):
                 },
             )
 
-        for token in (
-            "/var/run/secrets/kubernetes.io/serviceaccount",
+        token = "/var/run/secrets/kubernetes.io/serviceaccount"
+        for path in (
+            token,
             "/run/secrets/kubernetes.io/serviceaccount",
+            "/run//secrets/kubernetes.io/serviceaccount/",
         ):
-            for mount_path in (token, f"{token}/extra"):
+            for mount_path in (path, f"{path}/extra"):
                 with self.subTest(mount_path=mount_path):
                     self.assertIn(
                         f"the union-node-agent mount extra ({mount_path}) is at or below the "
@@ -1668,10 +1732,7 @@ class NodeAgentTest(unittest.TestCase):
                         render(readiness(mountPath=mount_path), success=False),
                     )
         # A parent mount is fine unless it is read-only or Bidirectional.
-        for parent, token in (
-            ("/var/run", "/var/run/secrets/kubernetes.io/serviceaccount"),
-            ("/run", "/run/secrets/kubernetes.io/serviceaccount"),
-        ):
+        for parent in ("/var/run", "/run", "/run/secrets", "/var/run/secrets"):
             for mount, expected in (
                 ({"readOnly": True}, "is read-only and holds"),
                 ({"mountPropagation": "Bidirectional"}, "is Bidirectional and holds"),
@@ -1682,7 +1743,7 @@ class NodeAgentTest(unittest.TestCase):
                         f"account token path {token}",
                         render(readiness(mountPath=parent, **mount), success=False),
                     )
-        for mount_path in ("/var/run", "/run", "/var", "/var/run/extra"):
+        for mount_path in ("/var/run", "/run", "/var", "/var/run/extra", "/runner/secrets"):
             with self.subTest(mount_path=mount_path):
                 self.assertIsNotNone(agent_pod(render(readiness(mountPath=mount_path))))
         # readOnly must be a YAML boolean: a quoted "false" is truthy, so it would read as
@@ -1696,7 +1757,6 @@ class NodeAgentTest(unittest.TestCase):
                 self.assertIn(
                     "readOnly of the union-node-agent mount extra must be a YAML boolean", stderr
                 )
-        token = "/var/run/secrets/kubernetes.io/serviceaccount"
         # The watcher alone calls the API too.
         state = f"{token}/gpu-state"
         values = {**WATCHER, "gpuFaultWatcher": {"config": {"stateDir": state}}}
