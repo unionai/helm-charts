@@ -4226,7 +4226,7 @@ radar:
     secretName: ""
   # -- Radar's own service account, with no Kubernetes token. Give it cloud IAM for Radar's bucket
   # only, e.g. eks.amazonaws.com/role-arn (IRSA) or iam.gke.io/gcp-service-account (Workload
-  # Identity). Required for fixes and pushes.
+  # Identity). Required for fixes and jobs.
   serviceAccount:
     create: false
     annotations: {}
@@ -4235,18 +4235,18 @@ radar:
   serviceAccountName: ""
   # -- The key Radar's objects are signed with, shared by the Radar runtime and the operator proxy,
   # so a task pod that can write the bucket cannot forge an approval, a decision or a change.
-  # Required for fixes, pushes and the agent. At least 32 bytes.
+  # Required for fixes, jobs and the agent. At least 32 bytes.
   signing:
     secretName: ""
     key: signing-key
     # -- RFC 3339 time until which objects written before the key was turned on are still read;
-    # Radar signs each on its next write. Needs storageContainer. Fixes and pushes stay off until
+    # Radar signs each on its next write. Needs storageContainer. Fixes and jobs stay off until
     # it passes and is unset.
     acceptUnsignedUntil: ""
   # -- The key the dataproxy signs who the caller is with, mounted in the operator proxy and, under
   # zero trust, the dataplane's own dataproxy. The proxy has no authorizer of its own: with this
   # key it serves a Radar request only for the RPC, org, project, domain and cluster the dataproxy
-  # authorized. Without it the proxy serves reads only: no feedback, instructions, fixes or pushes.
+  # authorized. Without it the proxy serves reads only: no feedback, instructions, fixes or jobs.
   # The proxy mounts it as optional: a missing secret leaves the proxy up and refusing Radar's calls.
   callerAuth:
     secretName: ""
@@ -4265,7 +4265,7 @@ radar:
   # caller in from (e.g. an ingress controller in another namespace: with ingress.enabled and no
   # chart ingress-nginx the render fails until from names it). Traffic through the tunnel is not
   # affected. On by default, so task pods and other pods of the release namespace cannot reach
-  # Radar's reads; required for fixes and pushes, and for Radar at all without callerAuth.
+  # Radar's reads; required for fixes and jobs, and for Radar at all without callerAuth.
   proxyNetworkPolicy:
     enabled: true
     # -- Extra NetworkPolicyPeers allowed to reach the proxy.
@@ -4281,17 +4281,17 @@ radar:
           matchLabels:
             app.kubernetes.io/name: prometheus
   # -- GCP and Azure only: the deny on Radar's bucket for every identity but Radar's and the
-  # operator proxy's is in place (radar/README.md, Radar's bucket, step 4). Fixes and pushes
+  # operator proxy's is in place (radar/README.md, Radar's bucket, step 4). Fixes and jobs
   # are refused there without it. The cloud comes from provider, else from the storage settings
   # (GCS, Azure, custom stow storage of kind google or azure, or the metadata prefix's scheme). AWS clusters get the deny from the radar module.
   storageDenyConfigured: false
   # -- A bucket for Radar's objects that user task roles cannot reach (the metadata bucket is
   # writable from tasks). Empty keeps them in the metadata bucket: fine for shadow mode. Required
-  # for fixes and pushes.
+  # for fixes and jobs.
   storageContainer: ""
   # -- The identity Radar calls the control plane as. With appId empty it uses the dataplane's
   # admin app (secrets.admin). Set appId to the cluster's Radar app, which can only view runs and
-  # tasks. Required for fixes, pushes and the agent.
+  # tasks. Required for fixes, jobs and the agent.
   auth:
     # -- Client id of the cluster's Radar app. Empty uses the dataplane's admin app.
     appId: ""

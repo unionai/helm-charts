@@ -217,7 +217,7 @@ true
 {{- end -}}
 
 {{/*
-Fails the render when Radar's settings are unsafe or inconsistent. Fixes and pushes act on objects
+Fails the render when Radar's settings are unsafe or inconsistent. Fixes and jobs act on objects
 other processes write and hold write credentials, so they need everything the security review asks
 for (unionai/cloud radar/README.md, Security).
 */}}
@@ -320,25 +320,25 @@ for (unionai/cloud radar/README.md, Security).
        step 4) is in place. */}}
 {{- $cloud := include "radar.cloud" . }}
 {{- if and (has $cloud (list "gcp" "azure")) (not .Values.radar.storageDenyConfigured) }}
-{{- fail (printf "radar: fixes and pushes are not available on %s yet: Radar's bucket has no deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" $cloud) }}
+{{- fail (printf "radar: fixes and jobs are not available on %s yet: Radar's bucket has no deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" $cloud) }}
 {{- end }}
 {{- if not .Values.radar.auth.appId }}
-{{- fail "radar: fixes and pushes need radar.auth.appId (the cluster's Radar app), not the operator's app" }}
+{{- fail "radar: fixes and jobs need radar.auth.appId (the cluster's Radar app), not the operator's app" }}
 {{- end }}
 {{- if not .Values.radar.signing.secretName }}
-{{- fail "radar: fixes and pushes need radar.signing.secretName, so a task pod cannot forge approvals" }}
+{{- fail "radar: fixes and jobs need radar.signing.secretName, so a task pod cannot forge approvals" }}
 {{- end }}
 {{- if .Values.radar.signing.acceptUnsignedUntil }}
-{{- fail "radar: fixes and pushes stay off while radar.signing.acceptUnsignedUntil keeps unsigned objects readable" }}
+{{- fail "radar: fixes and jobs stay off while radar.signing.acceptUnsignedUntil keeps unsigned objects readable" }}
 {{- end }}
 {{- if not .Values.radar.callerAuth.secretName }}
-{{- fail "radar: fixes and pushes need radar.callerAuth.secretName, so the operator proxy can check who the dataproxy says is calling" }}
+{{- fail "radar: fixes and jobs need radar.callerAuth.secretName, so the operator proxy can check who the dataproxy says is calling" }}
 {{- end }}
 {{- if not .Values.radar.storageContainer }}
-{{- fail "radar: fixes and pushes need radar.storageContainer, a bucket user task roles cannot reach" }}
+{{- fail "radar: fixes and jobs need radar.storageContainer, a bucket user task roles cannot reach" }}
 {{- end }}
 {{- if not .Values.radar.serviceAccount.create }}
-{{- fail "radar: fixes and pushes need radar.serviceAccount.create, so Radar does not run as the operator" }}
+{{- fail "radar: fixes and jobs need radar.serviceAccount.create, so Radar does not run as the operator" }}
 {{- end }}
 {{- $fix := dig "fix" dict $config }}
 {{- $runtimeCredentials := dig "writer" "useRuntimeCredentials" false $fix }}
@@ -351,7 +351,7 @@ for (unionai/cloud radar/README.md, Security).
 {{- fail "radar: fixes need radar.fixWriter.secretName, the development-only writer app (provisionctl create radarfixwriter)" }}
 {{- end }}
 {{- if not (include "radar.proxyNetworkPolicy.rendered" .) }}
-{{- fail "radar: fixes and pushes need radar.proxyNetworkPolicy.enabled, so only the operator proxy's own callers reach it" }}
+{{- fail "radar: fixes and jobs need radar.proxyNetworkPolicy.enabled, so only the operator proxy's own callers reach it" }}
 {{- end }}
 {{- end }}
 {{- if .Values.radar.agent.enabled }}

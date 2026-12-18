@@ -501,6 +501,11 @@ failures and waste into issues, and explains them in the Union console. The char
 union-operator chart in unionai/cloud, and `templates/radar/_radar.tpl` fails the render for any
 unsafe combination of settings.
 
+**Radar needs Union images that include it.** Use the first release that includes Radar, or
+later, for `image.union.tag` (the operator, operator proxy and Radar runtime) and for the
+`radar-agent` image. Older operators load their config in strict mode and refuse the `radar`
+sections this chart adds, so the operator and the operator proxy do not start.
+
 **Radar needs tasks in namespaces of their own.** The render fails with Radar on in
 single-namespace mode, the chart's default: tasks would run in the release namespace beside
 Radar's signing, caller and model keys and the operator proxy, and a task could read them. Set

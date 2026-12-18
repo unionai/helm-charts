@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the Radar guards in charts/dataplane/templates/radar/_radar.tpl: settings that turn fixes
-# or pushes on, in any spelling the runtime's case-insensitive config loader accepts, must fail
+# or jobs on, in any spelling the runtime's case-insensitive config loader accepts, must fail
 # the render unless every security requirement is met; the agent must fail without its signing
 # key, its view-only app or app serving; complete settings must render, and Radar renders nothing
 # when it is off. The agent's model guards (templates/radar/_agent.tpl): each provider renders with
