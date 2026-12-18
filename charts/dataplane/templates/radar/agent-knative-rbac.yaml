@@ -1,0 +1,53 @@
+{{- if and .Values.radar.enabled .Values.radar.agent.enabled (include "serving.useVendoredGateway" .) }}
+{{- /* The vendored Knative controllers write Knative objects only where the work-ns role is bound:
+       the work namespaces (templates/gateway/serviceaccounts.yaml, _rbac.tpl). Radar's agent is a
+       Knative Service in the release namespace, so the controller, the autoscaler and Kourier get
+       their work-ns rules here too, and nothing else: the controller's image digest reads are
+       narrowed to the agent's service account and the operator's pull secrets, so it cannot read
+       the other Secrets of this namespace (Radar's keys among them). Only with the agent on. */}}
+{{- $components := list
+      (list "controller" (include "knative.controller.serviceAccountName" .) (include "dataplane.rbac.slots.knative-controller" . | fromYaml))
+      (list "autoscaler" (include "knative.autoscaler.serviceAccountName" .) (include "dataplane.rbac.slots.knative-autoscaler" . | fromYaml))
+      (list "kourier" (include "knative.kourier.serviceAccountName" .) (include "dataplane.rbac.slots.knative-kourier" . | fromYaml)) }}
+{{- range $c := $components }}
+{{- $rules := list }}
+{{- range $rule := (get (index $c 2) "work-ns") | default list }}
+{{- if or (has "secrets" $rule.resources) (has "serviceaccounts" $rule.resources) }}
+{{- $rules = append $rules (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "verbs" (list "get") "resourceNames" (list "radar-agent")) }}
+{{- $secrets := list }}
+{{- range $.Values.operator.imagePullSecrets }}{{ $secrets = append $secrets .name }}{{ end }}
+{{- with $secrets }}
+{{- $rules = append $rules (dict "apiGroups" (list "") "resources" (list "secrets") "verbs" (list "get") "resourceNames" .) }}
+{{- end }}
+{{- else }}
+{{- $rules = append $rules $rule }}
+{{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-agent-knative-{{ index $c 0 }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "radar-agent.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml $rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-agent-knative-{{ index $c 0 }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "radar-agent.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-agent-knative-{{ index $c 0 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ index $c 1 }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

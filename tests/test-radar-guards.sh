@@ -392,6 +392,18 @@ YAML
 must_fail "leaseworker.namespace-template {{ project }} puts a project's tasks in union" \
   --set radar.enabled=true -f "$tmp/lw-raw.yaml"
 must_render --set radar.enabled=true -f "$tmp/lw-raw.yaml" --set leaseworker.enabled=false
+# Copilot fix6: a template key whose value is not a string is the loader's default,
+# {{ project }}-{{ domain }}, and is checked as that (project union, domain system).
+cat > "$tmp/lw-null.yaml" <<'YAML'
+namespace_mapping:
+  template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+leaseworker:
+  raw_config:
+    namespace-template: null
+YAML
+must_fail "leaseworker.namespace-template {{ project }}-{{ domain }} puts a project's tasks in union-system" \
+  --set radar.enabled=true -f "$tmp/lw-null.yaml" --namespace union-system
+must_render --set radar.enabled=true -f "$tmp/lw-null.yaml" --set leaseworker.enabled=false --namespace union-system
 cat > "$tmp/lw-prefix.yaml" <<'YAML'
 leaseworker:
   config:
@@ -480,6 +492,24 @@ must_fail "stay off while" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=
 must_fail "needs radar.storageContainer" --set radar.enabled=true --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z
 must_fail "needs orgName" --set radar.enabled=true --set global.ORG_NAME=
 must_fail "storage.enableMultiContainer" --set radar.enabled=true --set radar.storageContainer=acme-radar --set storage.enableMultiContainer=false
+# Copilot fix6: Radar's bucket is never a bucket task pods write, in any spelling: the metadata
+# bucket (global.METADATA_BUCKET through tpl, or storage.custom.container), the fast-registration
+# bucket, or the metadata prefix's bucket. A bucket of its own renders.
+bucket="is a bucket task pods write"
+while IFS='|' read -r container extra; do
+  [ -z "$container" ] && continue
+  # shellcheck disable=SC2086
+  must_fail "$bucket" --set radar.enabled=true --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z \
+    --set "radar.storageContainer=$container" $extra
+done <<ROWS
+test-metadata-bucket|
+S3://Test-Metadata-Bucket/radar|
+test-fast-registration-bucket|
+cbucket|--set storage.provider=custom --set storage.custom.type=stow --set storage.custom.container=cbucket
+prefixbucket|--set storage.metadataPrefix=s3://prefixbucket/meta
+ROWS
+must_fail "$bucket" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set radar.storageContainer=test-metadata-bucket
+must_render --set radar.enabled=true --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z --set radar.storageContainer=acme-radar
 
 # The rendered guards match what they guard: the NetworkPolicy the guard requires is rendered,
 # Radar's secrets are mounted 0440 and readable through fsGroup 65532.
@@ -524,6 +554,23 @@ must_fail "needs app serving" -f "$tmp/agent.yaml" --set apps.enabled=false
 # Its NetworkPolicy admits the internal gateway of the serving path in use.
 must_contain "- gateway" -f "$tmp/agent.yaml"
 must_contain "- 3scale-kourier-gateway" -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
+# Copilot fix6: the vendored Knative controllers write Knative objects only where work-ns is
+# bound (work namespaces), so the agent's Service in the release namespace gets their work-ns rules
+# there, with Secret and ServiceAccount reads narrowed to the agent's.
+knrbac() { source_of templates/radar/agent-knative-rbac.yaml; }
+must_render -f "$tmp/agent.yaml"
+for c in controller autoscaler kourier; do expect knrbac "name: radar-agent-knative-$c"; done
+expect knrbac "- serving.knative.dev"
+expect knrbac "- deployments"
+expect knrbac "- podautoscalers"
+expect knrbac "- ingresses"
+expect knrbac "kind: RoleBinding"
+expect knrbac "- radar-agent"
+expect_not knrbac "- secrets"
+must_render -f "$tmp/agent.yaml" --set "operator.imagePullSecrets[0].name=pull-a"
+expect knrbac "- pull-a"
+must_not_contain "radar-agent-knative" --set radar.enabled=true
+must_not_contain "radar-agent-knative" -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
 
 # The agent's model (templates/radar/_agent.tpl). Without a secret store the values decide the
 # model; the dataplane's proxy has one by default (proxy.secretManager.enabled).
@@ -772,8 +819,6 @@ additionalPodSpec:
   priorityClassName: union-critical
   automountServiceAccountToken: true
   serviceAccountName: other
-  hostNetwork: true
-  hostPID: true
   nodeName: n1
 YAML
 must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" -f "$tmp/global-pod.yaml"
@@ -791,8 +836,6 @@ expect_not runtimedeploy 'automountServiceAccountToken: true'
 expect_not runtimedeploy 'serviceAccountName: other'
 # Review fix2: additionalPodSpec reaches Radar's pod only through an allow list, so hostNetwork
 # (which bypasses the runtime NetworkPolicy), hostPID and nodeName do not.
-expect_not runtimedeploy 'hostNetwork'
-expect_not runtimedeploy 'hostPID'
 expect_not runtimedeploy 'nodeName'
 # Review fix2: a chart-wide annotation or variable of the same name as Radar's is not written twice;
 # Radar's value stays.
@@ -805,6 +848,15 @@ done
 expect service 'autoscaling.knative.dev/min-scale: "0"'
 expect_not runtimedeploy 'configChecksum: global'
 expect_not service 'value: "9"'
+# Copilot fix6: additionalPodSpec reaches the operator proxy and the dataproxy whole, so a host
+# namespace there would put Radar's keys outside the proxy NetworkPolicy. Radar refuses each one.
+for field in hostNetwork hostPID hostIPC; do
+  must_fail "additionalPodSpec.$field puts the operator proxy" -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" \
+    --set "additionalPodSpec.$field=true"
+  must_fail "additionalPodSpec.$field puts the operator proxy" --set radar.enabled=true --set-string "additionalPodSpec.$field=True"
+  must_render --set radar.enabled=true --set "additionalPodSpec.$field=false"
+done
+must_render --set radar.enabled=false --set additionalPodSpec.hostNetwork=true
 
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

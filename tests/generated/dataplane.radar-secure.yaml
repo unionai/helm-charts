@@ -8416,6 +8416,210 @@ rules:
       - list
       - watch
 ---
+# Source: dataplane/templates/radar/agent-knative-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-agent-knative-controller
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups:
+    - ""
+    resources:
+    - services
+    - endpoints
+    - events
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+  - apiGroups:
+    - ""
+    resources:
+    - endpoints/restricted
+    verbs:
+    - create
+  - apiGroups:
+    - apps
+    resources:
+    - deployments
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+  - apiGroups:
+    - serving.knative.dev
+    resources:
+    - '*'
+    - '*/status'
+    - '*/finalizers'
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+    - deletecollection
+  - apiGroups:
+    - autoscaling.internal.knative.dev
+    resources:
+    - '*'
+    - '*/status'
+    - '*/finalizers'
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+    - deletecollection
+  - apiGroups:
+    - networking.internal.knative.dev
+    resources:
+    - '*'
+    - '*/status'
+    - '*/finalizers'
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+    - deletecollection
+  - apiGroups:
+    - caching.internal.knative.dev
+    resources:
+    - images
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+  - apiGroups:
+    - ""
+    resourceNames:
+    - radar-agent
+    resources:
+    - serviceaccounts
+    verbs:
+    - get
+---
+# Source: dataplane/templates/radar/agent-knative-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-agent-knative-autoscaler
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups:
+    - autoscaling.internal.knative.dev
+    resources:
+    - podautoscalers
+    - podautoscalers/status
+    - metrics
+    - metrics/status
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+    - deletecollection
+  - apiGroups:
+    - networking.internal.knative.dev
+    resources:
+    - serverlessservices
+    - serverlessservices/status
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+    - deletecollection
+  - apiGroups:
+    - autoscaling
+    resources:
+    - horizontalpodautoscalers
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+  - apiGroups:
+    - apps
+    resources:
+    - deployments/scale
+    verbs:
+    - patch
+---
+# Source: dataplane/templates/radar/agent-knative-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-agent-knative-kourier
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups:
+    - networking.internal.knative.dev
+    resources:
+    - ingresses
+    verbs:
+    - get
+    - list
+    - watch
+    - patch
+  - apiGroups:
+    - networking.internal.knative.dev
+    resources:
+    - ingresses/status
+    verbs:
+    - update
+  - apiGroups:
+    - ""
+    resources:
+    - events
+    verbs:
+    - create
+    - update
+    - patch
+---
 # Source: dataplane/templates/common/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -8802,6 +9006,64 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: release-name-kube-state-metrics
+---
+# Source: dataplane/templates/radar/agent-knative-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-agent-knative-controller
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-agent-knative-controller
+subjects:
+  - kind: ServiceAccount
+    name: union-system
+    namespace: union
+---
+# Source: dataplane/templates/radar/agent-knative-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-agent-knative-autoscaler
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-agent-knative-autoscaler
+subjects:
+  - kind: ServiceAccount
+    name: union-system
+    namespace: union
+---
+# Source: dataplane/templates/radar/agent-knative-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-agent-knative-kourier
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-agent-knative-kourier
+subjects:
+  - kind: ServiceAccount
+    name: union-system
+    namespace: union
+
 ---
 # Source: dataplane/charts/fluentbit/templates/service.yaml
 apiVersion: v1

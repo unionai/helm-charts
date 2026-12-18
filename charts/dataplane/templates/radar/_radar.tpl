@@ -337,14 +337,22 @@ config.admin, config.core, ...) is covered. At any depth and in any key case, as
 keys: namespaceTemplate and namespace-template (operator.org, the leaseworker, the image builder's
 org depot), and namespace_mapping.template (propeller, clusterresourcesync, the proxy). The
 operator puts apps (user code) in operator.org.namespaceTemplate (unionai/cloud
-operator/apps/controller.go AppNamespace); the others place tasks. A file that does not parse fails
-the render, as its loader would not start.
+operator/apps/controller.go AppNamespace); the others place tasks. A key whose value is not a
+string (null, for example) is the loader's default, {{ project }}-{{ domain }}, and is checked as
+that. A ConfigMap or file that does not parse fails the render, as its loader would not start.
+Known limits: flytestdlib also reads each key from an environment variable named with dots
+(NAMESPACE_MAPPING.TEMPLATE), which podEnv or additionalPodEnvVars could set; and config that
+reaches a loader outside these ConfigMaps (flytepropeller.extraArgs, another
+flytepropeller.configPath, operator.additionalVolumes mounted in a config directory) is not read.
 */}}
 {{- define "radar.loadedNamespaceTemplates" -}}
 {{- $found := list }}
 {{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" }}
 {{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
 {{- $cm := fromYaml $doc }}
+{{- if and (trim $doc) (hasKey $cm "Error") }}
+{{- fail (printf "radar: a document of %s does not parse, so its namespace templates cannot be checked: %s" $file $cm.Error) }}
+{{- end }}
 {{- /* union-clusterresource-template holds resource templates, not config. */}}
 {{- if and (eq (toString $cm.kind) "ConfigMap") (ne (dig "metadata" "name" "" $cm) "union-clusterresource-template") }}
 {{- range $key, $data := ($cm.data | default dict) }}
@@ -373,13 +381,13 @@ radar.loadedNamespaceTemplates' search of one parsed file. Takes (list <node> <p
 {{- if kindIs "map" $node }}
 {{- range $k, $v := $node }}
 {{- $p := ternary (printf "%s %s" $path $k) (printf "%s.%s" $path $k) (hasSuffix ":" $path) }}
-{{- if and (has (lower $k) (list "namespacetemplate" "namespace-template")) (kindIs "string" $v) }}
-{{- $found = append $found (list $p $v) }}
+{{- if has (lower $k) (list "namespacetemplate" "namespace-template") }}
+{{- $found = append $found (list $p (ternary $v "" (kindIs "string" $v))) }}
 {{- end }}
 {{- if and (eq (lower $k) "namespace_mapping") (kindIs "map" $v) }}
 {{- range $k2, $v2 := $v }}
-{{- if and (eq (lower $k2) "template") (kindIs "string" $v2) }}
-{{- $found = append $found (list (printf "%s.%s" $p $k2) $v2) }}
+{{- if eq (lower $k2) "template" }}
+{{- $found = append $found (list (printf "%s.%s" $p $k2) (ternary $v2 "" (kindIs "string" $v2))) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -393,6 +401,31 @@ radar.loadedNamespaceTemplates' search of one parsed file. Takes (list <node> <p
 {{- end }}
 {{- end }}
 {{- toJson $found }}
+{{- end -}}
+
+{{/*
+A bucket name as the stores compare it: lower case, without a scheme (s3://, gs://, ...) or a path.
+*/}}
+{{- define "radar.bucketName" -}}
+{{- regexReplaceAll "/.*$" (regexReplaceAll "^[a-z0-9+.-]+://" (lower (trim (toString .))) "") "" -}}
+{{- end -}}
+
+{{/*
+The buckets task pods write, as radar.bucketName gives them, in JSON: the metadata and
+fast-registration containers of the rendered storage config and the metadata prefix's bucket.
+*/}}
+{{- define "radar.taskBuckets" -}}
+{{- $out := list (include "radar.bucketName" (include "storage.metadata-prefix" .)) }}
+{{- range $doc := list (include "storage" $) (include "fast-registration-storage" $) }}
+{{- range $_, $section := (tpl $doc $ | fromYaml) }}
+{{- if kindIs "map" $section }}
+{{- with get $section "container" }}
+{{- $out = append $out (include "radar.bucketName" .) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toJson ($out | compact | uniq) }}
 {{- end -}}
 
 {{/*
@@ -477,6 +510,26 @@ for (unionai/cloud radar/README.md, Security).
 {{- $nginxAdmitted := and $nginx.enabled (has $nginxNamespace (list "" .Release.Namespace)) (has $nginxName (list "" "ingress-nginx")) }}
 {{- if and (include "radar.proxyNetworkPolicy.rendered" .) .Values.ingress.enabled (not $nginxAdmitted) (not .Values.radar.proxyNetworkPolicy.from) }}
 {{- fail "radar: the proxy NetworkPolicy admits named pods only, and ingress.enabled routes to the operator proxy: list the ingress controller in radar.proxyNetworkPolicy.from (e.g. its namespace), or turn on the chart's ingress-nginx without ingress-nginx.nameOverride or ingress-nginx.namespaceOverride" }}
+{{- end }}
+{{- /* Radar's bucket is for objects task pods cannot write, so it is never one of the buckets they
+       write: the metadata container and the fast-registration container as the storage config
+       renders them (storage.custom.container included), and the bucket of the metadata prefix. */}}
+{{- with .Values.radar.storageContainer }}
+{{- $radarBucket := include "radar.bucketName" . }}
+{{- range $taskBucket := include "radar.taskBuckets" $ | fromJsonArray }}
+{{- if eq $radarBucket $taskBucket }}
+{{- fail (printf "radar: radar.storageContainer %s is a bucket task pods write (the metadata or fast-registration bucket). Use a bucket of Radar's own that user task roles cannot reach" $radarBucket) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Radar's pods (the runtime, through an allow list) and the operator proxy and dataproxy that
+       hold its keys must not share the node's network, PID or IPC namespaces: a host-network pod is
+       outside the proxy NetworkPolicy on many network plugins, and the others expose its memory.
+       additionalPodSpec reaches the proxy and the dataproxy whole. */}}
+{{- range $field := list "hostNetwork" "hostPID" "hostIPC" }}
+{{- if eq (lower (toString (get ($.Values.additionalPodSpec | default dict) $field))) "true" }}
+{{- fail (printf "radar: additionalPodSpec.%s puts the operator proxy and the dataproxy, which hold Radar's keys, in the node's namespaces, outside the proxy NetworkPolicy. Remove it, or leave radar.enabled off" $field) }}
+{{- end }}
 {{- end }}
 {{- if and .Values.radar.signing.acceptUnsignedUntil (not .Values.radar.storageContainer) }}
 {{- fail "radar: radar.signing.acceptUnsignedUntil needs radar.storageContainer; in the metadata bucket a task pod could plant unsigned objects during the window" }}
