@@ -1,5 +1,5 @@
-{{- if and .Values.scale.enabled .Values.scale.agent.enabled .Values.scale.agent.networkPolicy.enabled }}
-{{- $np := .Values.scale.agent.networkPolicy }}
+{{- if and .Values.radar.enabled .Values.radar.agent.enabled .Values.radar.agent.networkPolicy.enabled }}
+{{- $np := .Values.radar.agent.networkPolicy }}
 {{- /* Only Knative's own pods open connections to the agent: the activator (while it wakes), the
        internal gateway (once it is up) and the autoscaler (metrics). A task pod cannot reach it
        directly; through the gateway it gets nothing done without a token the operator proxy
@@ -8,14 +8,14 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: scale-agent
+  name: radar-agent
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "scale-agent.labels" . | nindent 4 }}
+    {{- include "radar-agent.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      app: scale-agent
+      app: radar-agent
   policyTypes:
     - Ingress
     {{- if $egress.enabled }}
@@ -31,7 +31,7 @@ spec:
               - key: app
                 operator: In
                 values:
-                  {{- include "scale-agent.knativeApps" . | nindent 18 }}
+                  {{- include "radar-agent.knativeApps" . | nindent 18 }}
   {{- if $egress.enabled }}
   {{- /* Out, only what the agent calls: DNS, the operator proxy, the control plane's read APIs and
          the model provider. */}}
@@ -60,8 +60,8 @@ spec:
           port: 443
     {{- /* With the console's settings, people pick the provider: allow both the model rules and the
            Anthropic API, whichever these values list. */}}
-    {{- $console := include "scale.agent.modelFromConsole" . }}
-    {{- $fromValues := include "scale.agent.modelEgressFromValues" . }}
+    {{- $console := include "radar.agent.modelFromConsole" . }}
+    {{- $fromValues := include "radar.agent.modelEgressFromValues" . }}
     {{- if and (or $console $fromValues) $egress.model }}
     {{- toYaml $egress.model | nindent 4 }}
     {{- end }}

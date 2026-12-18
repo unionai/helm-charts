@@ -91,7 +91,7 @@ check-vendored-crds:
 	exit $${fail}
 
 .PHONY: helm-test
-helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test scale-guards-test metrics-drop-test
+helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test radar-guards-test metrics-drop-test
 	./tests/run.sh helm
 
 # Every Union workload the dataplane chart renders carries the component label the
@@ -107,14 +107,14 @@ inline-leaseworker-test: requirements
 	helm dependency update $(CHART_DIR)
 	uv run python tests/test-inline-leaseworker.py
 
-# Scale's guards (charts/dataplane/templates/scale/_scale.tpl) fail every unsafe combination
-# of settings, and Scale renders nothing while it is off.
-.PHONY: scale-guards-test
-scale-guards-test:
+# Radar's guards (charts/dataplane/templates/radar/_radar.tpl) fail every unsafe combination
+# of settings, and Radar renders nothing while it is off.
+.PHONY: radar-guards-test
+radar-guards-test:
 	helm dependency update $(CHART_DIR)
-	./tests/test-scale-guards.sh
+	./tests/test-radar-guards.sh
 
-# Every remote_write the dataplane chart renders (zero trust or not) drops Scale's scale_* series,
+# Every remote_write the dataplane chart renders (zero trust or not) drops Radar's radar_* series,
 # which stay in the data plane; NOTES names the subcharts' remote_writes that lack the drop.
 .PHONY: metrics-drop-test
 metrics-drop-test:

@@ -32,7 +32,7 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "dataproxy.serviceAccountName" . }}
       {{- $podSecurityContext := deepCopy (.Values.dataproxy.podSecurityContext | default dict) }}
-      {{- if and .Values.scale.enabled .Values.scale.callerAuth.secretName (not (hasKey $podSecurityContext "fsGroup")) }}
+      {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName (not (hasKey $podSecurityContext "fsGroup")) }}
       {{- /* The caller key is mounted 0440 and root-owned; fsGroup lets the dataproxy read it. */}}
       {{- $_ := set $podSecurityContext "fsGroup" 65532 }}
       {{- end }}
@@ -47,15 +47,15 @@ spec:
           secret:
             secretName: {{ .Values.operator.secretName }}
         {{- end }}
-        {{- if and .Values.scale.enabled .Values.scale.callerAuth.secretName }}
-        {{- /* The key it signs Scale caller assertions with, the same the operator proxy checks. */}}
-        - name: scale-caller
+        {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+        {{- /* The key it signs Radar caller assertions with, the same the operator proxy checks. */}}
+        - name: radar-caller
           secret:
-            secretName: {{ .Values.scale.callerAuth.secretName }}
+            secretName: {{ .Values.radar.callerAuth.secretName }}
             defaultMode: 0440
             items:
-              - key: {{ .Values.scale.callerAuth.key }}
-                path: {{ .Values.scale.callerAuth.key }}
+              - key: {{ .Values.radar.callerAuth.key }}
+                path: {{ .Values.radar.callerAuth.key }}
         {{- end }}
         {{- with .Values.dataproxy.additionalVolumes -}}
         {{ tpl (toYaml .) $ | nindent 8 }}
@@ -76,9 +76,9 @@ spec:
             - mountPath: /etc/union/secret
               name: secret-volume
             {{- end }}
-            {{- if and .Values.scale.enabled .Values.scale.callerAuth.secretName }}
-            - mountPath: /etc/union/scale-caller
-              name: scale-caller
+            {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+            - mountPath: /etc/union/radar-caller
+              name: radar-caller
               readOnly: true
             {{- end }}
             {{- with .Values.dataproxy.additionalVolumeMounts -}}

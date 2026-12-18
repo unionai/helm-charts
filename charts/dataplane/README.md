@@ -494,16 +494,16 @@ covers the routes.
 
 ---
 
-## Scale
+## Radar
 
-Scale (`scale.enabled`, off by default) watches runs in this dataplane, groups repeated
+Radar (`radar.enabled`, off by default) watches runs in this dataplane, groups repeated
 failures and waste into issues, and explains them in the Union console. The chart mirrors the
-union-operator chart in unionai/cloud, and `templates/scale/_scale.tpl` fails the render for any
+union-operator chart in unionai/cloud, and `templates/radar/_radar.tpl` fails the render for any
 unsafe combination of settings.
 
-**Scale needs tasks in namespaces of their own.** The render fails with Scale on in
+**Radar needs tasks in namespaces of their own.** The render fails with Radar on in
 single-namespace mode, the chart's default: tasks would run in the release namespace beside
-Scale's signing, caller and model keys and the operator proxy, and a task could read them. Set
+Radar's signing, caller and model keys and the operator proxy, and a task could read them. Set
 these two values:
 
 ```yaml

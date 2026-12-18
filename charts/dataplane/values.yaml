@@ -4175,21 +4175,21 @@ dataproxy:
   # -- Appends additional volume mounts to the main container's spec. May include template values.
   additionalVolumeMounts: []
 
-# -- Scale (templates/scale): a per-project helper that watches runs in this dataplane, groups
+# -- Radar (templates/radar): a per-project helper that watches runs in this dataplane, groups
 # repeated failures and waste into issues, and explains them in the Union console. Off by default.
 # Customer data stays in this dataplane: issues, feedback and the agent's memory are stored in this
 # cluster's bucket, and the control plane only relays requests to the operator proxy. The guards in
-# templates/scale/_scale.tpl fail the render for any unsafe combination. Mirrors the union-operator
-# chart in unionai/cloud (operator/deploy/helm/templates/scale), whose scale/README.md documents
-# each setting. Scale needs tasks in namespaces of their own (singleNamespace: false, which
-# defaults to true): in single-namespace mode tasks would run beside Scale's keys and the
-# operator proxy, so the render fails. Jobs are not available in this chart (scale.jobs).
-scale:
+# templates/radar/_radar.tpl fail the render for any unsafe combination. Mirrors the union-operator
+# chart in unionai/cloud (operator/deploy/helm/templates/radar), whose radar/README.md documents
+# each setting. Radar needs tasks in namespaces of their own (singleNamespace: false, which
+# defaults to true): in single-namespace mode tasks would run beside Radar's keys and the
+# operator proxy, so the render fails. Jobs are not available in this chart (radar.jobs).
+radar:
   enabled: false
-  # -- The Go profiler on the Scale runtime's debug port, for a debugging session only. Only the
-  # chart's Prometheus and scale.runtimeNetworkPolicy.metricsFrom reach that port.
+  # -- The Go profiler on the Radar runtime's debug port, for a debugging session only. Only the
+  # chart's Prometheus and radar.runtimeNetworkPolicy.metricsFrom reach that port.
   enablePprof: false
-  # -- A NetworkPolicy on the Scale runtime (templates/scale/networkpolicy-runtime.yaml): it serves
+  # -- A NetworkPolicy on the Radar runtime (templates/radar/networkpolicy-runtime.yaml): it serves
   # no RPCs, so only the chart's Prometheus and metricsFrom reach it, on its debug port.
   runtimeNetworkPolicy:
     enabled: true
@@ -4202,26 +4202,26 @@ scale:
         podSelector:
           matchLabels:
             app.kubernetes.io/name: prometheus
-  # -- Keys merged into the scale config section (unionai/cloud scale/config/config.go), e.g.
-  # projects, shadow. Put notification settings under scale.notify and code change settings under
-  # scale.git, not here. Fixes are under config.fix (scale/config/fix.go): off, and for no org,
-  # unless set. config.fix.developmentDomain (default development) also goes to Scale's agent as
-  # SCALE_AGENT_DEV_DOMAIN. detectors.cost.cloud (the cloud issues are priced for) comes from provider, or gcp
+  # -- Keys merged into the radar config section (unionai/cloud radar/config/config.go), e.g.
+  # projects, shadow. Put notification settings under radar.notify and code change settings under
+  # radar.git, not here. Fixes are under config.fix (radar/config/fix.go): off, and for no org,
+  # unless set. config.fix.developmentDomain (default development) also goes to Radar's agent as
+  # RADAR_AGENT_DEV_DOMAIN. detectors.cost.cloud (the cloud issues are priced for) comes from provider, or gcp
   # with GCS storage, unless set here; the usage price table (detectors.cost.priceTable: usage)
   # applies on aws only.
   config:
     shadow: true
-    # -- How long Scale keeps what it stores in the cluster's bucket (unionai/cloud scale/README.md,
+    # -- How long Radar keeps what it stores in the cluster's bucket (unionai/cloud radar/README.md,
     # Retention). Open issues, instructions, fixes in progress and month-end reports are always
     # kept. 0 keeps closed issues or conversations always. The operator proxy gets the same
     # conversation retention.
     retention:
       # -- A resolved or dismissed issue, with what belongs to it, after it closed. 1 year.
       closedIssues: 8760h
-      # -- An Ask Scale conversation after its last message. 90 days.
+      # -- An Ask Radar conversation after its last message. 90 days.
       conversations: 2160h
-  # -- Notifications and tracker filing (scale/config/notify.go). Off by default, and silent
-  # while scale.config.shadow is true whatever is set here. Every call goes out from this cluster
+  # -- Notifications and tracker filing (radar/config/notify.go). Off by default, and silent
+  # while radar.config.shadow is true whatever is set here. Every call goes out from this cluster
   # with the customer's own credentials; nothing passes through Union's control plane.
   notify:
     enabled: false
@@ -4236,7 +4236,7 @@ scale:
     slack:
       enabled: false
       # -- Project name to a file holding that project's own webhook URL (a key of secretName,
-      # e.g. /etc/scale/notify/slack-webhook-url-churn).
+      # e.g. /etc/radar/notify/slack-webhook-url-churn).
       projectWebhookURLPaths: {}
       # -- Projects that also post to the shared slack-webhook-url. A project in neither list gets
       # no Slack message, so one channel never receives every project's issues.
@@ -4262,15 +4262,15 @@ scale:
         issueType: Bug
         labels: []
     # -- Kubernetes secret in the release namespace with the customer's credentials, mounted at
-    # /etc/scale/notify. Keys: slack-webhook-url, linear-api-key, jira-email (Jira Cloud only),
+    # /etc/radar/notify. Keys: slack-webhook-url, linear-api-key, jira-email (Jira Cloud only),
     # jira-api-token. Empty mounts nothing.
     secretName: ""
-  # -- Scale's development-only writer app for fixes. When secretName is set, the secret is
-  # mounted at /etc/union/scale-fix-writer; point config.fix.writer.clientSecretLocation at the
+  # -- Radar's development-only writer app for fixes. When secretName is set, the secret is
+  # mounted at /etc/union/radar-fix-writer; point config.fix.writer.clientSecretLocation at the
   # file in it and set config.fix.writer.clientId.
   fixWriter:
     secretName: ""
-  # -- Scale's own service account, with no Kubernetes token. Give it cloud IAM for Scale's bucket
+  # -- Radar's own service account, with no Kubernetes token. Give it cloud IAM for Radar's bucket
   # only, e.g. eks.amazonaws.com/role-arn (IRSA) or iam.gke.io/gcp-service-account (Workload
   # Identity). Required for fixes and pushes.
   serviceAccount:
@@ -4279,21 +4279,21 @@ scale:
   # -- With serviceAccount.create off: the service account to run as. Defaults to the operator's,
   # which is acceptable in shadow mode only. Its Kubernetes token is never mounted either way.
   serviceAccountName: ""
-  # -- The key Scale's objects are signed with, shared by the Scale runtime and the operator proxy,
+  # -- The key Radar's objects are signed with, shared by the Radar runtime and the operator proxy,
   # so a task pod that can write the bucket cannot forge an approval, a decision or a change.
   # Required for fixes, pushes and the agent. At least 32 bytes.
   signing:
     secretName: ""
     key: signing-key
     # -- RFC 3339 time until which objects written before the key was turned on are still read;
-    # Scale signs each on its next write. Needs storageContainer. Fixes and pushes stay off until
+    # Radar signs each on its next write. Needs storageContainer. Fixes and pushes stay off until
     # it passes and is unset.
     acceptUnsignedUntil: ""
   # -- The key the dataproxy signs who the caller is with, mounted in the operator proxy and, under
   # zero trust, the dataplane's own dataproxy. The proxy has no authorizer of its own: with this
-  # key it serves a Scale request only for the RPC, org, project, domain and cluster the dataproxy
+  # key it serves a Radar request only for the RPC, org, project, domain and cluster the dataproxy
   # authorized. Without it the proxy serves reads only: no feedback, instructions, fixes or pushes.
-  # The proxy mounts it as optional: a missing secret leaves the proxy up and refusing Scale's calls.
+  # The proxy mounts it as optional: a missing secret leaves the proxy up and refusing Radar's calls.
   callerAuth:
     secretName: ""
     key: caller-key
@@ -4301,17 +4301,17 @@ scale:
     # Each assertion binds the body it was signed for, so with this on a captured one cannot be
     # replayed with another (another fix to approve). Off, both are served with a warning only. Turn
     # it on once every dataproxy that calls this cluster signs digests and runs the same IDL as
-    # this cluster (unionai/cloud scale/README.md, Who is calling).
+    # this cluster (unionai/cloud radar/README.md, Who is calling).
     requireDigest: false
-  # -- A NetworkPolicy on the operator proxy (templates/scale/networkpolicy-proxy.yaml), rendered
-  # only with scale.enabled. Its main port admits the proxy's own callers only: the operator, the
-  # dataproxy, the proxy (its tunnel), Scale's agent, the chart's ingress-nginx when ingress is on,
+  # -- A NetworkPolicy on the operator proxy (templates/radar/networkpolicy-proxy.yaml), rendered
+  # only with radar.enabled. Its main port admits the proxy's own callers only: the operator, the
+  # dataproxy, the proxy (its tunnel), Radar's agent, the chart's ingress-nginx when ingress is on,
   # and the peers in from. Its debug port (metrics and the profiler) admits the operator, the
   # chart's Prometheus and metricsFrom. It covers the whole proxy, so list every other in-cluster
   # caller in from (e.g. an ingress controller in another namespace: with ingress.enabled and no
   # chart ingress-nginx the render fails until from names it). Traffic through the tunnel is not
   # affected. On by default, so task pods and other pods of the release namespace cannot reach
-  # Scale's reads; required for fixes and pushes, and for Scale at all without callerAuth.
+  # Radar's reads; required for fixes and pushes, and for Radar at all without callerAuth.
   proxyNetworkPolicy:
     enabled: true
     # -- Extra NetworkPolicyPeers allowed to reach the proxy.
@@ -4326,23 +4326,23 @@ scale:
         podSelector:
           matchLabels:
             app.kubernetes.io/name: prometheus
-  # -- GCP and Azure only: the deny on Scale's bucket for every identity but Scale's and the
-  # operator proxy's is in place (scale/README.md, Scale's bucket, step 4). Fixes and pushes
+  # -- GCP and Azure only: the deny on Radar's bucket for every identity but Radar's and the
+  # operator proxy's is in place (radar/README.md, Radar's bucket, step 4). Fixes and pushes
   # are refused there without it. The cloud comes from provider, else from the storage settings
-  # (GCS, Azure, custom stow storage of kind google or azure, or the metadata prefix's scheme). AWS clusters get the deny from the scale module.
+  # (GCS, Azure, custom stow storage of kind google or azure, or the metadata prefix's scheme). AWS clusters get the deny from the radar module.
   storageDenyConfigured: false
-  # -- A bucket for Scale's objects that user task roles cannot reach (the metadata bucket is
+  # -- A bucket for Radar's objects that user task roles cannot reach (the metadata bucket is
   # writable from tasks). Empty keeps them in the metadata bucket: fine for shadow mode. Required
   # for fixes and pushes.
   storageContainer: ""
-  # -- The identity Scale calls the control plane as. With appId empty it uses the dataplane's
-  # admin app (secrets.admin). Set appId to the cluster's Scale app, which can only view runs and
+  # -- The identity Radar calls the control plane as. With appId empty it uses the dataplane's
+  # admin app (secrets.admin). Set appId to the cluster's Radar app, which can only view runs and
   # tasks. Required for fixes, pushes and the agent.
   auth:
-    # -- Client id of the cluster's Scale app. Empty uses the dataplane's admin app.
+    # -- Client id of the cluster's Radar app. Empty uses the dataplane's admin app.
     appId: ""
-    # -- Secret holding the Scale app's client secret, read only when appId is set.
-    secretName: union-scale
+    # -- Secret holding the Radar app's client secret, read only when appId is set.
+    secretName: union-radar
     # -- Key of the client secret in secretName.
     secretKey: app_secret
   podLabels: {}
@@ -4369,16 +4369,16 @@ scale:
     requests:
       cpu: 50m
       memory: 128Mi
-  # -- Code changes. Scale prepares a commit on branch scale/<issue> inside the dataplane and
+  # -- Code changes. Radar prepares a commit on branch radar/<issue> inside the dataplane and
   # pushes it only when a person clicks Push in the console. It never opens or merges pull
   # requests. Needs a GitHub App with Contents read and write on the repositories, and egress from
-  # the Scale pod to the GitHub API.
+  # the Radar pod to the GitHub API.
   git:
     enabled: false
     # -- Secret in the release namespace holding the GitHub App's PEM private key. Created by the
     # customer in their dataplane; it never goes to the control plane.
     privateKeySecret:
-      name: scale-github-app
+      name: radar-github-app
       key: private-key.pem
     github:
       appId: 0
@@ -4388,7 +4388,7 @@ scale:
       webUrl: https://github.com
     # -- How often the runtime looks for pushes people asked for, e.g. 10s. Empty uses 5s.
     pollInterval: ""
-    # -- Author of Scale's commits. Empty uses "Union Scale" and scale@union.ai. The person who
+    # -- Author of Radar's commits. Empty uses "Union Radar" and radar@union.ai. The person who
     # pushes is recorded on the change, not in the commit.
     authorName: ""
     authorEmail: ""
@@ -4399,16 +4399,16 @@ scale:
     # -- Where each project's code lives, e.g.
     # [{project: churn, repo: acme/pipelines, defaultBranch: main, sourceRoot: pipelines}].
     sources: []
-  # -- Scale's agent: answers people's questions about a project in the console and diagnoses new
+  # -- Radar's agent: answers people's questions about a project in the console and diagnoses new
   # issues. It runs as a cluster-local Knative service that scales to zero when idle, so only the
-  # operator proxy and the Scale runtime in this cluster reach it. It reads with the cluster's
-  # view-only Scale app (scale.auth.appId) and writes only diagnoses and pending proposals, through
-  # the operator proxy, with short-lived tokens signed with scale.signing. It never applies a
+  # operator proxy and the Radar runtime in this cluster reach it. It reads with the cluster's
+  # view-only Radar app (radar.auth.appId) and writes only diagnoses and pending proposals, through
+  # the operator proxy, with short-lived tokens signed with radar.signing. It never applies a
   # change. It ships only Union's public-docs skill pack. Needs app serving (apps.enabled).
   agent:
     enabled: false
     image:
-      repository: public.ecr.aws/p0i0a9q8/scale-agent
+      repository: public.ecr.aws/p0i0a9q8/radar-agent
       # -- Empty uses image.union.tag, so the agent ships with the operator.
       tag: ""
       pullPolicy: IfNotPresent
@@ -4417,8 +4417,8 @@ scale:
     # -- Replicas Knative keeps running when the agent is idle: 0 to maxScale. 0 scales to zero,
     # so the first question after scaleDownDelay waits for the agent to wake (a few seconds on a
     # node that has the image). 1 keeps one replica warm, so nobody waits; it reserves the pod's
-    # requests (resources below: about 0.1 vCPU and 512 MiB, roughly $5/month at Scale's prices).
-    # An org admin can also keep it warm in Scale > Settings > Agent ("Keep Scale warm"); 1 or
+    # requests (resources below: about 0.1 vCPU and 512 MiB, roughly $5/month at Radar's prices).
+    # An org admin can also keep it warm in Radar > Settings > Agent ("Keep Radar warm"); 1 or
     # more here wins over that setting being off.
     minScale: 0
     # -- Longest one request may take, waking included.
@@ -4431,13 +4431,13 @@ scale:
     # -- The model. provider is anthropic (Claude through the Anthropic API, with the API key in
     # apiKeySecret) or openai (any OpenAI-compatible chat completions endpoint at baseURL: OpenAI,
     # Union's LLM gateway, vLLM or Ollama). Run data the agent reads goes to that provider; see
-    # unionai/cloud scale/agent/README.md (Model).
+    # unionai/cloud radar/agent/README.md (Model).
     #
     # When the proxy has a secret store (proxy.secretManager.enabled, on by default) and neither
     # apiKeySecret nor headersSecret is set, people set the provider, model, base URL and key in
-    # the console (Scale > Settings > Agent). The operator proxy saves them in this cluster's
-    # secret store as scale__<org>__agent-model, a name tasks cannot mount (tasks run in namespaces
-    # of their own; Scale refuses single-namespace mode and a namespace template that puts tasks in
+    # the console (Radar > Settings > Agent). The operator proxy saves them in this cluster's
+    # secret store as radar__<org>__agent-model, a name tasks cannot mount (tasks run in namespaces
+    # of their own; Radar refuses single-namespace mode and a namespace template that puts tasks in
     # the store's namespace), and they replace
     # provider, name, baseURL and the key here. Set apiKeySecret (or headersSecret) to decide here
     # instead; the console's settings are then not used.
@@ -4473,7 +4473,7 @@ scale:
     dailyDiagnoses: 20
     # -- Questions per project and day through the console.
     dailyQuestions: 200
-    # -- Runs per project and day people ask Scale to track and diagnose.
+    # -- Runs per project and day people ask Radar to track and diagnose.
     dailyTrackedRuns: 20
     # -- Only Knative's activator, internal gateway and autoscaler may open connections to the
     # agent's pod. Callers reach it through the gateway, and the agent does no work for a request
@@ -4500,7 +4500,7 @@ scale:
               matchLabels:
                 kubernetes.io/metadata.name: kube-system
         # -- CIDRs that the control plane host resolves to, reached on 443 for Flyte's read APIs
-        # and the Scale app's token. Required when egress is on.
+        # and the Radar app's token. Required when egress is on.
         controlPlaneCIDRs: []
         # -- The Anthropic API's published inbound addresses
         # (https://platform.claude.com/docs/en/api/ip-addresses), reached on 443 when provider is
@@ -4539,11 +4539,11 @@ scale:
       requests:
         cpu: 100m
         memory: 512Mi
-  # -- Scale's jobs (one run of Claude Code or Codex in a project's development domain) are not
+  # -- Radar's jobs (one run of Claude Code or Codex in a project's development domain) are not
   # available in this chart yet. A job needs a cloud credential made for it alone, the jobs network
-  # check and Scale's model relay, which only the union-operator chart in unionai/cloud has; a
+  # check and Radar's model relay, which only the union-operator chart in unionai/cloud has; a
   # shared job identity on a service account any task can name would let a task read and change
-  # every project's jobs. Setting the image fails the render, and so does scale.config.jobs.
+  # every project's jobs. Setting the image fails the render, and so does radar.config.jobs.
   jobs:
     image:
       repository: ""

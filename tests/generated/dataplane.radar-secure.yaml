@@ -74,14 +74,45 @@ metadata:
   annotations:
     helm.sh/resource-policy: keep
 ---
-# Source: dataplane/templates/scale/networkpolicy-proxy.yaml
+# Source: dataplane/templates/radar/agent-networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: union-operator-proxy-scale
+  name: radar-agent
   namespace: union
   labels:
-    app: scale
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app: radar-agent
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: union
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - activator
+                  - autoscaler
+                  - gateway
+
+---
+# Source: dataplane/templates/radar/networkpolicy-proxy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: union-operator-proxy-radar
+  namespace: union
+  labels:
+    app: radar
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
@@ -105,6 +136,9 @@ spec:
             matchLabels:
               app.kubernetes.io/name: operator-proxy
               app.kubernetes.io/instance: release-name
+        - podSelector:
+            matchLabels:
+              app: radar-agent
       ports:
         - port: http
           protocol: TCP
@@ -127,20 +161,20 @@ spec:
           protocol: TCP
 
 ---
-# Source: dataplane/templates/scale/networkpolicy-runtime.yaml
+# Source: dataplane/templates/radar/networkpolicy-runtime.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: scale-runtime
+  name: radar-runtime
   namespace: union
   labels:
-    app: scale
+    app: radar
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
   podSelector:
     matchLabels:
-      app: scale
+      app: radar
   policyTypes:
     - Ingress
   ingress:
@@ -201,6 +235,34 @@ metadata:
   namespace: union
   annotations:
     'eks.amazonaws.com/role-arn': 'test-backend-iam-role-arn'
+
+---
+# Source: dataplane/templates/radar/agent-serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radar-agent
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: dataplane/templates/radar/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radar
+  namespace: union
+  labels:
+    app: radar
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/test-radar
+automountServiceAccountToken: false
 
 ---
 # Source: dataplane/templates/common/auth-secret.yaml
@@ -5672,11 +5734,24 @@ data:
           pathTemplate: namespace-{{.KubernetesNamespace}}.pod-{{.KubernetesPodName}}.cont-{{.KubernetesContainerName}}
           prefix: persisted-logs
         sourceType: ObjectStore
-      scale:
-        callerKeyPath: /etc/union/scale-caller/caller-key
+      radar:
+        agent:
+          answerTimeout: 600s
+          anthropicOnly: false
+          awakeFor: 10m
+          dailyDiagnoses: 20
+          dailyQuestions: 200
+          minScale: 0
+          modelFromSecret: false
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          url: http://radar-agent.union.svc.cluster.local
+        callerKeyPath: /etc/union/radar-caller/caller-key
         cluster: test-cluster-name
         organization: union
-        storageContainer: ""
+        signingKeyPath: /etc/union/radar-signing/signing-key
+        storageContainer: test-radar-bucket
       smConfig:
         awsConfig:
           account: ''
@@ -5690,11 +5765,11 @@ data:
       clusterSelector:
         type: local
       secureTunnelTenantURLPattern: "http://union-operator-proxy:8080"
-      # Serve this cluster's Scale issues to zero-trust callers.
-      scale:
+      # Serve this cluster's Radar issues to zero-trust callers.
+      radar:
         enabled: true
         clusterName: "test-cluster-name"
-        callerKeyPath: /etc/union/scale-caller/caller-key
+        callerKeyPath: /etc/union/radar-caller/caller-key
         organization: "union"
         cluster: "test-cluster-name"
         conversationRetention: "2160h"
@@ -5950,7 +6025,7 @@ data:
       url: https://test-controlplane-host/metrics/remote_write
       write_relabel_configs:
       - action: drop
-        regex: scale_.*
+        regex: radar_.*
         source_labels:
         - __name__
     rule_files:
@@ -6944,22 +7019,23 @@ data:
   rules: |
     {}
 ---
-# Source: dataplane/templates/scale/configmap.yaml
+# Source: dataplane/templates/radar/configmap.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: scale
+  name: radar
   namespace: union
   labels:
-    app: scale
+    app: radar
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 data:
   config.yaml: |
-    scale:
+    radar:
       organization: "union"
       cluster: "test-cluster-name"
-      storageContainer: ""
+      storageContainer: "test-radar-bucket"
+      signingKeyPath: /etc/radar/signing/signing-key
       notify:
         consoleURL: https://test-controlplane-host
         digest:
@@ -6990,15 +7066,34 @@ data:
             teamID: ""
           projects: []
         window: 24h
+      agent:
+        dailyDiagnoses: 20
+        enabled: true
+        timeout: 600s
+        url: http://radar-agent.union.svc.cluster.local
       detectors:
         cost:
           cloud: aws
+      fix:
+        enabled: true
       projects:
-      - scale-demo
+      - radar-demo
       retention:
         closedIssues: 8760h
         conversations: 2160h
-      shadow: true
+      shadow: false
+      git:
+        enabled: true
+        github:
+          appId: 12345
+          installationId: 0
+          apiUrl: "https://api.github.com"
+          webUrl: "https://github.com"
+          privateKeyPath: /etc/radar/github/private-key.pem
+        sources:
+          - defaultBranch: main
+            project: radar-demo
+            repo: acme/pipelines
     union:
       connection:
         host: 'dns:///test-controlplane-host'
@@ -7009,7 +7104,7 @@ data:
         unaryRPCTimeout: 30s
       auth:
         type: ClientSecret
-        clientId: "test-auth-client-id"
+        clientId: "test-cluster-name-radar"
         clientSecretLocation: /etc/union/secret/app_secret
         authorizationMetadataKey: "flyte-authorization"
         tokenRefreshWindow: 5m
@@ -7020,7 +7115,7 @@ data:
       show-source: true
     sharedService:
       metrics:
-        scope: "scale:"
+        scope: "radar:"
   storage.yaml: | 
     storage:
       container: "test-metadata-bucket"
@@ -9236,6 +9331,114 @@ spec:
     app.kubernetes.io/instance: release-name
 
 ---
+# Source: dataplane/templates/radar/agent-service.yaml
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: radar-agent
+  namespace: union
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+    networking.knative.dev/visibility: cluster-local
+spec:
+  template:
+    metadata:
+      labels:
+        app: radar-agent
+      annotations:
+        autoscaling.knative.dev/min-scale: "0"
+        autoscaling.knative.dev/max-scale: "1"
+        autoscaling.knative.dev/scale-down-delay: "10m"
+        autoscaling.knative.dev/metric: concurrency
+    spec:
+      serviceAccountName: radar-agent
+      automountServiceAccountToken: false
+      timeoutSeconds: 600
+      containerConcurrency: 4
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: radar-agent
+          image: "public.ecr.aws/p0i0a9q8/radar-agent:2026.12.3"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: h2c
+              containerPort: 8080
+          env:
+            - name: RADAR_AGENT_PORT
+              value: "8080"
+            - name: RADAR_AGENT_ORG
+              value: "union"
+            - name: RADAR_AGENT_ISSUES_URL
+              value: "http://union-operator-proxy.union.svc.cluster.local:8080"
+            - name: RADAR_AGENT_CONCURRENCY
+              value: "4"
+            - name: RADAR_AGENT_MODEL_PROVIDER
+              value: "openai"
+            - name: RADAR_AGENT_MODEL
+              value: "claude-opus-5-5"
+            - name: RADAR_AGENT_MODEL_BASE_URL
+              value: "http://llm-gateway.union.svc.cluster.local/v1"
+            - name: RADAR_AGENT_MODEL_API_KEY_FILE
+              value: /etc/radar-agent/model/api-key
+            - name: RADAR_AGENT_FLYTE_ENDPOINT
+              value: "dns:///test-controlplane-host"
+            - name: RADAR_AGENT_FLYTE_CLIENT_ID
+              value: "test-cluster-name-radar"
+            - name: RADAR_AGENT_FLYTE_CLIENT_SECRET_FILE
+              value: /etc/radar-agent/app/app_secret
+            - name: RADAR_AGENT_READ_LOGS
+              value: "true"
+            - name: RADAR_AGENT_DEV_DOMAIN
+              value: "development"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: 100m
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: app
+              mountPath: /etc/radar-agent/app
+              readOnly: true
+            - name: model
+              mountPath: /etc/radar-agent/model
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: app
+          secret:
+            secretName: union-radar
+            defaultMode: 0440
+            items:
+              - key: app_secret
+                path: app_secret
+        - name: model
+          secret:
+            secretName: radar-agent-model
+            defaultMode: 0440
+            items:
+              - key: api-key
+                path: api-key
+
+---
 # Source: dataplane/templates/webhook/service.yaml
 apiVersion: v1
 kind: Service
@@ -9761,7 +9964,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "c7973eca1408862eca1508b4d7d8af4852242c8ba65e36c8f36d0913d4859358"
+        configChecksum: "4992a4c958a70752bb139bfab790e40deb1a231bcd43c71cfec00a6ac82b86b2"
         
       labels:
         
@@ -9781,9 +9984,9 @@ spec:
         - name: secret-volume
           secret:
             secretName: union-secret-auth
-        - name: scale-caller
+        - name: radar-caller
           secret:
-            secretName: scale-caller
+            secretName: radar-caller
             defaultMode: 0440
             items:
               - key: caller-key
@@ -9807,8 +10010,8 @@ spec:
               name: config-volume
             - mountPath: /etc/union/secret
               name: secret-volume
-            - mountPath: /etc/union/scale-caller
-              name: scale-caller
+            - mountPath: /etc/union/radar-caller
+              name: radar-caller
               readOnly: true
           args:
             - dataproxy
@@ -11133,7 +11336,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "c7973eca1408862eca1508b4d7d8af4852242c8ba65e36c8f36d0913d4859358"
+        configChecksum: "4992a4c958a70752bb139bfab790e40deb1a231bcd43c71cfec00a6ac82b86b2"
         karpenter.sh/do-not-disrupt: "true"
         
       labels:
@@ -11153,9 +11356,17 @@ spec:
         - name: secret-volume
           secret:
             secretName: union-secret-auth
-        - name: scale-caller
+        - name: radar-signing
           secret:
-            secretName: scale-caller
+            secretName: radar-signing
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: signing-key
+                path: signing-key
+        - name: radar-caller
+          secret:
+            secretName: radar-caller
             optional: true
             defaultMode: 0440
             items:
@@ -11183,8 +11394,11 @@ spec:
               name: config-volume
             - mountPath: /etc/union/secret
               name: secret-volume
-            - mountPath: /etc/union/scale-caller
-              name: scale-caller
+            - mountPath: /etc/union/radar-signing
+              name: radar-signing
+              readOnly: true
+            - mountPath: /etc/union/radar-caller
+              name: radar-caller
               readOnly: true
           args:
             - operator
@@ -11285,7 +11499,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "c7973eca1408862eca1508b4d7d8af4852242c8ba65e36c8f36d0913d4859358"
+        configChecksum: "4992a4c958a70752bb139bfab790e40deb1a231bcd43c71cfec00a6ac82b86b2"
         
       labels:
         
@@ -11395,14 +11609,14 @@ spec:
       
 
 ---
-# Source: dataplane/templates/scale/deployment.yaml
+# Source: dataplane/templates/radar/deployment.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: scale
+  name: radar
   namespace: union
   labels:
-    app: scale
+    app: radar
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
@@ -11412,17 +11626,17 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app: scale
+      app: radar
   template:
     metadata:
       annotations:
-        configChecksum: "526e0244cf8565fd5b2290fce2cd2066aede47220ef89c31a12d137284f8942"
+        configChecksum: "d627670e248dc593347cb1e520d1f60e545e21afc1e0db41bae7315cae98a20"
       labels:
-        app: scale
+        app: radar
         platform.union.ai/service-group: release-name
         app.kubernetes.io/managed-by: Helm
     spec:
-      serviceAccountName: union-system
+      serviceAccountName: radar
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 65532
@@ -11432,18 +11646,36 @@ spec:
       volumes:
         - name: config-volume
           configMap:
-            name: scale
+            name: radar
         - name: secret-volume
           secret:
-            secretName: union-secret-auth
+            secretName: union-radar
             defaultMode: 0440
             items:
-              - key: client_secret
+              - key: app_secret
                 path: app_secret
+        - name: signing
+          secret:
+            secretName: radar-signing
+            defaultMode: 0440
+            items:
+              - key: signing-key
+                path: signing-key
         - name: tmp
           emptyDir: {}
+        - name: fix-writer-secret
+          secret:
+            secretName: union-radar-fix-writer
+            defaultMode: 0440
+        - name: github-app
+          secret:
+            secretName: radar-github-app
+            defaultMode: 0440
+            items:
+              - key: private-key.pem
+                path: private-key.pem
       containers:
-        - name: scale
+        - name: radar
           image: "public.ecr.aws/unionai/unionoperator:2026.12.3"
           imagePullPolicy: IfNotPresent
           terminationMessagePolicy: FallbackToLogsOnError
@@ -11454,7 +11686,7 @@ spec:
               - ALL
             readOnlyRootFilesystem: true
           command:
-            - scale
+            - radar
             - run
             - --config
             - /etc/config/*.yaml
@@ -11486,6 +11718,15 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            - name: signing
+              mountPath: /etc/radar/signing
+              readOnly: true
+            - name: fix-writer-secret
+              mountPath: /etc/union/radar-fix-writer
+              readOnly: true
+            - name: github-app
+              mountPath: /etc/radar/github
+              readOnly: true
 
 ---
 # Source: dataplane/templates/webhook/deployment.yaml

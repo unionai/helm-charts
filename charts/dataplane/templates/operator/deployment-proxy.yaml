@@ -40,30 +40,30 @@ spec:
           secret:
             secretName: {{ .Values.operator.secretName }}
         {{- end }}
-        {{- if and .Values.scale.enabled .Values.scale.signing.secretName }}
-        {{- /* The key Scale's objects are signed with, shared with the Scale runtime. Optional, as is
+        {{- if and .Values.radar.enabled .Values.radar.signing.secretName }}
+        {{- /* The key Radar's objects are signed with, shared with the Radar runtime. Optional, as is
                the caller key below: a missing or misnamed secret must not keep the whole proxy
-               from starting. Without the file the proxy refuses only Scale's calls. */}}
-        - name: scale-signing
+               from starting. Without the file the proxy refuses only Radar's calls. */}}
+        - name: radar-signing
           secret:
-            secretName: {{ .Values.scale.signing.secretName }}
+            secretName: {{ .Values.radar.signing.secretName }}
             optional: true
             defaultMode: 0440
             items:
-              - key: {{ .Values.scale.signing.key }}
-                path: {{ .Values.scale.signing.key }}
+              - key: {{ .Values.radar.signing.key }}
+                path: {{ .Values.radar.signing.key }}
         {{- end }}
-        {{- if and .Values.scale.enabled .Values.scale.callerAuth.secretName }}
-        {{- /* The key the dataproxy signs Scale caller assertions with (this cluster's). Only the
-               proxy mounts it; the Scale runtime does not need it. */}}
-        - name: scale-caller
+        {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+        {{- /* The key the dataproxy signs Radar caller assertions with (this cluster's). Only the
+               proxy mounts it; the Radar runtime does not need it. */}}
+        - name: radar-caller
           secret:
-            secretName: {{ .Values.scale.callerAuth.secretName }}
+            secretName: {{ .Values.radar.callerAuth.secretName }}
             optional: true
             defaultMode: 0440
             items:
-              - key: {{ .Values.scale.callerAuth.key }}
-                path: {{ .Values.scale.callerAuth.key }}
+              - key: {{ .Values.radar.callerAuth.key }}
+                path: {{ .Values.radar.callerAuth.key }}
         {{- end }}
       {{- with .Values.proxy.additionalVolumes -}}
       {{ tpl (toYaml .) $ | nindent 8 }}
@@ -77,8 +77,8 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "proxy.serviceAccountName" . }}
       {{- $podSecurityContext := deepCopy (.Values.proxy.podSecurityContext | default dict) }}
-      {{- if and .Values.scale.enabled (or .Values.scale.signing.secretName .Values.scale.callerAuth.secretName) (not (hasKey $podSecurityContext "fsGroup")) }}
-      {{- /* Scale's keys are mounted 0440 and root-owned; fsGroup lets the proxy read them. */}}
+      {{- if and .Values.radar.enabled (or .Values.radar.signing.secretName .Values.radar.callerAuth.secretName) (not (hasKey $podSecurityContext "fsGroup")) }}
+      {{- /* Radar's keys are mounted 0440 and root-owned; fsGroup lets the proxy read them. */}}
       {{- $_ := set $podSecurityContext "fsGroup" 65532 }}
       {{- end }}
       securityContext:
@@ -99,14 +99,14 @@ spec:
             - mountPath: /etc/union/secret
               name: secret-volume
             {{- end }}
-            {{- if and .Values.scale.enabled .Values.scale.signing.secretName }}
-            - mountPath: /etc/union/scale-signing
-              name: scale-signing
+            {{- if and .Values.radar.enabled .Values.radar.signing.secretName }}
+            - mountPath: /etc/union/radar-signing
+              name: radar-signing
               readOnly: true
             {{- end }}
-            {{- if and .Values.scale.enabled .Values.scale.callerAuth.secretName }}
-            - mountPath: /etc/union/scale-caller
-              name: scale-caller
+            {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+            - mountPath: /etc/union/radar-caller
+              name: radar-caller
               readOnly: true
             {{- end }}
           {{- with .Values.proxy.additionalVolumeMounts -}}
@@ -135,10 +135,10 @@ spec:
             {{- with .Values.proxy.podEnv }}
             {{- toYaml . | nindent 10 }}
             {{- end }}
-            {{- if and .Values.scale.enabled .Values.scale.signing.acceptUnsignedUntil }}
-            {{- /* Shared with the Scale runtime (templates/scale/deployment.yaml). */}}
-          - name: SCALE_SIGNING_ACCEPT_UNSIGNED_UNTIL
-            value: {{ .Values.scale.signing.acceptUnsignedUntil | quote }}
+            {{- if and .Values.radar.enabled .Values.radar.signing.acceptUnsignedUntil }}
+            {{- /* Shared with the Radar runtime (templates/radar/deployment.yaml). */}}
+          - name: RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL
+            value: {{ .Values.radar.signing.acceptUnsignedUntil | quote }}
             {{- end }}
         {{- if .Values.operator.enableTunnelService }}
         - name: "tunnel"

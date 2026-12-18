@@ -1,23 +1,23 @@
-{{- if and .Values.scale.enabled .Values.scale.agent.enabled }}
-{{- $agent := .Values.scale.agent }}
-{{- /* Scale's agent (unionai/cloud scale/agent). A Knative service visible only inside the
+{{- if and .Values.radar.enabled .Values.radar.agent.enabled }}
+{{- $agent := .Values.radar.agent }}
+{{- /* Radar's agent (unionai/cloud radar/agent). A Knative service visible only inside the
        cluster. It scales between minScale (0 by default: to zero when idle) and maxScale
        replicas; the activator holds a request while it wakes. It needs no GPU: the model runs at
-       its provider. Its required settings are checked in scale.guards (templates/scale/_scale.tpl)
-       and scale.agent.modelGuards (templates/scale/_agent.tpl). */}}
+       its provider. Its required settings are checked in radar.guards (templates/radar/_radar.tpl)
+       and radar.agent.modelGuards (templates/radar/_agent.tpl). */}}
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
-  name: scale-agent
+  name: radar-agent
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "scale-agent.labels" . | nindent 4 }}
+    {{- include "radar-agent.labels" . | nindent 4 }}
     networking.knative.dev/visibility: cluster-local
 spec:
   template:
     metadata:
       labels:
-        app: scale-agent
+        app: radar-agent
         {{- with $agent.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -27,7 +27,7 @@ spec:
         autoscaling.knative.dev/scale-down-delay: {{ $agent.scaleDownDelay | quote }}
         autoscaling.knative.dev/metric: concurrency
     spec:
-      serviceAccountName: scale-agent
+      serviceAccountName: radar-agent
       automountServiceAccountToken: false
       timeoutSeconds: {{ $agent.timeoutSeconds | int }}
       {{- /* As many requests as the agent runs at once; Knative's queue holds the rest, so none
@@ -48,7 +48,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - name: scale-agent
+        - name: radar-agent
           image: "{{ $agent.image.repository }}:{{ $agent.image.tag | default .Values.image.union.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ $agent.image.pullPolicy }}
           ports:
@@ -56,46 +56,46 @@ spec:
             - name: h2c
               containerPort: 8080
           env:
-            - name: SCALE_AGENT_PORT
+            - name: RADAR_AGENT_PORT
               value: "8080"
-            - name: SCALE_AGENT_ORG
-              value: {{ include "scale.org" . | quote }}
-            - name: SCALE_AGENT_ISSUES_URL
+            - name: RADAR_AGENT_ORG
+              value: {{ include "radar.org" . | quote }}
+            - name: RADAR_AGENT_ISSUES_URL
               value: "http://{{ include "union-operator.fullname" . }}-proxy.{{ .Release.Namespace }}.svc.cluster.local:8080"
-            - name: SCALE_AGENT_CONCURRENCY
+            - name: RADAR_AGENT_CONCURRENCY
               value: {{ $agent.concurrency | quote }}
-            - name: SCALE_AGENT_MODEL_PROVIDER
+            - name: RADAR_AGENT_MODEL_PROVIDER
               value: {{ $agent.model.provider | default "openai" | quote }}
-            - name: SCALE_AGENT_MODEL
+            - name: RADAR_AGENT_MODEL
               value: {{ $agent.model.name | quote }}
             {{- with $agent.model.baseURL }}
-            - name: SCALE_AGENT_MODEL_BASE_URL
+            - name: RADAR_AGENT_MODEL_BASE_URL
               value: {{ . | quote }}
             {{- end }}
             {{- if eq ($agent.model.provider | default "openai") "anthropic" }}
-            - name: SCALE_AGENT_MODEL_EFFORT
+            - name: RADAR_AGENT_MODEL_EFFORT
               value: {{ $agent.model.effort | default "" | quote }}
-            - name: SCALE_AGENT_MODEL_REFUSAL_FALLBACK
+            - name: RADAR_AGENT_MODEL_REFUSAL_FALLBACK
               value: {{ $agent.model.refusalFallback | quote }}
             {{- end }}
             {{- if $agent.model.headersSecret.name }}
-            - name: SCALE_AGENT_MODEL_HEADERS_FILE
-              value: /etc/scale-agent/model-headers/{{ $agent.model.headersSecret.key }}
+            - name: RADAR_AGENT_MODEL_HEADERS_FILE
+              value: /etc/radar-agent/model-headers/{{ $agent.model.headersSecret.key }}
             {{- end }}
             {{- if $agent.model.apiKeySecret.name }}
-            - name: SCALE_AGENT_MODEL_API_KEY_FILE
-              value: /etc/scale-agent/model/{{ $agent.model.apiKeySecret.key }}
+            - name: RADAR_AGENT_MODEL_API_KEY_FILE
+              value: /etc/radar-agent/model/{{ $agent.model.apiKeySecret.key }}
             {{- end }}
-            - name: SCALE_AGENT_FLYTE_ENDPOINT
+            - name: RADAR_AGENT_FLYTE_ENDPOINT
               value: {{ include "dataplane.cp.endpoint" . | quote }}
-            - name: SCALE_AGENT_FLYTE_CLIENT_ID
-              value: {{ tpl (.Values.scale.auth.appId | toString) $ | quote }}
-            - name: SCALE_AGENT_FLYTE_CLIENT_SECRET_FILE
-              value: /etc/scale-agent/app/app_secret
-            - name: SCALE_AGENT_READ_LOGS
+            - name: RADAR_AGENT_FLYTE_CLIENT_ID
+              value: {{ tpl (.Values.radar.auth.appId | toString) $ | quote }}
+            - name: RADAR_AGENT_FLYTE_CLIENT_SECRET_FILE
+              value: /etc/radar-agent/app/app_secret
+            - name: RADAR_AGENT_READ_LOGS
               value: {{ $agent.readLogs | quote }}
-            - name: SCALE_AGENT_DEV_DOMAIN
-              value: {{ include "scale.agent.devDomain" . | quote }}
+            - name: RADAR_AGENT_DEV_DOMAIN
+              value: {{ include "radar.agent.devDomain" . | quote }}
           securityContext:
             {{- toYaml $agent.securityContext | nindent 12 }}
           resources:
@@ -104,28 +104,28 @@ spec:
             - name: tmp
               mountPath: /tmp
             - name: app
-              mountPath: /etc/scale-agent/app
+              mountPath: /etc/radar-agent/app
               readOnly: true
             {{- if $agent.model.apiKeySecret.name }}
             - name: model
-              mountPath: /etc/scale-agent/model
+              mountPath: /etc/radar-agent/model
               readOnly: true
             {{- end }}
             {{- if $agent.model.headersSecret.name }}
             - name: model-headers
-              mountPath: /etc/scale-agent/model-headers
+              mountPath: /etc/radar-agent/model-headers
               readOnly: true
             {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
-        {{- /* Only the Scale app's client secret, which can view runs and tasks and nothing else. */}}
+        {{- /* Only the Radar app's client secret, which can view runs and tasks and nothing else. */}}
         - name: app
           secret:
-            secretName: {{ .Values.scale.auth.secretName }}
+            secretName: {{ .Values.radar.auth.secretName }}
             defaultMode: 0440
             items:
-              - key: {{ .Values.scale.auth.secretKey }}
+              - key: {{ .Values.radar.auth.secretKey }}
                 path: app_secret
         {{- with $agent.model.apiKeySecret.name }}
         - name: model
