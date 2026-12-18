@@ -2201,17 +2201,17 @@ binds it, and the quarantine guard compares it with the operator's account.
 {{- end -}}
 
 {{/*
-prometheus.extraScrapeConfigs, templated, with the GPU fault handling parts added to
-its jobs. They are added here rather than written in the value, so a value from an
-older chart (helm upgrade --reuse-values) or your own keeps them. With the watcher, the
-first keep rule on __name__ of the kube-state-metrics job also keeps the series that
-UnionDPGPUFaultWatcherUnavailable and the dashboard read, and a union-gpufaultwatcher
-job scrapes the agent pods directly, since one Endpoints object lists at most 1000. Its
-name is not gpufaultwatcher, the name of the older chart's job, which scraped a Service
-the chart no longer renders and which --reuse-values may keep. With
-quarantine, the union-services job gives the operator's quarantine series without a
-namespace the release namespace, the only one it discovers. Without either, the value
-renders as written.
+prometheus.extraScrapeConfigs, templated, with the GPU fault handling parts added to its
+jobs. They are added here rather than written in the value, so a value from an older
+chart (helm upgrade --reuse-values) or your own keeps them. The first keep rule on
+__name__ of the kube-state-metrics job also keeps every series the GPU alerts and the
+dashboard read. A keep rule without a regex keeps all series, so it stays as written.
+With the watcher, a union-gpufaultwatcher job scrapes the agent pods directly, since one
+Endpoints object lists at most 1000. Its name is not gpufaultwatcher, the name of the
+older chart's job, which scraped a Service the chart no longer renders and which
+--reuse-values may keep. With quarantine, the union-services job gives the operator's
+quarantine series without a namespace the release namespace, the only one it discovers.
+Without either, the value renders as written.
 */}}
 {{- define "prometheus.extraScrapeConfigs" -}}
 {{- $configs := tpl (.Values.prometheus.extraScrapeConfigs | default "") . -}}
@@ -2219,17 +2219,28 @@ renders as written.
 {{- $quarantine := include "gpuQuarantine.enabled" . -}}
 {{- if or $watcher $quarantine -}}
 {{- $jobs := fromYamlArray $configs -}}
+{{- /* Every kube-state-metrics series the GPU alerts and the dashboard read. */ -}}
+{{- $keep := list "kube_node_status_condition" "kube_node_info" -}}
+{{- if $watcher -}}
+{{- $keep = concat $keep (list "kube_node_created" "kube_pod_info" "kube_pod_created" "kube_pod_deletion_timestamp" "kube_pod_status_phase" "kube_pod_status_ready" "kube_daemonset_status_number_unavailable" "kube_daemonset_status_desired_number_scheduled" "kube_daemonset_status_current_number_scheduled" "kube_daemonset_status_number_ready") -}}
+{{- end -}}
 {{- if not (kindIs "map" (first $jobs | default dict)) -}}
 {{- fail (printf "prometheus.extraScrapeConfigs is not a YAML list of scrape jobs, so the chart cannot add the GPU fault handling scrape settings: %v" (first $jobs)) -}}
 {{- end -}}
 {{- $names := list -}}
 {{- range $job := $jobs -}}
 {{- $names = append $names (toString $job.job_name) -}}
-{{- if and $watcher (eq (toString $job.job_name) "kube-state-metrics") -}}
+{{- if eq (toString $job.job_name) "kube-state-metrics" -}}
 {{- $extended := false -}}
 {{- range $rule := $job.metric_relabel_configs | default list -}}
-{{- if and (not $extended) (eq (toString $rule.action) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") -}}
-{{- $_ := set $rule "regex" (printf "%s|kube_daemonset_status_(desired_number_scheduled|current_number_scheduled|number_ready)|kube_pod_status_ready|kube_pod_created|kube_pod_deletion_timestamp" $rule.regex) -}}
+{{- if and (not $extended) (eq (toString $rule.action) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") (hasKey $rule "regex") -}}
+{{- $regex := toString $rule.regex -}}
+{{- range $name := $keep -}}
+{{- if not (regexMatch (printf "^(?:%s)$" $regex) $name) -}}
+{{- $regex = printf "%s|%s" $regex $name -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $rule "regex" $regex -}}
 {{- $extended = true -}}
 {{- end -}}
 {{- end -}}

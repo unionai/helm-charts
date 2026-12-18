@@ -2709,10 +2709,11 @@ prometheus:
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
   # on the subchart. The chart's own ConfigMap (templates/prometheus/configmap.yaml)
   # adds the GPU fault handling parts to these jobs, so they also come with a value from
-  # an older chart or your own: with the GPU fault watcher on, the kube-state-metrics
-  # job's keep rule also keeps the series the watcher alert and dashboard read, and a
-  # gpufaultwatcher job scrapes the agent pods. With config.gpuQuarantine.enabled the
-  # union-services job labels the operator's quarantine metrics with their namespace.
+  # an older chart or your own: with the GPU fault watcher or quarantine on, the
+  # kube-state-metrics job's first keep rule on __name__ also keeps the series the GPU
+  # alerts and dashboard read. With the watcher, a union-gpufaultwatcher job scrapes
+  # the agent pods. With config.gpuQuarantine.enabled the union-services job labels
+  # the operator's quarantine metrics with their namespace.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -3111,11 +3112,14 @@ proxy:
   gpuNodes:
     # -- Let the proxy list and watch nodes across the cluster for the console's GPUs
     # tab, and with singleNamespace also pods. With split accounts proxy-system gains
-    # the node read, and with singleNamespace the pod read. On the shared union-system
-    # account it gains the pod read with singleNamespace and apps off, unless
+    # the node read, and with singleNamespace the pod read. The shared union-system
+    # account gains the node read when the operator has none of its own (node capacity
+    # reporting off, and disableClusterPermissions true or billing None with usage
+    # collection off), and the pod read with singleNamespace and apps off, unless
     # config.operator.clusterHealth.nodeCapacity.enabled and clusterWidePods are both
-    # true, and nothing otherwise (README, "RBAC"). Set to false to leave it out: the GPUs tab then has no
-    # node data unless the account gets these reads from another role.
+    # true. What union-system gains reaches every workload on it. README, "RBAC", has
+    # the table. Set to false to leave it out: the GPUs tab then has no node data
+    # unless the account gets these reads from another role.
     enabled: true
   autoscaling:
     enabled: false

@@ -792,7 +792,7 @@ whichever of the two features are on:
 | `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes, or reported one late, after a restart or a scrape gap, that is newer than any it reported in the hour before. A fault the watcher reports after more than about 70 minutes down does not alert; `UnionDPGPUFaultUnresolved` covers it. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. It reads only kube-state-metrics, so it also comes with quarantine alone. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
-| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, an agent pod that is Pending or Running, not being deleted, and created more than 10 minutes ago was not ready, so faults on its node go unreported. It also fires for a node that kube-state-metrics still reports with a failed agent pod and no ready one, as when each new agent pod is evicted before it is 10 minutes old. This case has no 10-minute grace. It also fires when the DaemonSet could not create a pod for a node, and when kube-state-metrics reports no agent DaemonSet. New nodes whose agent pod is still starting do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | With the watcher alone, the agent reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop. Next to another component, it requests `unionNodeAgent.resources` and runs at the agent's priority class, so look first for a crash loop or a component that is not ready: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
+| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, timed per node, a node older than 10 minutes that had an agent pod in the last hour had no ready agent pod while the DaemonSet reported a pod unavailable, so faults on that node go unreported. This counts across pod replacements, so it also fires when each new agent pod fails or is evicted before it is ready. It also fires for an agent pod that waits more than 10 minutes for a node, when the DaemonSet lacks pods for more nodes than were created in the last 10 minutes, and when kube-state-metrics reports no agent DaemonSet. While nodes keep arriving, that count can hide a node that never got a pod. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | With the watcher alone, the agent reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop. Next to another component, it requests `unionNodeAgent.resources` and runs at the agent's priority class, so look first for a crash loop or a component that is not ready: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
 
 The alerts and the dashboard read these series. A Prometheus of your own must keep
 them, with their `namespace`, `pod`, `node`, `daemonset`, `created_by_kind`,
@@ -800,7 +800,7 @@ them, with their `namespace`, `pod`, `node`, `daemonset`, `created_by_kind`,
 labels:
 
 - from kube-state-metrics: `kube_node_status_condition`, `kube_node_info`,
-  `kube_pod_info`, `kube_pod_created`, `kube_pod_deletion_timestamp`,
+  `kube_node_created`, `kube_pod_info`, `kube_pod_created`, `kube_pod_deletion_timestamp`,
   `kube_pod_status_phase`, `kube_pod_status_ready`,
   `kube_daemonset_status_number_unavailable`,
   `kube_daemonset_status_desired_number_scheduled`,
@@ -948,14 +948,16 @@ pods in every namespace through its work-namespace role. What the account gains:
 | --- | --- |
 | Split accounts (`commonServiceAccount.enabled: false`), `singleNamespace` | `proxy-system`: nodes and pods, `list` and `watch` |
 | Split accounts, `singleNamespace: false` | `proxy-system`: nodes, `list` and `watch` |
-| Shared `union-system`, `singleNamespace`, `apps.enabled: false`, without `config.operator.clusterHealth.nodeCapacity.enabled` and `clusterWidePods` both true | pods `list` and `watch` in all namespaces, for every workload on `union-system`, Fluent Bit included |
+| Shared `union-system`, without `config.operator.clusterHealth.nodeCapacity.enabled`, and with `disableClusterPermissions` true (in `config.operator` or `config.configOverrides.operator`) or with `config.operator.billing.model: None`, `config.operator.collectUsages.enabled: false` and serverless usage collection off | nodes `list` and `watch` |
+| Shared `union-system`, `singleNamespace`, `apps.enabled: false`, without `config.operator.clusterHealth.nodeCapacity.enabled` and `clusterWidePods` both true | pods `list` and `watch` in all namespaces |
 | Shared `union-system`, any other setup | nothing: other roles on the account already grant these reads |
 
+Both shared-account rows can apply at once. A read that `union-system` gains reaches
+every workload on that account, Fluent Bit included.
+
 Set `proxy.gpuNodes.enabled: false` to leave the grant out. The GPUs tab then has no
-node data unless the account gets these reads from another role: with split accounts it
-has no node read, and on the shared `union-system` account with `singleNamespace` and
-apps off it has the node read but the pod read only with
-`config.operator.clusterHealth.nodeCapacity.enabled` and `clusterWidePods` both true.
+node data unless the account gets these reads from another role, as the rows that gain
+nothing show.
 
 [docs/rbac/](docs/rbac/README.md) is the full reference:
 

@@ -10,12 +10,15 @@
   true`), also when the GPU fault watcher and quarantine are off, and when the key is
   missing after `helm upgrade --reuse-values`.
 - What the proxy's account gains: with `commonServiceAccount.enabled: false`,
-  `proxy-system` gains nodes, and with `singleNamespace` also pods. On the shared
-  `union-system` account with `singleNamespace` and `apps.enabled: false`, and
-  without `config.operator.clusterHealth.nodeCapacity.enabled` and `clusterWidePods`
-  both true, the account gains pods in all namespaces, for every workload on it, Fluent
-  Bit included. On the shared account otherwise it gains nothing, since
-  other roles already grant these reads.
+  `proxy-system` gains nodes, and with `singleNamespace` also pods. The shared
+  `union-system` account gains nodes when the operator has no node read of its own:
+  `config.operator.clusterHealth.nodeCapacity.enabled` is off, and either
+  `disableClusterPermissions` is true or the billing model is `None` with usage
+  collection off. It gains pods in all namespaces with `singleNamespace` and
+  `apps.enabled: false`, unless `nodeCapacity.enabled` and `clusterWidePods` are both
+  true. A read that `union-system` gains reaches every workload on it, Fluent Bit
+  included. Otherwise the shared account gains nothing, since other roles already grant
+  these reads. The README section "RBAC" has the table.
 - To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
   data unless the proxy's account has these reads from another role.
 

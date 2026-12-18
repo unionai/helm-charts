@@ -361,6 +361,20 @@ class GpuFaultWatcherTest(unittest.TestCase):
         docs = render(agent("readiness", "broker", image={"union": {"tag": "2026.10.0"}}))
         self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
 
+    def test_metrics_port_is_a_whole_tcp_port(self):
+        # The probe and container port take it as an integer, and the watcher binds it as
+        # written, so both must be the same whole port.
+        for port in (9096.5, 0, 65536, "9096"):
+            with self.subTest(port=port):
+                stderr = render(watcher(metricsPort=port), success=False)
+                self.assertIn("gpuFaultWatcher.metricsPort must be a whole TCP port", stderr)
+        docs = render(watcher(metricsPort=65535))
+        pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
+        ports = [p["containerPort"] for c in pod["containers"] for p in c.get("ports", [])]
+        self.assertIn(65535, ports)
+        config = yaml.safe_load(find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"])
+        self.assertEqual(config["gpuFaultWatcher"]["metricsBindAddress"], ":65535")
+
     def test_config_change_restarts_the_watcher(self):
         def checksum(values):
             pod = find(render(values), "DaemonSet", "union-node-agent")["spec"]["template"]
@@ -2561,15 +2575,20 @@ class GpuMonitoringTest(unittest.TestCase):
         self.assertIn("is not a YAML list of scrape jobs", render(values, success=False))
 
     def test_embedded_prometheus_keeps_the_kube_state_metrics_the_dashboard_and_alerts_read(self):
-        docs = render({**WATCHER, **ALERTING})
-        config = find(docs, "ConfigMap", "gpu-test-prometheus")
-        prometheus = yaml.safe_load(config["data"]["prometheus.yml"])
-        job = next(j for j in prometheus["scrape_configs"] if j["job_name"] == "kube-state-metrics")
-        keep = next(
-            r
-            for r in job["metric_relabel_configs"]
-            if r["action"] == "keep" and r["source_labels"] == ["__name__"]
-        )
+        def kube_state_metrics_job(values):
+            config = find(render(values), "ConfigMap", "gpu-test-prometheus")
+            jobs = yaml.safe_load(config["data"]["prometheus.yml"])["scrape_configs"]
+            return next(j for j in jobs if j["job_name"] == "kube-state-metrics")
+
+        own = """
+- job_name: kube-state-metrics
+  metric_relabel_configs:
+    - source_labels: [__name__]
+      regex: "kube_pod_info"
+      action: keep
+"""
+        on = {**WATCHER, **QUARANTINE, **ALERTING}
+        docs = render(on)
         exprs = [
             target["expr"]
             for panel in dashboard(docs)["panels"]
@@ -2579,17 +2598,30 @@ class GpuMonitoringTest(unittest.TestCase):
         metrics = {m for expr in exprs for m in re.findall(r"\bkube_[a-z_]+", expr)}
         self.assertTrue(
             {
+                "kube_daemonset_status_number_unavailable",
                 "kube_daemonset_status_number_ready",
-                "kube_daemonset_status_current_number_scheduled",
-                "kube_pod_created",
+                "kube_node_created",
+                "kube_node_status_condition",
                 "kube_pod_deletion_timestamp",
-                "kube_pod_status_ready",
             }
             <= metrics
         )
-        for metric in metrics:
-            with self.subTest(metric=metric):
-                self.assertRegex(metric, f"^(?:{keep['regex']})$")
+        for name, extra in (("default", {}), ("own", {"prometheus": {"extraScrapeConfigs": own}})):
+            rules = kube_state_metrics_job({**on, **extra})["metric_relabel_configs"]
+            keep = next(
+                r for r in rules if r["action"] == "keep" and r["source_labels"] == ["__name__"]
+            )
+            for metric in metrics:
+                with self.subTest(value=name, metric=metric):
+                    self.assertRegex(metric, f"^(?:{keep['regex']})$")
+            # Names the regex already keeps are not added again.
+            self.assertEqual(keep["regex"].count("kube_pod_info"), 1)
+        # A keep rule without a regex keeps every series, so it stays as written.
+        no_regex = own.replace('      regex: "kube_pod_info"\n', "")
+        job = kube_state_metrics_job({**on, "prometheus": {"extraScrapeConfigs": no_regex}})
+        self.assertEqual(
+            job["metric_relabel_configs"], [{"source_labels": ["__name__"], "action": "keep"}]
+        )
 
     def test_embedded_prometheus_labels_operator_metrics_with_the_namespace_for_quarantine(self):
         # The dashboard's quarantine panels filter on namespace.
@@ -2879,6 +2911,24 @@ class GpuNodesApiTest(unittest.TestCase):
                 )
                 self.assertEqual(on, off)
 
+    def test_shared_account_gains_the_node_read_when_the_operator_has_none(self):
+        # Without node capacity reporting, the operator reads nodes only with cluster
+        # permissions and billing or usage collection on, so union-system gains it.
+        no_node_read = {
+            "cluster permissions off": {"operator": {"disableClusterPermissions": True}},
+            "billing and usages off": {
+                "operator": {"billing": {"model": "None"}, "collectUsages": {"enabled": False}}
+            },
+        }
+        for name, config in no_node_read.items():
+            with self.subTest(setup=name):
+                values = {"singleNamespace": False, "config": config}
+                on = proxy_cluster_reads(render(values), {"nodes"})
+                off = proxy_cluster_reads(
+                    render({**values, "proxy": {"gpuNodes": {"enabled": False}}}), {"nodes"}
+                )
+                self.assertEqual((on["nodes"], off["nodes"]), ({"list", "watch"}, set()))
+
     def test_proxy_reads_nothing_more_in_single_namespace(self):
         docs = render({"singleNamespace": True})
         role = find(docs, "ClusterRole", "union-proxy-cluster-read")
@@ -2961,6 +3011,18 @@ def agent_pod_metrics(
     if deleted is not None:
         series.append({"series": f"kube_pod_deletion_timestamp{{{selector}}}", "values": deleted})
     return series
+
+
+def node_metrics(node, created=-DAY, present="1x90", **labels):
+    """kube-state-metrics series of a node: info and creation time."""
+    selector = ", ".join(f'{k}="{v}"' for k, v in {"node": node, **labels}.items())
+    return [
+        {"series": f"kube_node_info{{{selector}}}", "values": present},
+        {
+            "series": f"kube_node_created{{{selector}}}",
+            "values": re.sub(r"\b1x", f"{created}x", present),
+        },
+    ]
 
 
 def agent_daemonset(unavailable, desired="1x90", current="1x90", **labels):
@@ -3117,9 +3179,9 @@ PROMTOOL_CASES = [
             ("65m", "UnionDPGPUFaultUnresolved", [fired(node="faulted")]),
         ],
     ),
-    # UnionDPGPUFaultWatcherUnavailable, one case per pod and node state. "Old" is a pod
-    # created a day ago, "new" one created during the test. Down from 10m means the
-    # alert fires after 40m.
+    # UnionDPGPUFaultWatcherUnavailable, one case per pod and node state. An "old" node
+    # or pod was created a day ago, a "new" one during the test. A node down from 10m
+    # makes the alert fire after 40m.
     # A new node whose pod is not created yet: no pod is bound for 3 of every 5 minutes
     # while nodes keep coming, which never lasts 30m.
     (
@@ -3130,93 +3192,126 @@ PROMTOOL_CASES = [
     # and Ready 9 minutes after it was created.
     (
         [
-            *agent_daemonset("0x10 1x9 0x70", current="1x10 0x5 1x75"),
+            *agent_daemonset("0x10 1x9 0x71"),
+            *node_metrics("new", created=600, present="_x10 1x80"),
             *agent_pod_metrics(
                 "new",
                 node="",
                 created=600,
-                phases={"Pending": "_x10 1x8 0x72", "Running": "_x10 0x8 1x72"},
-                ready="_x10 0x8 1x72",
+                present="_x10 1x4 stale",
+                phases={"Pending": "_x10 1x4 stale"},
+            ),
+            *agent_pod_metrics(
+                "new",
+                node="new",
+                created=600,
+                present="_x15 1x75",
+                phases={"Pending": "_x15 1x3 0x71", "Running": "_x15 0x3 1x71"},
+                ready="_x15 0x3 1x71",
             ),
         ],
         [("45m", UNAVAILABLE, [])],
     ),
-    # A new node's pod Running but not Ready: quiet while it is new, then down from
-    # 10 minutes after it was created.
+    # A new node's pod Running but never Ready: quiet while the node is new, then down
+    # from when the node is 10 minutes old.
     (
         [
             *agent_daemonset("0x10 1x80"),
-            *agent_pod_metrics("slow", node="new", created=600, ready="_x10 0x80"),
+            *node_metrics("new", created=600, present="_x10 1x80"),
+            *agent_pod_metrics(
+                "slow", node="new", created=600, present="_x10 1x80", ready="_x10 0x80"
+            ),
         ],
-        [("45m", UNAVAILABLE, []), ("55m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("45m", UNAVAILABLE, []), ("55m", UNAVAILABLE, [fired(node="new")])],
     ),
     # An old node with no agent pod: the DaemonSet cannot create one.
     (
-        agent_daemonset("0x10 1x80", current="1x10 0x80"),
+        [*agent_daemonset("0x10 1x80", current="1x10 0x80"), *node_metrics("old")],
         [("38m", UNAVAILABLE, []), ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
-    # An agent pod Pending without a node at a full node's pod limit, while other pools
-    # keep adding nodes. The node label is empty, so only the pod's age counts.
+    # An agent pod Pending without a node, as at a full node's pod limit, while other
+    # pools keep adding nodes. Only the pod's age counts.
     (
         [
-            *agent_daemonset("0x10 1x80", current="1x10 0x80"),
-            *agent_pod_metrics("full", node="", created=600, phases={"Pending": "_x10 1x80"}),
+            *agent_daemonset("0x10 1x80"),
+            *node_metrics("old"),
+            *[
+                s
+                for k in range(45)
+                for s in node_metrics(
+                    f"cpu-{k}", created=120 * k, present=f"{gap(2 * k)}1x{90 - 2 * k}"
+                )
+            ],
+            *agent_pod_metrics(
+                "full", node="", created=600, present="_x10 1x80", phases={"Pending": "_x10 1x80"}
+            ),
         ],
-        [("38m", UNAVAILABLE, []), ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("45m", UNAVAILABLE, []), ("55m", UNAVAILABLE, [fired(pod="full")])],
     ),
     # An old pod Pending on its node, as when its image cannot be pulled.
     (
         [
             *agent_daemonset("1x90"),
-            *agent_pod_metrics(
-                "pull", node="old", created=0, phases={"Pending": "1x90"}, ready="0x90"
-            ),
+            *node_metrics("old"),
+            *agent_pod_metrics("pull", node="old", phases={"Pending": "1x90"}, ready="0x90"),
         ],
-        [("38m", UNAVAILABLE, []), ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(node="old")])],
     ),
     # An old pod Running but not Ready from 10m, as in a crash loop.
     (
-        [*agent_daemonset("0x10 1x80"), *agent_pod_metrics("crash", node="old", ready="1x10 0x80")],
-        [("38m", UNAVAILABLE, []), ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [
+            *agent_daemonset("0x10 1x80"),
+            *node_metrics("old"),
+            *agent_pod_metrics("crash", node="old", ready="1x10 0x80"),
+        ],
+        [("38m", UNAVAILABLE, []), ("45m", UNAVAILABLE, [fired(node="old")])],
     ),
     # Prometheus starts with no history and an agent already down: the alert still
     # waits the full 30 minutes.
     (
-        [*agent_daemonset("1x40"), *agent_pod_metrics("down", node="old", ready="0x40")],
-        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [
+            *agent_daemonset("1x40"),
+            *node_metrics("old", present="1x40"),
+            *agent_pod_metrics("down", node="old", present="1x40", ready="0x40"),
+        ],
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(node="old")])],
     ),
     # An old Ready pod, and one that is not Ready for 5 minutes now and then.
     (
         [
             *agent_daemonset("0x10 1x5 0x5 1x5 0x65"),
+            *node_metrics("a"),
+            *node_metrics("b"),
             *agent_pod_metrics("ready", node="a", ready="1x90"),
             *agent_pod_metrics("blip", node="b", ready="1x10 0x5 1x5 0x5 1x65"),
         ],
         [("40m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
     ),
     # An evicted pod stays listed as Failed next to its Ready replacement on the same
-    # node, while new nodes keep coming.
+    # node.
     (
         [
             *agent_daemonset("0x10 1x80"),
-            {"series": 'kube_node_info{node="old"}', "values": "1x90"},
+            *node_metrics("old"),
             *agent_pod_metrics(
                 "evicted",
                 node="old",
                 phases={"Running": "1x10 0x80", "Failed": "0x10 1x80"},
                 ready="1x10 0x80",
             ),
-            *agent_pod_metrics("replacement", node="old", created=660, ready="_x11 1x79"),
+            *agent_pod_metrics(
+                "replacement", node="old", created=660, present="_x11 1x79", ready="_x11 1x79"
+            ),
         ],
         [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
     ),
-    # Each new agent pod on an old node is evicted 5 minutes after it starts, so none
-    # gets to 10 minutes old. The failed pod stays listed for 8 minutes more, without
-    # the Failed phase series, which the embedded Prometheus drops.
+    # Each new agent pod on an old node is evicted 5 minutes after it starts, and the
+    # failed pod stays listed for 8 minutes more, without the Failed phase series,
+    # which the embedded Prometheus drops.
     (
         [
             *agent_daemonset("1x90"),
-            {"series": 'kube_node_info{node="old"}', "values": "1x90"},
+            *node_metrics("old"),
             *[
                 series
                 for k in range(11)
@@ -3230,15 +3325,72 @@ PROMTOOL_CASES = [
                 )
             ],
         ],
-        [("33m", UNAVAILABLE, []), ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(node="old")])],
     ),
-    # A deleted node's pod terminates for 40 minutes and is not Ready.
+    # The same churn, but each failed pod is gone before the next scrape and its
+    # replacement comes a minute later, so no failed pod is ever seen.
+    (
+        [
+            *agent_daemonset("1x90"),
+            *node_metrics("old"),
+            *[
+                series
+                for k in range(18)
+                for series in agent_pod_metrics(
+                    f"churn-{k}",
+                    node="old",
+                    created=300 * k,
+                    present=f"{gap(5 * k)}1x3 stale",
+                    ready=f"{gap(5 * k)}0x3 stale",
+                )
+            ],
+        ],
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(node="old")])],
+    ),
+    # New nodes keep coming, one every 2 minutes, and each gets a pod at once that is
+    # Ready a minute later. The DaemonSet always lacks one pod, but never for a node
+    # older than 10 minutes.
+    (
+        [
+            *agent_daemonset("1x90", current="0x90"),
+            *[
+                series
+                for k in range(45)
+                for series in [
+                    *node_metrics(f"n-{k}", created=120 * k, present=f"{gap(2 * k)}1x{90 - 2 * k}"),
+                    *agent_pod_metrics(
+                        f"agent-{k}",
+                        node=f"n-{k}",
+                        created=120 * k,
+                        present=f"{gap(2 * k)}1x{90 - 2 * k}",
+                        ready=f"{gap(2 * k)}0 1x{89 - 2 * k}",
+                    ),
+                ]
+            ],
+        ],
+        [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
+    ),
+    # A node is deleted at 10m while its pod terminates for 40 minutes, not Ready.
     (
         [
             *agent_daemonset("0x90", desired="1x10 0x80", current="1x10 0x80"),
+            *node_metrics("deleted", present="1x10 stale"),
             *agent_pod_metrics("gone", node="deleted", ready="1x10 0x80", deleted="_x10 600x80"),
         ],
         [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
+    ),
+    # A node stops qualifying for the agent at 10m, and the DaemonSet deletes its pod.
+    # The node stays in the hour of nodes that had a pod, but the DaemonSet reports
+    # none unavailable.
+    (
+        [
+            *agent_daemonset("0x90", desired="1x10 0x80", current="1x10 0x80"),
+            *node_metrics("relabeled"),
+            *agent_pod_metrics(
+                "removed", node="relabeled", present="1x10 stale", ready="1x10 stale"
+            ),
+        ],
+        [("45m", UNAVAILABLE, [])],
     ),
     # kube-state-metrics restarts at 30m: its series stop for 2 minutes and come back
     # from a new instance. The agent is down from 10m, and the timer does not restart.
@@ -3248,18 +3400,26 @@ PROMTOOL_CASES = [
             *agent_daemonset(
                 "_x32 1x58", desired="_x32 1x58", current="_x32 1x58", instance="ksm-b"
             ),
-            *agent_pod_metrics("crash", node="old", ready="1x10 0x20 stale", instance="ksm-a"),
-            *agent_pod_metrics("crash", node="old", ready="_x32 0x58", instance="ksm-b"),
+            *node_metrics("old", present="1x30 stale", instance="ksm-a"),
+            *node_metrics("old", present="_x32 1x58", instance="ksm-b"),
+            *agent_pod_metrics(
+                "crash", node="old", present="1x30 stale", ready="1x10 0x20 stale", instance="ksm-a"
+            ),
+            *agent_pod_metrics(
+                "crash", node="old", present="_x32 1x58", ready="_x32 0x58", instance="ksm-b"
+            ),
         ],
-        [("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("45m", UNAVAILABLE, [fired(node="old")])],
     ),
     # Two kube-state-metrics targets: one still reports the pod not Ready, the other
-    # Ready, so the agent is ready. Both report another pod not Ready, and the alert
-    # fires once.
+    # Ready, so the node is covered. When both report it not Ready, the alert fires
+    # once.
     (
         [
             *agent_daemonset("1x90", instance="ksm-a"),
             *agent_daemonset("1x90", instance="ksm-b"),
+            *node_metrics("a", instance="ksm-a"),
+            *node_metrics("a", instance="ksm-b"),
             *agent_pod_metrics("split", node="a", ready="0x90", instance="ksm-a"),
             *agent_pod_metrics("split", node="a", ready="1x90", instance="ksm-b"),
         ],
@@ -3269,10 +3429,12 @@ PROMTOOL_CASES = [
         [
             *agent_daemonset("1x90", instance="ksm-a"),
             *agent_daemonset("1x90", instance="ksm-b"),
+            *node_metrics("a", instance="ksm-a"),
+            *node_metrics("a", instance="ksm-b"),
             *agent_pod_metrics("down", node="a", ready="0x90", instance="ksm-a"),
             *agent_pod_metrics("down", node="a", ready="0x90", instance="ksm-b"),
         ],
-        [("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("45m", UNAVAILABLE, [fired(node="a")])],
     ),
     # A second release on the same Prometheus has a down agent. This release's agents
     # are fine, so its alert stays quiet.
@@ -3280,13 +3442,14 @@ PROMTOOL_CASES = [
         [
             *agent_daemonset("0x90"),
             *agent_daemonset("1x90", namespace="other"),
+            *node_metrics("a"),
             *agent_pod_metrics("down", node="a", ready="0x90", namespace="other"),
         ],
         [("45m", UNAVAILABLE, [])],
     ),
     # kube-state-metrics reports no agent DaemonSet, as after it was deleted.
     (
-        [{"series": 'kube_node_info{node="old"}', "values": "1x40"}],
+        node_metrics("old", present="1x40"),
         [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # UnionDPGPUFaultUnresolved: kube-state-metrics restarts at 30m and the condition

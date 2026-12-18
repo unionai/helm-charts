@@ -201,7 +201,12 @@ The render checks, run once from the DaemonSet:
 {{- $ports = append $ports (dict "key" "nodeobserver.config.profilerPort" "port" (int (dig "profilerPort" 10254 $readiness))) -}}
 {{- end -}}
 {{- if include "gpuFaultWatcher.enabled" . -}}
-{{- $ports = append $ports (dict "key" "gpuFaultWatcher.metricsPort" "port" (int .Values.gpuFaultWatcher.metricsPort)) -}}
+{{- /* The probe and the watcher's bind address both use it, so it must be a valid port as written. */}}
+{{- $port := .Values.gpuFaultWatcher.metricsPort -}}
+{{- if not (and (or (kindIs "float64" $port) (kindIs "int64" $port)) (eq (floor $port) (float64 $port)) (ge (float64 $port) 1.0) (le (float64 $port) 65535.0)) -}}
+{{- fail (printf "gpuFaultWatcher.metricsPort must be a whole TCP port from 1 to 65535, not %q." (toString $port)) -}}
+{{- end -}}
+{{- $ports = append $ports (dict "key" "gpuFaultWatcher.metricsPort" "port" (int $port)) -}}
 {{- end -}}
 {{- if and (eq (len $ports) 2) (gt (index $ports 0).port 0) (eq (index $ports 0).port (index $ports 1).port) -}}
 {{- fail (printf "%s and %s are both %d. The components of the agent share the pod network, so they need different ports." (index $ports 0).key (index $ports 1).key (index $ports 1).port) -}}
