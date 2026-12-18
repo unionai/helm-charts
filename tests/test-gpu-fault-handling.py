@@ -1266,6 +1266,19 @@ class NodeAgentTest(unittest.TestCase):
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/"}},
                 "uvolMountBroker.stateDir must be an absolute directory",
             ),
+            # Its fixed mounts count too.
+            (
+                {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc"}},
+                "the union-uvol-broker mount /etc/union is inside its Bidirectional mount",
+            ),
+            (
+                {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc/union"}},
+                "the union-uvol-broker mount /etc/union is inside its Bidirectional mount",
+            ),
+            (
+                {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev"}},
+                "the union-uvol-broker mount /dev/fuse is inside its Bidirectional mount",
+            ),
             (
                 {
                     "uvolMountBroker": {
@@ -1550,8 +1563,8 @@ class NodeAgentTest(unittest.TestCase):
                     "broker",
                     uvolMountBroker={"enabled": False, "kubeletDir": "/var/run/secrets"},
                 ),
-                "the service account token (/var/run/secrets/kubernetes.io/serviceaccount) "
-                "is inside the Bidirectional mount kubelet-dir",
+                "the union-node-agent mount kubelet-dir (/var/run/secrets) overlaps the "
+                "service account token path /var/run/secrets/kubernetes.io/serviceaccount",
             ),
         ):
             with self.subTest(expected=expected):
@@ -1561,6 +1574,28 @@ class NodeAgentTest(unittest.TestCase):
             "broker", uvolMountBroker={"enabled": False, "kubeletDir": "/var/run/secrets"}
         )
         self.assertFalse(agent_pod(render(values))["automountServiceAccountToken"])
+
+    def test_no_mount_overlaps_the_token_path_when_the_agent_uses_the_api(self):
+        # Kubernetes does not add the token to a container that mounts its path.
+        token = "/var/run/secrets/kubernetes.io/serviceaccount"
+        volumes = [{"name": "extra", "hostPath": {"path": "/opt/extra"}}]
+        for mount_path in (token, "/var/run/secrets", f"{token}/extra"):
+            with self.subTest(mount_path=mount_path):
+                observer = {
+                    "additionalVolumes": volumes,
+                    "additionalVolumeMounts": [{"name": "extra", "mountPath": mount_path}],
+                }
+                stderr = render(agent("readiness", nodeobserver=observer), success=False)
+                self.assertIn(
+                    f"the union-node-agent mount extra ({mount_path}) overlaps the service "
+                    f"account token path {token}",
+                    stderr,
+                )
+        observer = {
+            "additionalVolumes": volumes,
+            "additionalVolumeMounts": [{"name": "extra", "mountPath": "/var/run/extra"}],
+        }
+        self.assertIsNotNone(agent_pod(render(agent("readiness", nodeobserver=observer))))
 
     def test_readiness_takes_the_observer_mounts(self):
         sentinel = "/home/kubernetes/union-node-bootstrap"
@@ -2212,6 +2247,45 @@ class GpuMonitoringTest(unittest.TestCase):
         # A deleted agent DaemonSet shows as unavailable, not as zero.
         watcher = next(p for p in stats.values() if "node agent" in p["title"])
         self.assertEqual(watcher["fieldConfig"]["defaults"]["noValue"], "Unavailable")
+
+    def test_dashboard_fault_counts_are_rounded_estimates(self):
+        panels = dashboard(render(WATCHER))["panels"]
+        table = next(p for p in panels if p["title"] == "Critical GPU faults in the time range")
+        self.assertEqual(table["fieldConfig"]["defaults"]["decimals"], 0)
+        names = table["transformations"][0]["options"]["renameByName"]
+        self.assertEqual(names["Value"], "Faults (estimate)")
+        self.assertIn("The counts are estimates", table["description"])
+
+    def test_dashboard_shows_agent_panels_only_with_the_watcher(self):
+        # Without the watcher the agent may run readiness or the broker, and its pods
+        # must not show as ready fault watchers.
+        def agent_panels(board):
+            return [
+                p["title"]
+                for p in board["panels"]
+                for target in p.get("targets", [])
+                if 'daemonset="union-node-agent"' in target["expr"]
+            ]
+
+        self.assertEqual(
+            sorted(agent_panels(dashboard(render(WATCHER)))),
+            [
+                "Fault watcher availability",
+                "Fault watcher availability",
+                "Nodes without a ready node agent",
+            ],
+        )
+        for label, values in (
+            ("quarantine", QUARANTINE),
+            ("quarantine and readiness", {**agent("readiness"), **QUARANTINE}),
+            ("quarantine and the broker", {**agent("broker"), **QUARANTINE}),
+        ):
+            with self.subTest(case=label):
+                board = dashboard(render(values))
+                self.assertEqual(agent_panels(board), [])
+                titles = {p["title"] for p in board["panels"]}
+                self.assertIn("Quarantined GPU nodes", titles)
+                self.assertIn("Critical GPU faults in the time range", titles)
 
 
 class GpuNodesApiTest(unittest.TestCase):

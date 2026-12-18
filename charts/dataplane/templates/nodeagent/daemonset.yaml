@@ -19,7 +19,8 @@ places it, on GPU nodes only.
 
 Host mounts: no mount may sit inside the broker's Bidirectional kubelet mount. A
 nested mount propagates back to the host and is copied onto every earlier copy on each
-container start. The render fails when one would.
+container start. The render fails when one would. With a component that calls the API, no mount
+may overlap the service account token path either.
 */}}
 {{- include "nodeAgent.validate" . }}
 {{- if include "nodeAgent.enabled" . }}
@@ -82,14 +83,22 @@ broker, else readiness.
 {{- end }}
 {{- $_ := set $paths $path .name }}
 {{- end }}
-{{- /* Kubernetes adds the service account token mount when the pod uses the API. */}}
-{{- $checked := $mounts }}
+{{- /*
+Kubernetes adds the service account token mount when the pod uses the API, but not to a
+container that already mounts its path. A mount above or below the path also changes
+what the agent reads there, so no mount may overlap it.
+*/}}
+{{- $token := "/var/run/secrets/kubernetes.io/serviceaccount" }}
 {{- if $usesAPI }}
-{{- $checked = append $checked (dict "name" "the service account token" "mountPath" "/var/run/secrets/kubernetes.io/serviceaccount") }}
+{{- range $mounts }}
+{{- if or (include "dataplane.pathWithin" (dict "path" .mountPath "dir" $token)) (include "dataplane.pathWithin" (dict "path" $token "dir" .mountPath)) }}
+{{- fail (printf "the union-node-agent mount %s (%s) overlaps the service account token path %s. Kubernetes does not add the token to a container that mounts that path, and a mount above or below it hides or splits the token, so the agent cannot call the API. Give %s a path that is not at, above or below %s." .name .mountPath $token .name $token) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- range $outer := $mounts }}
 {{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
-{{- range $inner := $checked }}
+{{- range $inner := $mounts }}
 {{- $self := and (eq $inner.name $outer.name) (eq (clean $inner.mountPath) (clean $outer.mountPath)) }}
 {{- if and (not $self) (include "dataplane.pathWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
 {{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}

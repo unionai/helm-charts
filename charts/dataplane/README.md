@@ -501,13 +501,18 @@ the new pods can start before the old ones exit.
 1. Drain the task pods that use Volumes, or wait until none run.
 2. Upgrade with `uvolMountBroker.enabled: false` and the broker component still off.
    Wait until no `union-uvol-broker` pod is left.
-3. Upgrade with `unionNodeAgent.components.broker.enabled: true`. Check that every
+3. Upgrade with `unionNodeAgent.enabled: true` and
+   `unionNodeAgent.components.broker.enabled: true`. Check that every
    `union-node-agent` pod is ready before you start Volume workloads again.
 
-To move the broker back, do the same steps in the other direction. If readiness waits
-for the broker (`nodeobserver.config.criticalDaemonSets`), list `union-node-agent` in
-place of `union-uvol-broker`. The render fails when the list still names
-`union-uvol-broker` and the broker runs in the agent.
+To move the broker back, do the same steps in the other direction: first turn the
+broker component off, then turn `uvolMountBroker.enabled` on. The agent needs at least
+one component, so when the broker is its only component, also set
+`unionNodeAgent.enabled: false` in the upgrade that turns the broker component off.
+
+If readiness waits for the broker (`nodeobserver.config.criticalDaemonSets`), list
+`union-node-agent` in place of `union-uvol-broker`. The render fails when the list
+still names `union-uvol-broker` and the broker runs in the agent.
 
 ```yaml
 unionNodeAgent:
@@ -572,8 +577,14 @@ containerd could not start containers. So:
   read-only mount.
 - The render fails if any other mount of the agent is at or below a Bidirectional
   mount, for example a `uvolMountBroker.socketDir` or a `gpuFaultWatcher.config.stateDir`
-  inside the kubelet directory, or a `kubeletDir` that holds the service account token
-  at `/var/run/secrets/kubernetes.io/serviceaccount`.
+  inside the kubelet directory.
+- With readiness or the watcher, the agent calls the API, so the render also fails if
+  any mount of the agent is at, above or below the service account token path
+  `/var/run/secrets/kubernetes.io/serviceaccount`. Kubernetes does not add the token to
+  a container that mounts that path. This includes a `kubeletDir` that holds the path
+  and the mounts in `nodeobserver.additionalVolumeMounts`.
+- The standalone `union-uvol-broker` fails the same way when `uvolMountBroker.kubeletDir`
+  holds one of its other mounts, `/etc/union` and `/dev/fuse` included.
 
 ## GPU fault handling
 
@@ -835,14 +846,21 @@ its error instead, which is no answer. A release also uncordons the node when th
 controller cordoned it. If the controller is already gone, release a node whose GPU was fixed by
 hand: remove the taint, uncordon the node only if it carries the
 `union.ai/gpu-quarantine-cordoned` annotation (otherwise someone else cordoned it), and
-remove the controller's annotations:
+remove the controller's annotations last. The script stops at the first error, so the
+annotations, which show who cordoned the node, stay until the other steps succeed. If
+an earlier run already removed the taint, leave out the `kubectl taint` line.
 
 ```bash
-kubectl taint node <node> union.ai/gpu-quarantine:NoSchedule-
-if [ -n "$(kubectl get node <node> -o jsonpath='{.metadata.annotations.union\.ai/gpu-quarantine-cordoned}')" ]; then
-  kubectl uncordon <node>
-fi
-kubectl annotate node <node> union.ai/gpu-quarantine-cordoned- union.ai/gpu-quarantined-at- union.ai/gpu-quarantine-fault-
+(
+  set -e
+  node="<node>"
+  kubectl taint node "$node" union.ai/gpu-quarantine:NoSchedule-
+  cordoned=$(kubectl get node "$node" -o jsonpath='{.metadata.annotations.union\.ai/gpu-quarantine-cordoned}')
+  if [ -n "$cordoned" ]; then
+    kubectl uncordon "$node"
+  fi
+  kubectl annotate node "$node" union.ai/gpu-quarantine-cordoned- union.ai/gpu-quarantined-at- union.ai/gpu-quarantine-fault-
+)
 ```
 
 Released by hand, the node keeps a true `GPUXidCritical` condition, since only the
