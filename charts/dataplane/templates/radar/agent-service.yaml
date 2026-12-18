@@ -17,11 +17,11 @@ spec:
   template:
     metadata:
       labels:
-        app: radar-agent
-        {{- with $agent.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+        {{- include "radar.podLabels" (list . (dict "app" "radar-agent") $agent.podLabels) | nindent 8 }}
       annotations:
+        {{- with include "global.podAnnotations" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         autoscaling.knative.dev/min-scale: {{ $agent.minScale | default 0 | int | quote }}
         autoscaling.knative.dev/max-scale: {{ $agent.maxScale | default 1 | int | quote }}
         autoscaling.knative.dev/scale-down-delay: {{ $agent.scaleDownDelay | quote }}
@@ -62,6 +62,10 @@ spec:
             - name: h2c
               containerPort: 8080
           env:
+            {{- /* The chart-wide variables first, so the agent's own win. */}}
+            {{- with include "global.podEnvVars.additionalPodEnvVars" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: RADAR_AGENT_PORT
               value: "8080"
             - name: RADAR_AGENT_ORG
@@ -92,8 +96,10 @@ spec:
             - name: RADAR_AGENT_MODEL_API_KEY_FILE
               value: /etc/radar-agent/model/{{ $agent.model.apiKeySecret.key }}
             {{- end }}
+            {{- /* The control plane the runtime connects to (config.union.connection.host), so a
+                   private endpoint there reaches the agent too. */}}
             - name: RADAR_AGENT_FLYTE_ENDPOINT
-              value: {{ include "dataplane.cp.endpoint" . | quote }}
+              value: {{ tpl (dig "host" "" (.Values.config.union.connection | default dict) | toString) $ | trim | default (include "dataplane.cp.endpoint" .) | quote }}
             - name: RADAR_AGENT_FLYTE_CLIENT_ID
               value: {{ tpl (.Values.radar.auth.appId | toString) $ | quote }}
             - name: RADAR_AGENT_FLYTE_CLIENT_SECRET_FILE

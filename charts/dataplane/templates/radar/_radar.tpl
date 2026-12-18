@@ -18,6 +18,16 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app: radar
 {{- end -}}
 
+{{/*
+A Radar pod's labels: the chart-wide additionalPodLabels (Azure workload identity's
+azure.workload.identity/use, for example), then the component's podLabels, then its own labels,
+which win so the selectors still match. Takes (list <root> <own labels> <podLabels>).
+*/}}
+{{- define "radar.podLabels" -}}
+{{- $global := deepCopy ((index . 0).Values.additionalPodLabels | default dict) }}
+{{- toYaml (mustMergeOverwrite $global (deepCopy (index . 2 | default dict)) (index . 1)) }}
+{{- end -}}
+
 {{- define "radar-agent.labels" -}}
 app: radar-agent
 platform.union.ai/service-group: {{ .Release.Name }}
@@ -325,12 +335,27 @@ for (unionai/cloud radar/README.md, Security).
 {{- if include "singleNamespace" . }}
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own (singleNamespace: false; low_privilege is its older name). In single-namespace mode tasks run in %s beside Radar's signing, caller and model keys and the operator proxy, and a task could read them. Leave radar.enabled off" .Release.Namespace) }}
 {{- end }}
-{{- /* Each placeholder ({{ project }}, {{ domain }}) stands for any project or domain name, so the
+{{- /* Each placeholder ({{ project }}, {{ domain }}) stands for any project or domain name, so a
        template fails when some project or domain makes it the release namespace or the secret
        store namespace (project union, domain production gives union-production). An empty
-       template is the operator's default, {{ project }}-{{ domain }}. */}}
-{{- $taskNamespace := tpl (include "dataplane.namespaceTemplate" . | toString) . | trim }}
+       template is the operator's default, {{ project }}-{{ domain }}. The leaseworker keeps its
+       own namespace-template from leaseworker.config and leaseworker.raw_config
+       (leaseworker/configmap.yaml), in any case, as its config loader reads keys, so each of those
+       is checked too. */}}
+{{- $templates := list (list "namespace_mapping.template" (include "dataplane.namespaceTemplate" .)) }}
+{{- if .Values.leaseworker.enabled }}
+{{- range $source := list "config" "raw_config" }}
+{{- range $k, $v := (index $.Values.leaseworker $source | default dict) }}
+{{- if and (eq (lower $k) "namespace-template") $v }}
+{{- $templates = append $templates (list (printf "leaseworker.%s.%s" $source $k) $v) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $placeholder := "\\{\\{[^}]*\\}\\}" }}
+{{- range $t := $templates }}
+{{- $source := index $t 0 }}
+{{- $taskNamespace := tpl (index $t 1 | toString) $ | trim }}
 {{- if not $taskNamespace }}
 {{- $taskNamespace = "{{ project }}-{{ domain }}" }}
 {{- end }}
@@ -339,12 +364,13 @@ for (unionai/cloud radar/README.md, Security).
 {{- $literals = append $literals (regexQuoteMeta .) }}
 {{- end }}
 {{- $pattern := printf "^%s$" (join "[a-z0-9-]+" $literals) }}
-{{- range $ns := uniq (list .Release.Namespace (include "proxy.secretsNamespace" . | trim)) }}
+{{- range $ns := uniq (list $.Release.Namespace (include "proxy.secretsNamespace" $ | trim)) }}
 {{- if regexMatch $pattern $ns }}
 {{- if regexMatch $placeholder $taskNamespace }}
-{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but namespace_mapping.template %s puts a project's tasks in %s for some project or domain name, beside Radar's keys or the operator proxy's secret store. Use a template no project or domain can turn into %s (a fixed prefix such as tasks-{{ project }}-{{ domain }}), or leave radar.enabled off" $taskNamespace $ns $ns) }}
+{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s %s puts a project's tasks in %s for some project or domain name, beside Radar's keys or the operator proxy's secret store. Use a template no project or domain can turn into %s (a fixed prefix such as tasks-{{ project }}-{{ domain }}), or leave radar.enabled off" $source $taskNamespace $ns $ns) }}
 {{- end }}
-{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but namespace_mapping.template puts every task in %s, beside Radar's keys or the operator proxy's secret store. Use a template per project and domain, or leave radar.enabled off" $ns) }}
+{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s puts every task in %s, beside Radar's keys or the operator proxy's secret store. Use a template per project and domain, or leave radar.enabled off" $source $ns) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- include "radar.configSpelling" . }}

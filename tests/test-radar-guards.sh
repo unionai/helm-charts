@@ -354,6 +354,24 @@ must_fail "$single" --set radar.enabled=true -f "$tmp/ns-project.yaml" --namespa
 must_fail "template {{ project }}-{{ domain }} puts a project's tasks in union-production" --set radar.enabled=true --namespace union-production
 must_render --set singleNamespace=true
 must_render --set radar.enabled=false --set singleNamespace=null
+# Copilot, PR 643: the leaseworker keeps its own namespace-template from leaseworker.config and
+# leaseworker.raw_config (any case), so each is checked as namespace_mapping.template is.
+must_fail "leaseworker.config.namespace-template puts every task in union" --set radar.enabled=true \
+  --set leaseworker.config.namespace-template=union
+cat > "$tmp/lw-raw.yaml" <<'YAML'
+leaseworker:
+  raw_config:
+    Namespace-Template: '{{`{{ project }}`}}'
+YAML
+must_fail "leaseworker.raw_config.Namespace-Template {{ project }} puts a project's tasks in union" \
+  --set radar.enabled=true -f "$tmp/lw-raw.yaml"
+must_render --set radar.enabled=true -f "$tmp/lw-raw.yaml" --set leaseworker.enabled=false
+cat > "$tmp/lw-prefix.yaml" <<'YAML'
+leaseworker:
+  config:
+    namespace-template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+YAML
+must_render --set radar.enabled=true -f "$tmp/lw-prefix.yaml"
 
 # useRuntimeCredentials stands in for the writer only in the dogfood org.
 must_fail "dogfood org only" -f "$tmp/secure.yaml" --set radar.fixWriter.secretName= --set radar.config.fix.enabled=true \
@@ -695,6 +713,46 @@ expect radarservice 'platform.union.ai/prometheus-group: "union-services"'
 expect radarservice 'targetPort: debug'
 expect radarservice 'name: debug'
 expect radarservice 'app: radar'
+
+# Copilot, PR 643: the agent dials the control plane the runtime connects to
+# (config.union.connection.host, after tpl), the derived endpoint by default.
+must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml"
+expect service 'value: "dns:///'
+must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" \
+  --set 'config.union.connection.host=dns:///private-cp.{{ .Release.Namespace }}.example:443'
+expect service 'value: "dns:///private-cp.union.example:443"'
+expect radarconfig 'host: dns:///private-cp.union.example:443'
+
+# Copilot, PR 643: Radar's pods inherit the chart-wide pod labels (Azure workload identity's
+# azure.workload.identity/use), annotations and environment, and additionalPodSpec except the
+# settings Radar owns; Radar's own labels and variables win.
+runtimedeploy() { source_of templates/radar/deployment.yaml; }
+cat > "$tmp/global-pod.yaml" <<'YAML'
+additionalPodLabels:
+  azure.workload.identity/use: "true"
+  app: other
+additionalPodAnnotations:
+  example.com/note: global
+additionalPodEnvVars:
+  HTTPS_PROXY: http://proxy.example:3128
+additionalPodSpec:
+  priorityClassName: union-critical
+  automountServiceAccountToken: true
+  serviceAccountName: other
+YAML
+must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" -f "$tmp/global-pod.yaml"
+for where in runtimedeploy service; do
+  expect "$where" 'azure.workload.identity/use: "true"'
+  expect "$where" 'example.com/note: global'
+  expect "$where" '- name: HTTPS_PROXY'
+  expect_not "$where" 'app: other'
+done
+expect runtimedeploy 'app: radar'
+expect service 'app: radar-agent'
+expect runtimedeploy 'priorityClassName: union-critical'
+expect runtimedeploy 'automountServiceAccountToken: false'
+expect_not runtimedeploy 'automountServiceAccountToken: true'
+expect_not runtimedeploy 'serviceAccountName: other'
 
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

@@ -19,11 +19,11 @@ spec:
     metadata:
       annotations:
         configChecksum: {{ include (print .Template.BasePath "/radar/configmap.yaml") . | sha256sum | trunc 63 | quote }}
-      labels:
-        {{- include "radar.labels" . | nindent 8 }}
-        {{- with .Values.radar.podLabels }}
-        {{- toYaml . | nindent 8 }}
+        {{- with include "global.podAnnotations" . }}
+        {{- . | nindent 8 }}
         {{- end }}
+      labels:
+        {{- include "radar.podLabels" (list . (include "radar.labels" . | fromYaml) .Values.radar.podLabels) | nindent 8 }}
     spec:
       {{- /* The operator's registry credentials: Radar's images come from the same registry by
              default. As the union-operator chart. */}}
@@ -114,6 +114,10 @@ spec:
               containerPort: 10254
               protocol: TCP
           env:
+            {{- /* The chart-wide variables first, so Radar's own win. */}}
+            {{- with include "global.podEnvVars.additionalPodEnvVars" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: GOMEMLIMIT
               valueFrom:
                 resourceFieldRef:
@@ -149,4 +153,9 @@ spec:
               mountPath: /etc/union/radar-fix-writer
               readOnly: true
             {{- end }}
+      {{- /* The chart-wide pod settings, but never the ones above: Radar runs without a Kubernetes
+             token, as its own service account, with its own volumes and scheduling. */}}
+      {{- with omit (.Values.additionalPodSpec | default dict) "serviceAccountName" "serviceAccount" "automountServiceAccountToken" "securityContext" "volumes" "containers" "initContainers" "imagePullSecrets" "nodeSelector" "affinity" "tolerations" }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
 {{- end }}
