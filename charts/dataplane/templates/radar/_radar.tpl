@@ -240,7 +240,7 @@ Fails the render when the values spell a key of Radar's that the chart reads in 
 runtime's config loader matches keys in any case, so Fix.Enabled or connection.Host would reach it
 while the chart, which reads the exact key, saw nothing. Each row is a values path and the keys the
 chart reads or writes there (the agent's: templates/radar/configmap.yaml). Namespace templates are
-not here: radar.loadedNamespaceTemplates reads them from the rendered config files, in any case.
+not here: radar.loadedConfig reads them from the rendered config files, in any case.
 */}}
 {{- define "radar.keySpelling" -}}
 {{- $rows := list
@@ -329,29 +329,33 @@ true
 {{- end -}}
 
 {{/*
-The namespace templates in the config files that the operator, its proxy, the leaseworker, propeller
-and clusterresourcesync load, as (list (list <where> <template>) ...) in JSON. It renders their
-ConfigMaps and reads each *.yaml file in them as its loader does, so every values path that reaches
-a file (namespace_mapping, leaseworker.config and raw_config, config.configOverrides, config.k8s,
-config.admin, config.core, ...) is covered. At any depth and in any key case, as the loaders read
-keys: namespaceTemplate and namespace-template (operator.org, the leaseworker, the image builder's
-org depot), and namespace_mapping.template (propeller, clusterresourcesync, the proxy). The
-operator puts apps (user code) in operator.org.namespaceTemplate (unionai/cloud
-operator/apps/controller.go AppNamespace); the others place tasks. A key whose value is not a
-string (null, for example) is the loader's default, {{ project }}-{{ domain }}, and is checked as
-that. A ConfigMap or file that does not parse fails the render, as its loader would not start.
+What the operator, its proxy, the leaseworker, propeller and clusterresourcesync read from their
+config files, as JSON {"templates": [[<where>, <template>], ...], "buckets": [[<where>, <bucket>], ...]}.
+It renders their ConfigMaps and reads each *.yaml file in them as its loader does, so every values
+path that reaches a file (namespace_mapping, leaseworker.config and raw_config, config.configOverrides,
+config.k8s, config.admin, config.core, ...) is covered, at any depth and in any key case, as the
+loaders read keys.
+- templates: namespaceTemplate and namespace-template (operator.org, the leaseworker, the image
+  builder's org depot), and namespace_mapping.template (propeller, clusterresourcesync, the proxy).
+  The operator puts apps (user code) in operator.org.namespaceTemplate (unionai/cloud
+  operator/apps/controller.go AppNamespace); the others place tasks. A key whose value is not a
+  string (null, for example) is the loader's default, {{ project }}-{{ domain }}, and is recorded as "".
+- buckets: the buckets task pods write. The container of each storage and fastRegistrationStorage
+  block (storage.custom.container included), and the bucket of each URL in a key that ends in
+  prefix (rawoutput-prefix, metadataBucketPrefix, ...), as radar.bucketName gives them.
+A ConfigMap or file that does not parse fails the render, as its loader would not start.
 Known limits: flytestdlib also reads each key from an environment variable named with dots
 (NAMESPACE_MAPPING.TEMPLATE), which podEnv or additionalPodEnvVars could set; and config that
 reaches a loader outside these ConfigMaps (flytepropeller.extraArgs, another
 flytepropeller.configPath, operator.additionalVolumes mounted in a config directory) is not read.
 */}}
-{{- define "radar.loadedNamespaceTemplates" -}}
-{{- $found := list }}
+{{- define "radar.loadedConfig" -}}
+{{- $found := dict "templates" list "buckets" list }}
 {{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" }}
 {{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
 {{- $cm := fromYaml $doc }}
 {{- if and (trim $doc) (hasKey $cm "Error") }}
-{{- fail (printf "radar: a document of %s does not parse, so its namespace templates cannot be checked: %s" $file $cm.Error) }}
+{{- fail (printf "radar: a document of %s does not parse, so Radar's guards cannot check it: %s" $file $cm.Error) }}
 {{- end }}
 {{- /* union-clusterresource-template holds resource templates, not config. */}}
 {{- if and (eq (toString $cm.kind) "ConfigMap") (ne (dig "metadata" "name" "" $cm) "union-clusterresource-template") }}
@@ -359,10 +363,12 @@ flytepropeller.configPath, operator.additionalVolumes mounted in a config direct
 {{- if hasSuffix ".yaml" $key }}
 {{- $parsed := fromYaml (toString $data) }}
 {{- if hasKey $parsed "Error" }}
-{{- fail (printf "radar: ConfigMap %s, %s does not parse, so its namespace templates cannot be checked: %s" $cm.metadata.name $key $parsed.Error) }}
+{{- fail (printf "radar: ConfigMap %s, %s does not parse, so Radar's guards cannot check it: %s" $cm.metadata.name $key $parsed.Error) }}
 {{- end }}
 {{- $where := printf "ConfigMap %s, %s:" $cm.metadata.name $key }}
-{{- $found = concat $found (include "radar.namespaceTemplatesIn" (list $parsed $where) | fromJsonArray) }}
+{{- $in := include "radar.configIn" (list $parsed $where) | fromJson }}
+{{- with $in.templates }}{{ $_ := set $found "templates" (concat $found.templates .) }}{{ end }}
+{{- with $in.buckets }}{{ $_ := set $found "buckets" (concat $found.buckets .) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -372,60 +378,64 @@ flytepropeller.configPath, operator.additionalVolumes mounted in a config direct
 {{- end -}}
 
 {{/*
-radar.loadedNamespaceTemplates' search of one parsed file. Takes (list <node> <path>).
+radar.loadedConfig's search of one parsed file. Takes (list <node> <path>).
 */}}
-{{- define "radar.namespaceTemplatesIn" -}}
+{{- define "radar.configIn" -}}
 {{- $node := index . 0 }}
 {{- $path := index . 1 }}
-{{- $found := list }}
+{{- $t := list }}
+{{- $b := list }}
+{{- $children := list }}
 {{- if kindIs "map" $node }}
 {{- range $k, $v := $node }}
 {{- $p := ternary (printf "%s %s" $path $k) (printf "%s.%s" $path $k) (hasSuffix ":" $path) }}
-{{- if has (lower $k) (list "namespacetemplate" "namespace-template") }}
-{{- $found = append $found (list $p (ternary $v "" (kindIs "string" $v))) }}
+{{- $lk := lower $k }}
+{{- if has $lk (list "namespacetemplate" "namespace-template") }}
+{{- $t = append $t (list $p (ternary $v "" (kindIs "string" $v))) }}
 {{- end }}
-{{- if and (eq (lower $k) "namespace_mapping") (kindIs "map" $v) }}
+{{- if and (hasSuffix "prefix" (lower (replace "_" "" (replace "-" "" $k)))) (kindIs "string" $v) (contains "://" $v) }}
+{{- $b = append $b (list $p (include "radar.bucketName" $v)) }}
+{{- end }}
+{{- if kindIs "map" $v }}
 {{- range $k2, $v2 := $v }}
-{{- if eq (lower $k2) "template" }}
-{{- $found = append $found (list (printf "%s.%s" $p $k2) (ternary $v2 "" (kindIs "string" $v2))) }}
+{{- if and (eq $lk "namespace_mapping") (eq (lower $k2) "template") }}
+{{- $t = append $t (list (printf "%s.%s" $p $k2) (ternary $v2 "" (kindIs "string" $v2))) }}
+{{- end }}
+{{- if and (has $lk (list "storage" "fastregistrationstorage")) (eq (lower $k2) "container") (kindIs "string" $v2) }}
+{{- $b = append $b (list (printf "%s.%s" $p $k2) (include "radar.bucketName" $v2)) }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- if or (kindIs "map" $v) (kindIs "slice" $v) }}
-{{- $found = concat $found (include "radar.namespaceTemplatesIn" (list $v $p) | fromJsonArray) }}
+{{- $children = append $children (list $v $p) }}
 {{- end }}
 {{- end }}
 {{- else if kindIs "slice" $node }}
 {{- range $i, $v := $node }}
-{{- $found = concat $found (include "radar.namespaceTemplatesIn" (list $v (printf "%s[%d]" $path $i)) | fromJsonArray) }}
+{{- $children = append $children (list $v (printf "%s[%d]" $path $i)) }}
 {{- end }}
 {{- end }}
-{{- toJson $found }}
+{{- range $c := $children }}
+{{- $in := include "radar.configIn" $c | fromJson }}
+{{- with $in.templates }}{{ $t = concat $t . }}{{ end }}
+{{- with $in.buckets }}{{ $b = concat $b . }}{{ end }}
+{{- end }}
+{{- toJson (dict "templates" $t "buckets" $b) }}
 {{- end -}}
 
 {{/*
-A bucket name as the stores compare it: lower case, without a scheme (s3://, gs://, ...) or a path.
+A bucket or container name as the stores compare it: lower case, without a scheme or a path.
+s3://b/x, gs://b/x and b give b. Azure: abfs[s]://c@account.dfs.core.windows.net/x and
+wasb[s]://c@account.blob.core.windows.net/x give c, and so does
+https://account.blob.core.windows.net/c/x (the container is the first path segment).
 */}}
 {{- define "radar.bucketName" -}}
-{{- regexReplaceAll "/.*$" (regexReplaceAll "^[a-z0-9+.-]+://" (lower (trim (toString .))) "") "" -}}
-{{- end -}}
-
-{{/*
-The buckets task pods write, as radar.bucketName gives them, in JSON: the metadata and
-fast-registration containers of the rendered storage config and the metadata prefix's bucket.
-*/}}
-{{- define "radar.taskBuckets" -}}
-{{- $out := list (include "radar.bucketName" (include "storage.metadata-prefix" .)) }}
-{{- range $doc := list (include "storage" $) (include "fast-registration-storage" $) }}
-{{- range $_, $section := (tpl $doc $ | fromYaml) }}
-{{- if kindIs "map" $section }}
-{{- with get $section "container" }}
-{{- $out = append $out (include "radar.bucketName" .) }}
+{{- $s := lower (trim (toString .)) }}
+{{- if regexMatch "^https?://[^/]+\\.(blob|dfs)\\.core\\.windows\\.net/" $s }}
+{{- regexReplaceAll "^https?://[^/]+/([^/]*).*$" $s "${1}" -}}
+{{- else }}
+{{- regexReplaceAll "@.*$" (regexReplaceAll "/.*$" (regexReplaceAll "^[a-z0-9+.-]+://" $s "") "") "" -}}
 {{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- toJson ($out | compact | uniq) }}
 {{- end -}}
 
 {{/*
@@ -456,13 +466,14 @@ for (unionai/cloud radar/README.md, Security).
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own (singleNamespace: false; low_privilege is its older name). In single-namespace mode tasks run in %s beside Radar's signing, caller and model keys and the operator proxy, and a task could read them. Leave radar.enabled off" .Release.Namespace) }}
 {{- end }}
 {{- /* Each namespace template in the config files the operator, its proxy, the leaseworker,
-       propeller and clusterresourcesync load (radar.loadedNamespaceTemplates), however the values
+       propeller and clusterresourcesync load (radar.loadedConfig), however the values
        put it there, and, when namespace_mapping.template is unset, the components' default,
        {{ project }}-{{ domain }}. Each placeholder ({{ project }}, {{ domain }}) stands for any project
        or domain name, so a template fails when some project or domain makes it the release
        namespace or the secret store namespace (project union, domain production gives
        union-production). */}}
-{{- $templates := include "radar.loadedNamespaceTemplates" . | fromJsonArray }}
+{{- $loaded := include "radar.loadedConfig" . | fromJson }}
+{{- $templates := $loaded.templates | default list }}
 {{- if not (include "dataplane.namespaceTemplate" .) }}
 {{- $templates = prepend $templates (list "the default template" "") }}
 {{- end }}
@@ -511,14 +522,14 @@ for (unionai/cloud radar/README.md, Security).
 {{- if and (include "radar.proxyNetworkPolicy.rendered" .) .Values.ingress.enabled (not $nginxAdmitted) (not .Values.radar.proxyNetworkPolicy.from) }}
 {{- fail "radar: the proxy NetworkPolicy admits named pods only, and ingress.enabled routes to the operator proxy: list the ingress controller in radar.proxyNetworkPolicy.from (e.g. its namespace), or turn on the chart's ingress-nginx without ingress-nginx.nameOverride or ingress-nginx.namespaceOverride" }}
 {{- end }}
-{{- /* Radar's bucket is for objects task pods cannot write, so it is never one of the buckets they
-       write: the metadata container and the fast-registration container as the storage config
-       renders them (storage.custom.container included), and the bucket of the metadata prefix. */}}
+{{- /* Radar's bucket is for objects task pods cannot write, so it is never one of the buckets
+       they write (radar.loadedConfig buckets: the storage containers and the buckets of the
+       metadata, raw output and other prefixes in the loaded config). */}}
 {{- with .Values.radar.storageContainer }}
 {{- $radarBucket := include "radar.bucketName" . }}
-{{- range $taskBucket := include "radar.taskBuckets" $ | fromJsonArray }}
-{{- if eq $radarBucket $taskBucket }}
-{{- fail (printf "radar: radar.storageContainer %s is a bucket task pods write (the metadata or fast-registration bucket). Use a bucket of Radar's own that user task roles cannot reach" $radarBucket) }}
+{{- range $b := prepend ($loaded.buckets | default list) (list "storage.metadata-prefix" (include "radar.bucketName" (include "storage.metadata-prefix" $))) }}
+{{- if eq $radarBucket (index $b 1) }}
+{{- fail (printf "radar: radar.storageContainer %s is a bucket task pods write (%s). Use a bucket of Radar's own that user task roles cannot reach" $radarBucket (index $b 0)) }}
 {{- end }}
 {{- end }}
 {{- end }}

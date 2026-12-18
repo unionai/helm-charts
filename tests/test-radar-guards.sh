@@ -507,7 +507,16 @@ S3://Test-Metadata-Bucket/radar|
 test-fast-registration-bucket|
 cbucket|--set storage.provider=custom --set storage.custom.type=stow --set storage.custom.container=cbucket
 prefixbucket|--set storage.metadataPrefix=s3://prefixbucket/meta
+raw-bucket|--set flytepropeller.enabled=true --set config.core.propeller.rawoutput-prefix=s3://raw-bucket/out
+raw-bucket|--set config.configOverrides.propeller.rawoutput-prefix=gs://Raw-Bucket/out
+c1|--set storage.metadataPrefix=abfss://C1@acct.dfs.core.windows.net/meta
+c2|--set storage.metadataPrefix=abfs://c2@acct.dfs.core.windows.net
+c3|--set storage.metadataPrefix=wasbs://c3@acct.blob.core.windows.net/meta
+c4|--set storage.metadataPrefix=wasb://c4@acct.blob.core.windows.net/meta
+c5|--set storage.metadataPrefix=https://acct.blob.core.windows.net/c5/meta
 ROWS
+# The account of an Azure URL is not a container: a bucket named like it renders.
+must_render --set radar.enabled=true --set radar.storageContainer=acct --set storage.metadataPrefix=abfss://c1@acct.dfs.core.windows.net/meta
 must_fail "$bucket" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set radar.storageContainer=test-metadata-bucket
 must_render --set radar.enabled=true --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z --set radar.storageContainer=acme-radar
 
