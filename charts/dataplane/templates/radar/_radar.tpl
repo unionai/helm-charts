@@ -239,6 +239,15 @@ Go map order, so which one wins is random. Takes (list <node> <file for the mess
 {{- end -}}
 
 {{/*
+The keys templates/radar/configmap.yaml writes in the radar section from the values, as JSON (not
+agent or detectors, which it merges into radar.config's). tests/test-radar-guards.sh checks the
+list against the rendered ConfigMap with each of them on.
+*/}}
+{{- define "radar.ownKeys" -}}
+{{- list "organization" "cluster" "storageContainer" "signingKeyPath" "enablePprof" | toJson -}}
+{{- end -}}
+
+{{/*
 Fails the render when Radar's runtime config cannot be read one way: radar.config setting, in any
 case, a key the chart writes in the radar section itself (templates/radar/configmap.yaml), which
 would give the runtime that key twice (checked after the tpl the ConfigMap gives radar.config's
@@ -249,7 +258,7 @@ only in case in the ConfigMap's files (radar.caseDups).
 {{- $cm := include (print .Template.BasePath "/radar/configmap.yaml") . | fromYaml }}
 {{- $user := tpl (toYaml (.Values.radar.config | default dict)) . | fromYaml }}
 {{- range $k, $_ := $user }}
-{{- range $own := list "organization" "cluster" "storageContainer" "signingKeyPath" "enablePprof" }}
+{{- range $own := include "radar.ownKeys" . | fromJsonArray }}
 {{- if eq (lower $k) (lower $own) }}
 {{- fail (printf "radar: remove radar.config.%s: the chart writes radar.%s itself from the values (radar.*, orgName, the cluster name), which Radar's guards check" $k $own) }}
 {{- end }}

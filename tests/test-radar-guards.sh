@@ -1122,5 +1122,26 @@ for field in containers initContainers volumes; do
   must_render --set radar.enabled=false --set-json "additionalPodSpec.$field=[]"
 done
 
+# Review fix13: radar.ownKeys lists every key the radar ConfigMap writes in the radar section from
+# the values. Rendered with each conditional key on, and radar.config null, the section holds
+# exactly those keys (agent and detectors are merged into radar.config's, so they are not listed).
+printf 'radar:\n  config: null\n' >"$tmp/noconfig.yaml"
+if render -f "$tmp/secure.yaml" -f "$tmp/noconfig.yaml" --set radar.enablePprof=true --set provider=aws \
+  --set radar.signing.secretName=radar-signing; then
+  written=$(radarconfig | uv run -q --no-project --with pyyaml python -c '
+import sys, yaml
+cm = yaml.safe_load(sys.stdin)
+radar = yaml.safe_load(cm["data"]["config.yaml"])["radar"]
+print("\n".join(sorted(k for k in radar if k not in ("agent", "detectors"))))')
+  listed=$(sed -n '/define "radar.ownKeys"/,/end -}}/p' "$chart/templates/radar/_radar.tpl" | grep -v define \
+    | grep -o '"[A-Za-z]*"' | tr -d '"' | sort || true)
+  if [ "$written" != "$listed" ]; then
+    echo "FAIL: radar.ownKeys does not match the keys the radar ConfigMap writes:"; diff <(echo "$written") <(echo "$listed") || true
+    failures=$((failures + 1))
+  fi
+else
+  echo "FAIL: should render the radar ConfigMap with every own key on"; cat "$tmp/err"; failures=$((failures + 1))
+fi
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"
