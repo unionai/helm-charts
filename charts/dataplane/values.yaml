@@ -2707,15 +2707,12 @@ prometheus:
   # no grant: Helm can't parse the job to work out what it needs, so grant its
   # discovery reads yourself, in that namespace. To filter kube-state-metrics
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
-  # on the subchart. With the GPU fault watcher on, the kube-state-metrics job also
-  # keeps the DaemonSet series the GPU faults dashboard's watcher availability panel
-  # reads, and kube_node_created and kube_pod_status_ready for
-  # UnionDPGPUFaultWatcherUnavailable. With
-  # config.gpuQuarantine.enabled the union-services job labels the operator's GPU
-  # quarantine metrics with their namespace, which the GPU faults dashboard filters on.
-  # These GPU additions read the values with default-empty lookups, since the Prometheus
-  # subchart renders this block in its own context when configMapOverrideName is
-  # cleared, and they render only through the chart's own ConfigMap.
+  # on the subchart. The chart's own ConfigMap (templates/prometheus/configmap.yaml)
+  # adds the GPU fault handling parts to these jobs, so they also come with a value from
+  # an older chart or your own: with the GPU fault watcher on, the kube-state-metrics
+  # job's keep rule also keeps the series the watcher alert and dashboard read, and a
+  # gpufaultwatcher job scrapes the agent pods. With config.gpuQuarantine.enabled the
+  # union-services job labels the operator's quarantine metrics with their namespace.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -2734,7 +2731,7 @@ prometheus:
           action: keep
       metric_relabel_configs:
         - source_labels: [__name__]
-          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable{{ if (and (.Values.unionNodeAgent | default dict).enabled (dig "components" "gpuFaultWatcher" "enabled" false (.Values.unionNodeAgent | default dict))) }}|kube_daemonset_status_(desired_number_scheduled|number_ready)|kube_node_created|kube_pod_status_ready{{ end }}|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
+          regex: "kube_pod_container_resource_(limits|requests)|kube_pod_status_phase|kube_node_(labels|status_allocatable|status_condition|status_capacity)|kube_namespace_labels|kube_pod_container_status_(waiting|terminated|last_terminated).*_reason|kube_daemonset_status_number_unavailable|kube_deployment_spec_replicas|kube_deployment_status_replicas_(available|unavailable)|kube_resourcequota|kube_pod_info|kube_node_info|kube_pod_container_status_restarts_total"
           action: keep
         - source_labels: [__name__, phase]
           separator: ";"
@@ -2790,15 +2787,6 @@ prometheus:
         - source_labels: [__meta_kubernetes_endpoint_port_name]
           regex: debug
           action: keep
-      {{- if (((.Values.config | default dict).gpuQuarantine | default dict).enabled) }}
-      metric_relabel_configs:
-        # GPU quarantine series without a namespace get the release namespace, the
-        # only one this job discovers.
-        - source_labels: [__name__, namespace]
-          regex: "union_gpuquarantine_.+;"
-          target_label: namespace
-          replacement: {{ .Release.Namespace }}
-      {{- end }}
     # API server metrics, as the managed dataplanes scrape them: object counts and
     # request rates for the resources Union drives. Discovers each API server endpoint
     # behind the default/kubernetes Service, so counters from different API servers
@@ -2995,32 +2983,6 @@ prometheus:
         - source_labels: [__name__]
           regex: "DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_MEM_COPY_UTIL|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE|DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_SM_ACTIVE|DCGM_FI_PROF_SM_OCCUPANCY|DCGM_FI_PROF_PIPE_TENSOR_ACTIVE|DCGM_FI_PROF_DRAM_ACTIVE|DCGM_FI_DEV_POWER_USAGE|DCGM_FI_DEV_GPU_TEMP"
           action: keep
-    {{- if (and (.Values.unionNodeAgent | default dict).enabled (dig "components" "gpuFaultWatcher" "enabled" false (.Values.unionNodeAgent | default dict))) }}
-    # GPU fault watcher, only with unionNodeAgent.components.gpuFaultWatcher. It mirrors the
-    # union-gpufaultwatcher ServiceMonitor: the node the watcher runs on becomes the node
-    # label, and honor_labels keeps the faulting pod's namespace and pod on
-    # union_gpufaultwatcher_pod_faults_total. This Prometheus loads no PrometheusRules,
-    # so the GPU alerts need Prometheus Operator or rules loaded some other way.
-    - job_name: 'gpufaultwatcher'
-      metrics_path: /metrics
-      scrape_interval: 1m
-      honor_labels: true
-      kubernetes_sd_configs:
-        - role: endpoints
-          namespaces:
-            own_namespace: true
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_name]
-          regex: gpufaultwatcher
-          action: keep
-        - source_labels: [__meta_kubernetes_endpoint_port_name]
-          regex: metrics
-          action: keep
-        - source_labels: [__meta_kubernetes_namespace]
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_node_name]
-          target_label: node
-    {{- end }}
 
   alertmanager:
     enabled: false

@@ -2201,6 +2201,79 @@ binds it, and the quarantine guard compares it with the operator's account.
 {{- end -}}
 
 {{/*
+prometheus.extraScrapeConfigs, templated, with the GPU fault handling parts added to
+its jobs. They are added here rather than written in the value, so a value from an
+older chart (helm upgrade --reuse-values) or your own keeps them. With the watcher, the
+first keep rule on __name__ of the kube-state-metrics job also keeps the series that
+UnionDPGPUFaultWatcherUnavailable and the dashboard read, and a gpufaultwatcher job
+scrapes the agent pods directly, since one Endpoints object lists at most 1000. With
+quarantine, the union-services job gives the operator's quarantine series without a
+namespace the release namespace, the only one it discovers. Without either, the value
+renders as written.
+*/}}
+{{- define "prometheus.extraScrapeConfigs" -}}
+{{- $configs := tpl .Values.prometheus.extraScrapeConfigs . -}}
+{{- $watcher := include "gpuFaultWatcher.enabled" . -}}
+{{- $quarantine := include "gpuQuarantine.enabled" . -}}
+{{- if or $watcher $quarantine -}}
+{{- $jobs := fromYamlArray $configs -}}
+{{- if not (kindIs "map" (first $jobs | default dict)) -}}
+{{- fail (printf "prometheus.extraScrapeConfigs is not a YAML list of scrape jobs, so the chart cannot add the GPU fault handling scrape settings: %v" (first $jobs)) -}}
+{{- end -}}
+{{- $names := list -}}
+{{- range $job := $jobs -}}
+{{- $names = append $names (toString $job.job_name) -}}
+{{- if and $watcher (eq (toString $job.job_name) "kube-state-metrics") -}}
+{{- $extended := false -}}
+{{- range $rule := $job.metric_relabel_configs | default list -}}
+{{- if and (not $extended) (eq (toString $rule.action) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") -}}
+{{- $_ := set $rule "regex" (printf "%s|kube_daemonset_status_(desired_number_scheduled|current_number_scheduled|number_ready)|kube_pod_status_ready|kube_pod_created|kube_pod_deletion_timestamp" $rule.regex) -}}
+{{- $extended = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $quarantine (eq (toString $job.job_name) "union-services") -}}
+{{- $relabel := dict "source_labels" (list "__name__" "namespace") "regex" "union_gpuquarantine_.+;" "target_label" "namespace" "replacement" $.Release.Namespace -}}
+{{- $_ := set $job "metric_relabel_configs" (append ($job.metric_relabel_configs | default list) $relabel) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $watcher (not (has "gpufaultwatcher" $names)) -}}
+{{- $jobs = append $jobs (fromYaml (include "prometheus.gpuFaultWatcherJob" .)) -}}
+{{- end -}}
+{{- toYaml $jobs -}}
+{{- else -}}
+{{- $configs -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The watcher's scrape job. It mirrors the union-gpufaultwatcher PodMonitor: the node the
+watcher runs on becomes the node label, and honor_labels keeps the faulting pod's
+namespace and pod on union_gpufaultwatcher_pod_faults_total.
+*/}}
+{{- define "prometheus.gpuFaultWatcherJob" -}}
+job_name: gpufaultwatcher
+metrics_path: /metrics
+scrape_interval: 1m
+honor_labels: true
+kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      own_namespace: true
+    selectors:
+      - role: pod
+        label: {{ printf "app.kubernetes.io/name=union-node-agent,app.kubernetes.io/instance=%s" .Release.Name | quote }}
+relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_container_port_name]
+    regex: gpu-metrics
+    action: keep
+  - source_labels: [__meta_kubernetes_namespace]
+    target_label: namespace
+  - source_labels: [__meta_kubernetes_pod_node_name]
+    target_label: node
+{{- end -}}
+
+{{/*
 The kube-state-metrics subchart's full name and the account it runs as, for
 templates/prometheus/rbac.yaml.
 */}}

@@ -114,13 +114,36 @@ spec:
         # restarts with empty storage, and a repeat fault alerts after the watcher restarts.
         # The newest fault per group counts, so an old fault on another GPU cannot hide it.
         # The watcher keeps the gauge in memory, so the 15m lookback holds a recent fault
-        # after the watcher restarts and drops the series. Only this release's watchers
-        # count, so a second dataplane on the same Prometheus routes its own faults.
+        # after the watcher restarts and drops the series. A watcher that was down reports
+        # the faults it missed with their old times, so a fault time newer than any in the
+        # hour before also fires, and so does a new fault series on a node whose watcher
+        # Prometheus scraped in that hour. Only this release's watchers count, so a second
+        # dataplane on the same Prometheus routes its own faults.
         - alert: UnionDPGPUFaultDetected
           expr: |
             time() - max by (node, kind, code) (
               max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[15m])
             ) < 600
+            or
+            max by (node, kind, code) (
+              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[10m])
+            )
+            > max by (node, kind, code) (
+              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[1h] offset 10m)
+            )
+            or
+            (
+              max by (node, kind, code) (
+                max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[10m])
+              )
+              unless max by (node, kind, code) (
+                max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[1h] offset 10m)
+              )
+            )
+            and on(node)
+            max by (node) (
+              max_over_time(union_gpufaultwatcher_events_dropped_total{namespace="{{ .Release.Namespace }}"}[1h] offset 10m)
+            )
           labels:
             severity: warning
             # The expression keeps no namespace, and an AlertmanagerConfig routes on it.
@@ -129,7 +152,8 @@ spec:
             summary: "Critical GPU fault {{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }} on node {{ "{{" }} $labels.node {{ "}}" }}"
             description: >-
               The GPU fault watcher saw a critical GPU fault ({{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }})
-              on node {{ "{{" }} $labels.node {{ "}}" }} in the last 10 minutes. Runs on the faulting GPU
+              on node {{ "{{" }} $labels.node {{ "}}" }} in the last 10 minutes, or reported it late after
+              a restart or a scrape gap. Runs on the faulting GPU
               show the fault in Union. The alert shows that the watcher saw the fault, not
               that its write of the node's GPUXidCritical condition went through, so check
               that the condition is true on the node.
@@ -146,11 +170,13 @@ spec:
         {{- end }}
 
         # Reads only kube-state-metrics, so it also renders with quarantine and no
-        # watcher, where the controller acts on a condition that is already set.
+        # watcher, where the controller acts on a condition that is already set. The
+        # last value of the last 5m carries the condition over a scrape gap or a
+        # kube-state-metrics restart, so the 1h timer does not start again.
         - alert: UnionDPGPUFaultUnresolved
           expr: |
             max by (node) (
-              kube_node_status_condition{condition="GPUXidCritical", status="true"}
+              last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m])
             ) == 1
           for: 1h
           labels:
@@ -174,64 +200,55 @@ spec:
               {{- end }}
         {{- if (include "gpuFaultWatcher.enabled" $) }}
 
-        # The watcher runs in the union-node-agent DaemonSet, and the counts are of agent
-        # pods. With the watcher alone the agent runs on GPU nodes only. Next to another
-        # component it runs on every node, so CPU nodes count too. A new node counts as
-        # unavailable until its agent is ready, so this fires only when, for 30m, there
-        # were more unavailable agents than nodes created in the last 10m without a ready
-        # agent, or an agent pod on a node at least 10m old was not ready. A new node
-        # counts there before its agent pod exists. A pod is ready only when some series
-        # reports Ready true for it, so a pod that kube-state-metrics does not report as
-        # ready yet is not ready. A fleet that keeps adding nodes then does not page. The
-        # second check keeps new nodes that run no agent, such as a CPU pool next to the
-        # watcher alone, from hiding a down agent on an older node.
+        # The watcher runs in the union-node-agent DaemonSet. An agent pod is down when it
+        # is Pending or Running, is not being deleted, was created more than 10m ago, and
+        # no series reports Ready true for it. A pod that kube-state-metrics does not
+        # report as ready yet is not ready. A Failed or evicted pod and a pod of a deleted
+        # node do not count, and a new node's pod has 10m to become ready, so a fleet that
+        # keeps adding nodes does not page. A node that should run the agent but has no
+        # pod bound to it counts too, as a pod that the DaemonSet cannot create or that
+        # stays Pending without a node. Each input takes its last value of the last 5m, so
+        # a scrape gap or a kube-state-metrics restart does not start the 30m timer again.
         # It also fires when kube-state-metrics reports no agent DaemonSet at all, as after
         # the DaemonSet was deleted; one with no node to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             (
               max by (namespace, daemonset) (
-                kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}
+                last_over_time(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
               )
-              > on() group_left()
-              (
-                count(
-                  max by (node) (kube_node_created) > time() - 600
-                  unless on(node)
-                  max by (node) (
-                    kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent"}
-                    and on(namespace, pod)
-                    (kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"} == 1)
-                  )
-                )
-                or vector(0)
-              )
-              or
-              max by (namespace, daemonset) (
-                kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}
-              ) > 0
               and on()
               count(
-                max by (node) (
-                  kube_pod_info{namespace="{{ .Release.Namespace }}", node!="", created_by_kind="DaemonSet", created_by_name="union-node-agent"}
-                  unless on(namespace, pod)
-                  (kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"} == 1)
+                max by (namespace, pod) (
+                  last_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent"}[5m])
                 )
-                unless on(node)
-                (max by (node) (kube_node_created) > time() - 600)
+                and on(namespace, pod)
+                (max by (namespace, pod) (last_over_time(kube_pod_status_phase{namespace="{{ .Release.Namespace }}", phase=~"Pending|Running"}[5m])) == 1)
+                and on(namespace, pod)
+                (max by (namespace, pod) (last_over_time(kube_pod_created{namespace="{{ .Release.Namespace }}"}[5m])) < time() - 600)
+                unless on(namespace, pod)
+                last_over_time(kube_pod_deletion_timestamp{namespace="{{ .Release.Namespace }}"}[5m])
+                unless on(namespace, pod)
+                (last_over_time(kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"}[5m]) == 1)
               )
             )
+            or
+            max by (namespace, daemonset) (
+              last_over_time(kube_daemonset_status_desired_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+              - last_over_time(kube_daemonset_status_current_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+            ) > 0
             or
             absent(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"})
           for: 30m
           labels:
             severity: warning
           annotations:
-            summary: "Nodes without a ready Union node agent for 30m"
+            summary: "Union node agent not ready for 30m"
             description: >-
-              For 30 minutes some node at least 10 minutes old had no ready Union node
-              agent, which runs the GPU fault watcher, or kube-state-metrics reported no
-              union-node-agent DaemonSet. GPU faults on those nodes are not reported and
+              For 30 minutes a Union node agent pod created more than 10 minutes ago was
+              not ready, the DaemonSet could not create a pod for a node, or
+              kube-state-metrics reported no union-node-agent DaemonSet. The agent runs
+              the GPU fault watcher. GPU faults on those nodes are not reported and
               do not set GPUXidCritical. Next to another component the agent runs on
               every node, so the node can also be a CPU node. As the only component of
               the agent, the watcher requests no resources and never preempts, so the
@@ -247,18 +264,20 @@ spec:
         # does with all of the node's conditions, so a node it stops reporting does not
         # look held, and the operator's held count must agree. The quarantine series come
         # from this release's namespace only, so a second dataplane on the same Prometheus
-        # cannot raise this release's alert.
+        # cannot raise this release's alert. Each input takes its last value of the last
+        # 5m, so a scrape gap, an operator restart or a change of leader does not start
+        # the 1h timer again.
         - alert: UnionDPGPUQuarantineHeld
           expr: |
             (
-              max by (namespace, node) (union_gpuquarantine_node_quarantined{namespace="{{ .Release.Namespace }}"})
+              max by (namespace, node) (last_over_time(union_gpuquarantine_node_quarantined{namespace="{{ .Release.Namespace }}"}[5m]))
               unless on(node)
-              max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} == 1)
+              max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) == 1)
             )
             and on(node)
-            max by (node) (kube_node_info)
+            max by (node) (last_over_time(kube_node_info[5m]))
             and on(namespace)
-            (max by (namespace) (union_gpuquarantine_held_nodes) > 0)
+            (max by (namespace) (last_over_time(union_gpuquarantine_held_nodes{namespace="{{ .Release.Namespace }}"}[5m])) > 0)
           for: 1h
           labels:
             severity: warning
