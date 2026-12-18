@@ -41,8 +41,10 @@
   true). On a cluster whose service account tokens name no node
   (ServiceAccountTokenPodNodeInfo off), set it false, or new nodes keep their startup
   taint.
-- Readiness without the watcher records its node events through the Role
-  `<namespace>-node-agent-node-events` in `default`, not a cluster-wide grant.
+- Outside `singleNamespace`, readiness without the watcher records its node events
+  through the Role `<namespace>-node-agent-node-events` in `default`, not a
+  cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and
+  the event is only logged.
 
 ### GPU fault detection and quarantine (opt-in)
 

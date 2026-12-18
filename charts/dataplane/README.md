@@ -675,13 +675,14 @@ that let the Union node agent write its own node and its status only, and record
 events reported from that node. They hold each component that calls the API: the
 watcher, and readiness, which removes the startup taint from its node and records
 Warning events on it. They render also with readiness alone. The event check reads the
-event's reporter, not the pod the event is about, so a watcher can still record an
-event about a pod on another node as long as it reports it from its own node. The
-policies refuse an agent whose service account token names no node. Pod-bound tokens
-name it from Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo). On a cluster with that
-feature turned off, the policies also refuse the readiness update that removes the
-startup taint, so new nodes keep that taint and get no work. There, set
-`unionNodeAgent.restrictNodeWrites: false`, which also leaves the policies out. The
+event's reporter and, for an event about a node, the name of that node, which must be
+the agent's own node. Admission cannot look up the node of a pod, so a watcher can
+still record an event about a pod on another node as long as it reports it from its
+own node. The policies refuse an agent whose service account token names no node.
+Pod-bound tokens name it from Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo). On a
+cluster with that feature turned off, the policies also refuse the readiness update
+that removes the startup taint, so new nodes keep that taint and get no work. There,
+set `unionNodeAgent.restrictNodeWrites: false`, which also leaves the policies out. The
 policies render only when the cluster serves `admissionregistration.k8s.io/v1`
 ValidatingAdmissionPolicy, so an offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy` along with

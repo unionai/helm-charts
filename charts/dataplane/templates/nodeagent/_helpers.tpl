@@ -142,7 +142,8 @@ UnionDPGPUFaultDetected reads.
 
 {{- /*
 The render checks, run once from the DaemonSet:
-- Each component switch is a YAML boolean, also with the agent off.
+- Each component switch and restrictNodeWrites is a YAML boolean, also with the agent
+  off.
 - gpuFaultWatcher.enabled is the switch of the standalone watcher, which the chart no
   longer has. A value that turns it on fails with the new switches spelled out.
 - A component name the agent does not run fails, so a typo does not change the shape.
@@ -167,6 +168,7 @@ The render checks, run once from the DaemonSet:
 {{- range $name := $known -}}
 {{- $_ := include "nodeAgent.componentEnabled" (dict "ctx" $ "name" $name) -}}
 {{- end -}}
+{{- $_ := include "nodeAgent.restrictNodeWrites" . -}}
 {{- range $name, $_ := (.Values.unionNodeAgent | default dict).components | default dict -}}
 {{- if not (has $name $known) -}}
 {{- fail (printf "unionNodeAgent.components.%s is not a component of the Union node agent. The components are %s." $name (join ", " $known)) -}}

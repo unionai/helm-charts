@@ -170,6 +170,19 @@ def rules_for(role, resource):
 
 
 OWN_NODE_POLICIES = ("union-node-agent-own-node-status", "union-node-agent-own-node-events")
+# The reporter rule of the events policy. It accepts an event with only one of the two
+# reporter fields set.
+EVENT_REPORTER_RULE = (
+    'variables.node != "" && (variables.instance != "" || variables.host != "") && '
+    'variables.instance in ["", variables.node] && variables.host in ["", variables.node]'
+)
+# An event about a node must be about the token's node.
+NODE_EVENT_RULE = (
+    '(variables.target != "Node" || variables.targetName == variables.node) && '
+    '(variables.oldTarget != "Node" || variables.oldTargetName == variables.node)'
+)
+# With singleNamespace, no events about nodes at all.
+NO_NODE_EVENTS_RULE = 'variables.target != "Node" && variables.oldTarget != "Node"'
 
 
 def default_namespace_events(docs, name):
@@ -768,15 +781,18 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 self.assertNotIn("watcher", json.dumps(policy["spec"]["validations"]))
                 binding = find(docs, "ValidatingAdmissionPolicyBinding", name)
                 self.assertEqual(binding["spec"]["policyName"], name)
+        # Readiness updates its own node to remove the startup taint.
+        status = find(docs, "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[0])["spec"]
+        rule = status["matchConstraints"]["resourceRules"][0]
+        self.assertEqual(rule["operations"], ["UPDATE"])
+        self.assertEqual(rule["resources"], ["nodes", "nodes/status"])
         # Readiness creates events on its node with source.host set to the node and no
-        # reportingInstance, which the reporter check accepts.
+        # reportingInstance, which the reporter rule accepts.
         events = find(docs, "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[1])["spec"]
         self.assertEqual(
             events["matchConstraints"]["resourceRules"][0]["operations"], ["CREATE", "UPDATE"]
         )
-        self.assertIn(
-            'variables.host in ["", variables.node]', events["validations"][0]["expression"]
-        )
+        self.assertEqual(events["validations"][0]["expression"], EVENT_REPORTER_RULE)
         # The policies are left out where they cannot render or are turned off, and the
         # render does not fail, also with singleNamespace.
         for label, values, kube_version, api in (
@@ -784,6 +800,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
             ("Kubernetes 1.29", readiness, "1.29.0", True),
             ("opted out", opted_out, "1.30.0", True),
             ("singleNamespace, no API", agent("readiness", singleNamespace=True), "1.30.0", False),
+            ("singleNamespace, opted out", {**opted_out, "singleNamespace": True}, "1.30.0", True),
             ("broker alone", agent("broker"), "1.30.0", True),
         ):
             with self.subTest(case=label):
@@ -795,6 +812,44 @@ class GpuFaultWatcherTest(unittest.TestCase):
         docs = render(agent("readiness", singleNamespace=True))
         for name in OWN_NODE_POLICIES:
             self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+        # With singleNamespace in default, readiness gets no event grant there, and the
+        # events policy still refuses events about a node.
+        docs = render(agent("readiness", singleNamespace=True), namespace="default")
+        self.assertEqual(
+            default_namespace_events(docs, "default-node-agent-node-events"), (None, None)
+        )
+        events = find(docs, "ValidatingAdmissionPolicy", "default-node-agent-own-node-events")
+        self.assertIn(NO_NODE_EVENTS_RULE, [v["expression"] for v in events["spec"]["validations"]])
+
+    def test_events_policy_holds_node_events_to_the_own_node(self):
+        # The reporter fields alone let a token from one node record an event about
+        # another node, so an event about a node must name the token's node.
+        for label, values in (
+            ("watcher", {"singleNamespace": False, **WATCHER}),
+            ("readiness", agent("readiness")),
+            ("watcher with singleNamespace", {"singleNamespace": True, **WATCHER}),
+        ):
+            with self.subTest(case=label):
+                events = find(render(values), "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[1])
+                variables = {v["name"]: v["expression"] for v in events["spec"]["variables"]}
+                self.assertIn("object.involvedObject.name", variables["targetName"])
+                self.assertIn("oldObject.involvedObject.name", variables["oldTargetName"])
+                rule = [
+                    v for v in events["spec"]["validations"] if v["expression"] == NODE_EVENT_RULE
+                ]
+                self.assertEqual(len(rule), 1)
+                self.assertEqual(rule[0]["reason"], "Forbidden")
+
+    def test_all_components_outside_single_namespace(self):
+        docs = render(agent("readiness", "broker", "gpuFaultWatcher"), "1.30.0")
+        for name in OWN_NODE_POLICIES:
+            self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+            self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicyBinding", name))
+        role = find(docs, "ClusterRole", "union-gpufaultwatcher")
+        self.assertEqual(rules_for(role, "events"), {"create", "patch"})
+        self.assertEqual(
+            default_namespace_events(docs, "union-node-agent-node-events"), (None, None)
+        )
 
     def test_restrict_node_writes_is_on_unless_set_to_false(self):
         names = OWN_NODE_POLICIES
@@ -821,9 +876,30 @@ class GpuFaultWatcherTest(unittest.TestCase):
         # A quoted "false" is truthy, so it would keep the policies it means to remove.
         for value in ("false", "true"):
             with self.subTest(value=value):
-                values = {"unionNodeAgent": {**AGENT, "restrictNodeWrites": value}}
-                stderr = render(values, "1.30.0", success=False)
-                self.assertIn("unionNodeAgent.restrictNodeWrites must be a YAML boolean", stderr)
+                for label, values in (
+                    ("watcher", {"unionNodeAgent": {**AGENT, "restrictNodeWrites": value}}),
+                    ("readiness", agent("readiness")),
+                    ("broker", agent("broker")),
+                    ("agent off", {"unionNodeAgent": {"restrictNodeWrites": value}}),
+                ):
+                    with self.subTest(case=label):
+                        values["unionNodeAgent"]["restrictNodeWrites"] = value
+                        stderr = render(values, "1.30.0", success=False)
+                        self.assertIn(
+                            "unionNodeAgent.restrictNodeWrites must be a YAML boolean", stderr
+                        )
+        # A missing unionNodeAgent map, as after --reuse-values from an older chart,
+        # still renders.
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "dataplane"
+            shutil.copytree(CHART, chart)
+            defaults = chart / "values.yaml"
+            text = defaults.read_text()
+            start = text.index("\nunionNodeAgent:\n")
+            end = text.index("\n# -- GPU fault watcher settings.")
+            defaults.write_text(text[:start] + text[end:])
+            docs = render(chart=chart)
+        self.assertIsNone(find(docs, "DaemonSet", "union-node-agent"))
 
 
 class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
@@ -894,10 +970,13 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
                     'variables.target != "Node" && variables.oldTarget != "Node"',
                     [v["expression"] for v in events["validations"]],
                 )
-        # The other mode records node events, so its policy does not refuse them.
+        # The other mode records node events on its own node, so its policy does not
+        # refuse them all.
         docs = render({"singleNamespace": False, **WATCHER})
         events = find(docs, "ValidatingAdmissionPolicy", "union-node-agent-own-node-events")
-        self.assertNotIn("target", {v["name"] for v in events["spec"]["variables"]})
+        self.assertNotIn(
+            NO_NODE_EVENTS_RULE, [v["expression"] for v in events["spec"]["validations"]]
+        )
 
     def test_admission_policies_always_render(self):
         names = OWN_NODE_POLICIES
@@ -1561,7 +1640,7 @@ class GpuQuarantineTest(unittest.TestCase):
         enforcing = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": True, "dryRun": False}}}
         self.assertFalse(operator_config(render(enforcing))["gpuQuarantine"]["dryRun"])
 
-    def test_enabled_grants_node_patches_events_and_the_lease(self):
+    def test_enabled_grants_node_patches_and_the_lease(self):
         docs = render(QUARANTINE)
         self.assertTrue(
             {"get", "list", "watch"}
@@ -1570,6 +1649,8 @@ class GpuQuarantineTest(unittest.TestCase):
         cluster_role = find(docs, "ClusterRole", "union-operator-cluster-write")
         self.assertEqual(rules_for(cluster_role, "nodes"), {"patch"})
         self.assertEqual(rules_for(cluster_role, "nodes/status"), {"patch"})
+        # Its events go to default, through operator-node-events.
+        self.assertEqual(rules_for(cluster_role, "events"), set())
         role = find(docs, "Role", "union-operator-comp-ns-write")
         self.assertEqual(rules_for(role, "leases"), {"get", "create", "update"})
 
@@ -1593,6 +1674,12 @@ class GpuQuarantineTest(unittest.TestCase):
                     [{"kind": "ServiceAccount", "name": "operator-system", "namespace": namespace}],
                 )
                 self.assertEqual(cluster_events_rules(docs, "operator-system"), set())
+        custom = render({**QUARANTINE, "operator": {"serviceAccount": {"name": "gpu-operator"}}})
+        _, binding = default_namespace_events(custom, "union-operator-node-events")
+        self.assertEqual(
+            binding["subjects"],
+            [{"kind": "ServiceAccount", "name": "gpu-operator", "namespace": "union"}],
+        )
         off = render({"singleNamespace": False})
         self.assertEqual(default_namespace_events(off, "union-operator-node-events"), (None, None))
         # Without its service account the chart creates none of the operator's RBAC.

@@ -3,13 +3,14 @@ RBAC cannot scope nodes, nodes/status or events to one node, so an agent token t
 from any node could rewrite every node or record events that claim to come from
 another node. These policies hold the Union node agent to the node its token is bound
 to: it may update that node and its status only, and create or update only events
-whose reporter is that node, before and after the update. In singleNamespace mode it
-may also not write events about a node. The policies match the agent's service
-account, so they hold each component that calls the API: readiness, which updates its
-node to remove a startup taint and records Warning events on it, and the GPU watcher.
-The event check reads the reporter fields, not the event's target, since admission
-cannot look up the node of the pod an event is about. A token from one node can still
-record an event about a pod on another node, reported from its own node.
+whose reporter is that node, before and after the update. An event about a node must
+be about that node. In singleNamespace mode it may not write events about a node. The
+policies match the agent's service account, so they hold each component that calls the
+API: readiness, which updates its node to remove a startup taint and records Warning
+events on it, and the GPU watcher.
+Admission cannot look up the node of the pod an event is about, so a token from one
+node can still record an event about a pod on another node, reported from its own
+node.
 A token that carries no node name is refused. Pod-bound tokens carry it from Kubernetes
 1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature off needs
 unionNodeAgent.restrictNodeWrites false.
@@ -97,14 +98,16 @@ spec:
     expression: 'oldObject != null && has(oldObject.reportingInstance) ? oldObject.reportingInstance : ""'
   - name: oldHost
     expression: 'oldObject != null && has(oldObject.source) && has(oldObject.source.host) ? oldObject.source.host : ""'
-  {{- if include "singleNamespace" . }}
-  # The kind of the object the event is about. events.k8s.io writes arrive converted to
-  # core/v1, so their regarding field is read as involvedObject.
+  # The object the event is about. events.k8s.io writes arrive converted to core/v1, so
+  # their regarding field is read as involvedObject.
   - name: target
     expression: 'has(object.involvedObject) && has(object.involvedObject.kind) ? object.involvedObject.kind : ""'
+  - name: targetName
+    expression: 'has(object.involvedObject) && has(object.involvedObject.name) ? object.involvedObject.name : ""'
   - name: oldTarget
     expression: 'oldObject != null && has(oldObject.involvedObject) && has(oldObject.involvedObject.kind) ? oldObject.involvedObject.kind : ""'
-  {{- end }}
+  - name: oldTargetName
+    expression: 'oldObject != null && has(oldObject.involvedObject) && has(oldObject.involvedObject.name) ? oldObject.involvedObject.name : ""'
   validations:
   - expression: >-
       variables.node != "" &&
@@ -131,6 +134,18 @@ spec:
       " may only update events reported from that node, not one from reporting instance " +
       (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
       (variables.oldHost != "" ? variables.oldHost : "(none)")
+    reason: Forbidden
+  # The reporter check alone lets a token from one node record an event about another
+  # node. Readiness and the watcher record node events only on their own node.
+  - expression: >-
+      (variables.target != "Node" || variables.targetName == variables.node) &&
+      (variables.oldTarget != "Node" || variables.oldTargetName == variables.node)
+    message: the Union node agent may only record events about the node it runs on
+    messageExpression: >-
+      "the Union node agent on " + (variables.node != "" ? variables.node : "(no node)") +
+      " may only record events about that node, not about node " +
+      (variables.target == "Node" && variables.targetName != variables.node ?
+      variables.targetName : variables.oldTargetName)
     reason: Forbidden
   {{- if include "singleNamespace" . }}
   # In singleNamespace mode the agent records no events on nodes: readiness gets no
