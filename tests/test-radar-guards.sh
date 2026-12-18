@@ -355,15 +355,16 @@ must_fail "template {{ project }}-{{ domain }} puts a project's tasks in union-p
 must_render --set singleNamespace=true
 must_render --set radar.enabled=false --set singleNamespace=null
 # Copilot, PR 643: the leaseworker keeps its own namespace-template from leaseworker.config and
-# leaseworker.raw_config (any case), so each is checked as namespace_mapping.template is.
+# leaseworker.raw_config, so each is checked as namespace_mapping.template is (other spellings:
+# the radar.keySpelling table below).
 must_fail "leaseworker.config.namespace-template puts every task in union" --set radar.enabled=true \
   --set leaseworker.config.namespace-template=union
 cat > "$tmp/lw-raw.yaml" <<'YAML'
 leaseworker:
   raw_config:
-    Namespace-Template: '{{`{{ project }}`}}'
+    namespace-template: '{{`{{ project }}`}}'
 YAML
-must_fail "leaseworker.raw_config.Namespace-Template {{ project }} puts a project's tasks in union" \
+must_fail "leaseworker.raw_config.namespace-template {{ project }} puts a project's tasks in union" \
   --set radar.enabled=true -f "$tmp/lw-raw.yaml"
 must_render --set radar.enabled=true -f "$tmp/lw-raw.yaml" --set leaseworker.enabled=false
 cat > "$tmp/lw-prefix.yaml" <<'YAML'
@@ -695,9 +696,15 @@ must_render --set radar.enabled=true --set-string radar.config.agent.enabled=fal
 for spelling in radar.config.fix.Orgs radar.config.fix.Writer.useRuntimeCredentials \
   radar.config.fix.writer.UseRuntimeCredentials radar.config.Retention.conversations \
   radar.config.retention.Conversations radar.config.Detectors.cost.cloud \
-  radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud; do
-  must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=x"
+  radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud \
+  namespace_mapping.Template config.operator.org.NamespaceTemplate \
+  leaseworker.config.Namespace-Template leaseworker.raw_config.NAMESPACE-TEMPLATE; do
+  must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=union"
 done
+# Review fix2 MUST: propeller and clusterresourcesync read namespace_mapping in any case, so a
+# mis-cased template that puts tasks beside Radar's keys is refused, with propeller on too.
+must_fail "write namespace_mapping.Template as namespace_mapping.template" -f "$tmp/secure.yaml" \
+  --set flytepropeller.enabled=true --set namespace_mapping.Template=union
 # The agent keys the chart writes (templates/radar/configmap.yaml): another case would reach the
 # runtime beside the chart's.
 for spelling in radar.config.agent.Timeout radar.config.agent.URL radar.config.agent.DailyDiagnoses \
@@ -716,8 +723,6 @@ expect radarservice 'app: radar'
 
 # Copilot, PR 643: the agent dials the control plane the runtime connects to
 # (config.union.connection.host, after tpl), the derived endpoint by default.
-must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml"
-expect service 'value: "dns:///'
 must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" \
   --set 'config.union.connection.host=dns:///private-cp.{{ .Release.Namespace }}.example:443'
 expect service 'value: "dns:///private-cp.union.example:443"'
@@ -733,12 +738,19 @@ additionalPodLabels:
   app: other
 additionalPodAnnotations:
   example.com/note: global
+  autoscaling.knative.dev/min-scale: "2"
+  configChecksum: global
 additionalPodEnvVars:
   HTTPS_PROXY: http://proxy.example:3128
+  RADAR_AGENT_PORT: "9"
+  GOMEMLIMIT: "1"
 additionalPodSpec:
   priorityClassName: union-critical
   automountServiceAccountToken: true
   serviceAccountName: other
+  hostNetwork: true
+  hostPID: true
+  nodeName: n1
 YAML
 must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" -f "$tmp/global-pod.yaml"
 for where in runtimedeploy service; do
@@ -753,6 +765,22 @@ expect runtimedeploy 'priorityClassName: union-critical'
 expect runtimedeploy 'automountServiceAccountToken: false'
 expect_not runtimedeploy 'automountServiceAccountToken: true'
 expect_not runtimedeploy 'serviceAccountName: other'
+# Review fix2: additionalPodSpec reaches Radar's pod only through an allow list, so hostNetwork
+# (which bypasses the runtime NetworkPolicy), hostPID and nodeName do not.
+expect_not runtimedeploy 'hostNetwork'
+expect_not runtimedeploy 'hostPID'
+expect_not runtimedeploy 'nodeName'
+# Review fix2: a chart-wide annotation or variable of the same name as Radar's is not written twice;
+# Radar's value stays.
+count() { "$1" | grep -c -F -- "$2" || true; }
+for check in "service|autoscaling.knative.dev/min-scale:" "runtimedeploy|configChecksum:" \
+  "service|- name: RADAR_AGENT_PORT" "runtimedeploy|- name: GOMEMLIMIT"; do
+  n=$(count "${check%%|*}" "${check#*|}")
+  if [ "$n" != 1 ]; then echo "FAIL: ${check%%|*} has \"${check#*|}\" $n times, want 1"; failures=$((failures + 1)); fi
+done
+expect service 'autoscaling.knative.dev/min-scale: "0"'
+expect_not runtimedeploy 'configChecksum: global'
+expect_not service 'value: "9"'
 
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

@@ -28,6 +28,28 @@ which win so the selectors still match. Takes (list <root> <own labels> <podLabe
 {{- toYaml (mustMergeOverwrite $global (deepCopy (index . 2 | default dict)) (index . 1)) }}
 {{- end -}}
 
+{{/*
+A Radar pod's annotations: the chart-wide additionalPodAnnotations, then its own, which win, so no
+key appears twice. Takes (list <root> <own annotations>).
+*/}}
+{{- define "radar.podAnnotations" -}}
+{{- $global := deepCopy ((index . 0).Values.additionalPodAnnotations | default dict) }}
+{{- toYaml (mustMergeOverwrite $global (index . 1)) }}
+{{- end -}}
+
+{{/*
+The chart-wide additionalPodEnvVars for a Radar container, without the names Radar sets itself
+(RADAR_*, and Go's GOMEMLIMIT and GOMAXPROCS), so no name appears twice and Radar's value stays.
+*/}}
+{{- define "radar.additionalEnv" -}}
+{{- range $k, $v := .Values.additionalPodEnvVars }}
+{{- if not (or (hasPrefix "RADAR_" $k) (has $k (list "GOMEMLIMIT" "GOMAXPROCS"))) }}
+- name: {{ $k }}
+  value: {{ $v | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{- define "radar-agent.labels" -}}
 app: radar-agent
 platform.union.ai/service-group: {{ .Release.Name }}
@@ -214,36 +236,38 @@ radar.writes all read it here.
 {{- end -}}
 
 {{/*
-Fails the render when radar.config spells a key the chart reads in another case. The runtime's
-config loader matches keys case-insensitively, so Fix.Enabled or fix.Orgs would reach the runtime
-while the guards, the dataproxy and the agent, which read the exact key, saw nothing, and
-agent.Timeout would reach it beside the timeout the chart writes. Each row is a path in radar.config
-and the keys the chart reads or writes there (the agent's: templates/radar/configmap.yaml).
+Fails the render when a map that a config loader reads case-insensitively spells a key the chart
+reads in another case. The runtime, propeller, clusterresourcesync, the leaseworker and the
+operator all match keys in any case, so Fix.Enabled, namespace_mapping.Template or
+leaseworker.raw_config.Namespace-Template would reach them while the chart's guards, which read the
+exact key, saw nothing. Each row is a values path and the keys the chart reads or writes there (the
+agent's: templates/radar/configmap.yaml). The one place for this rule: a new case-sensitive read in
+a Radar guard gets a row here.
 */}}
-{{- define "radar.configSpelling" -}}
-{{- $config := .Values.radar.config | default dict }}
+{{- define "radar.keySpelling" -}}
 {{- $rows := list
-      (list "" (list "fix" "jobs" "agent" "retention" "detectors"))
-      (list "agent" (list "enabled" "url" "dailyDiagnoses" "timeout"))
-      (list "fix" (list "enabled" "orgs" "developmentDomain" "writer"))
-      (list "fix.writer" (list "useRuntimeCredentials"))
-      (list "retention" (list "conversations"))
-      (list "detectors" (list "cost"))
-      (list "detectors.cost" (list "cloud")) }}
+      (list "radar.config" (list "fix" "jobs" "agent" "retention" "detectors"))
+      (list "radar.config.agent" (list "enabled" "url" "dailyDiagnoses" "timeout"))
+      (list "radar.config.fix" (list "enabled" "orgs" "developmentDomain" "writer"))
+      (list "radar.config.fix.writer" (list "useRuntimeCredentials"))
+      (list "radar.config.retention" (list "conversations"))
+      (list "radar.config.detectors" (list "cost"))
+      (list "radar.config.detectors.cost" (list "cloud"))
+      (list "namespace_mapping" (list "template"))
+      (list "config.operator.org" (list "namespaceTemplate"))
+      (list "leaseworker.config" (list "namespace-template"))
+      (list "leaseworker.raw_config" (list "namespace-template")) }}
 {{- range $row := $rows }}
 {{- $path := index $row 0 }}
-{{- $m := $config }}
-{{- if $path }}
+{{- $m := $.Values }}
 {{- range $p := splitList "." $path }}
 {{- if kindIs "map" $m }}{{ $m = get $m $p }}{{ end }}
-{{- end }}
 {{- end }}
 {{- if kindIs "map" $m }}
 {{- range $k, $_ := $m }}
 {{- range $want := index $row 1 }}
 {{- if and (eq (lower $k) (lower $want)) (ne $k $want) }}
-{{- $prefix := ternary "radar.config." (printf "radar.config.%s." $path) (eq $path "") }}
-{{- fail (printf "radar: write %s%s as %s%s: the runtime reads keys in any case, but the chart reads only this spelling" $prefix $k $prefix $want) }}
+{{- fail (printf "radar: write %s.%s as %s.%s: the config loaders read keys in any case, but the chart reads only this spelling" $path $k $path $want) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -332,6 +356,7 @@ for (unionai/cloud radar/README.md, Security).
        true or unset) tasks run in the release namespace, so Radar stays off; so does a namespace template that
        sends every task to the release namespace or to the proxy's secret store namespace, where
        the console saves the agent's model key. */}}
+{{- include "radar.keySpelling" . }}
 {{- if include "singleNamespace" . }}
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own (singleNamespace: false; low_privilege is its older name). In single-namespace mode tasks run in %s beside Radar's signing, caller and model keys and the operator proxy, and a task could read them. Leave radar.enabled off" .Release.Namespace) }}
 {{- end }}
@@ -340,15 +365,13 @@ for (unionai/cloud radar/README.md, Security).
        store namespace (project union, domain production gives union-production). An empty
        template is the operator's default, {{ project }}-{{ domain }}. The leaseworker keeps its
        own namespace-template from leaseworker.config and leaseworker.raw_config
-       (leaseworker/configmap.yaml), in any case, as its config loader reads keys, so each of those
-       is checked too. */}}
+       (leaseworker/configmap.yaml), so each of those is checked too. Other spellings of these keys
+       are refused by radar.keySpelling. */}}
 {{- $templates := list (list "namespace_mapping.template" (include "dataplane.namespaceTemplate" .)) }}
 {{- if .Values.leaseworker.enabled }}
 {{- range $source := list "config" "raw_config" }}
-{{- range $k, $v := (index $.Values.leaseworker $source | default dict) }}
-{{- if and (eq (lower $k) "namespace-template") $v }}
-{{- $templates = append $templates (list (printf "leaseworker.%s.%s" $source $k) $v) }}
-{{- end }}
+{{- with get (index $.Values.leaseworker $source | default dict) "namespace-template" }}
+{{- $templates = append $templates (list (printf "leaseworker.%s.namespace-template" $source) .) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -373,7 +396,6 @@ for (unionai/cloud radar/README.md, Security).
 {{- end }}
 {{- end }}
 {{- end }}
-{{- include "radar.configSpelling" . }}
 {{- $config := .Values.radar.config | default dict }}
 {{- /* Jobs are not available in this chart. A job needs a cloud credential made for it alone, the
        jobs network check and Radar's model relay, which only the union-operator chart in

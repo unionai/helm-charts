@@ -19,13 +19,11 @@ spec:
       labels:
         {{- include "radar.podLabels" (list . (dict "app" "radar-agent") $agent.podLabels) | nindent 8 }}
       annotations:
-        {{- with include "global.podAnnotations" . }}
-        {{- . | nindent 8 }}
-        {{- end }}
-        autoscaling.knative.dev/min-scale: {{ $agent.minScale | default 0 | int | quote }}
-        autoscaling.knative.dev/max-scale: {{ $agent.maxScale | default 1 | int | quote }}
-        autoscaling.knative.dev/scale-down-delay: {{ $agent.scaleDownDelay | quote }}
-        autoscaling.knative.dev/metric: concurrency
+        {{- include "radar.podAnnotations" (list . (dict
+              "autoscaling.knative.dev/min-scale" ($agent.minScale | default 0 | int | toString)
+              "autoscaling.knative.dev/max-scale" ($agent.maxScale | default 1 | int | toString)
+              "autoscaling.knative.dev/scale-down-delay" ($agent.scaleDownDelay | toString)
+              "autoscaling.knative.dev/metric" "concurrency")) | nindent 8 }}
     spec:
       {{- /* The operator's registry credentials: Radar's images come from the same registry by
              default. As the union-operator chart. */}}
@@ -62,8 +60,7 @@ spec:
             - name: h2c
               containerPort: 8080
           env:
-            {{- /* The chart-wide variables first, so the agent's own win. */}}
-            {{- with include "global.podEnvVars.additionalPodEnvVars" . }}
+            {{- with include "radar.additionalEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
             - name: RADAR_AGENT_PORT

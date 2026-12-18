@@ -18,10 +18,8 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: {{ include (print .Template.BasePath "/radar/configmap.yaml") . | sha256sum | trunc 63 | quote }}
-        {{- with include "global.podAnnotations" . }}
-        {{- . | nindent 8 }}
-        {{- end }}
+        {{- $checksum := include (print .Template.BasePath "/radar/configmap.yaml") . | sha256sum | trunc 63 }}
+        {{- include "radar.podAnnotations" (list . (dict "configChecksum" $checksum)) | nindent 8 }}
       labels:
         {{- include "radar.podLabels" (list . (include "radar.labels" . | fromYaml) .Values.radar.podLabels) | nindent 8 }}
     spec:
@@ -114,8 +112,7 @@ spec:
               containerPort: 10254
               protocol: TCP
           env:
-            {{- /* The chart-wide variables first, so Radar's own win. */}}
-            {{- with include "global.podEnvVars.additionalPodEnvVars" . }}
+            {{- with include "radar.additionalEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
             - name: GOMEMLIMIT
@@ -153,9 +150,10 @@ spec:
               mountPath: /etc/union/radar-fix-writer
               readOnly: true
             {{- end }}
-      {{- /* The chart-wide pod settings, but never the ones above: Radar runs without a Kubernetes
-             token, as its own service account, with its own volumes and scheduling. */}}
-      {{- with omit (.Values.additionalPodSpec | default dict) "serviceAccountName" "serviceAccount" "automountServiceAccountToken" "securityContext" "volumes" "containers" "initContainers" "imagePullSecrets" "nodeSelector" "affinity" "tolerations" }}
+      {{- /* Of the chart-wide pod settings, only those that cannot weaken the pod: it holds Radar's
+             signing key and runs without a Kubernetes token, as its own service account, on its own
+             scheduling, behind a NetworkPolicy (which hostNetwork would bypass). */}}
+      {{- with pick (.Values.additionalPodSpec | default dict) "priorityClassName" "dnsPolicy" "dnsConfig" "hostAliases" "enableServiceLinks" "terminationGracePeriodSeconds" }}
       {{- toYaml . | nindent 6 }}
       {{- end }}
 {{- end }}
