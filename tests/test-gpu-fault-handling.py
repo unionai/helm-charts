@@ -1359,7 +1359,7 @@ class NodeAgentTest(unittest.TestCase):
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc/union"}},
-                "the union-uvol-broker mount config (/etc/union) is inside the Bidirectional mount",
+                "the union-uvol-broker mounts config and kubelet-dir both use /etc/union",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev"}},
@@ -1367,7 +1367,7 @@ class NodeAgentTest(unittest.TestCase):
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev/fuse"}},
-                "the union-uvol-broker mount dev-fuse (/dev/fuse) is inside the Bidirectional mount",
+                "the union-uvol-broker mounts kubelet-dir and dev-fuse both use /dev/fuse",
             ),
             (
                 {
