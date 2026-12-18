@@ -92,11 +92,10 @@ requireDigest: true
 organization: {{ include "radar.org" . | quote }}
 cluster: {{ include "getClusterName" . | quote }}
 {{- /* The runtime deletes conversations past radar.config.retention.conversations, and the proxy
-       hides and deletes them past this, so both take the same value, through tpl as the
-       runtime's config is. */}}
-{{- $retention := dig "retention" dict ($s.config | default dict) }}
-{{- if hasKey $retention "conversations" }}
-conversationRetention: {{ tpl ($retention.conversations | toString) $ | quote }}
+       hides and deletes them past this, so both take the value as the runtime loads it. */}}
+{{- $retention := dig "retention" dict (include "radar.runtimeConfig" . | fromJson) }}
+{{- if and (kindIs "map" $retention) (hasKey $retention "conversations") }}
+conversationRetention: {{ $retention.conversations | toString | quote }}
 {{- end }}
 {{- if $s.agent.enabled }}
 {{- /* Questions in the console go to Radar's agent in this cluster. */}}
@@ -189,11 +188,38 @@ fix:
 {{- end -}}
 
 {{/*
-radar.config.fix after the tpl the runtime's config.yaml gets (configmap.yaml), as YAML, so the
-dataproxy and the agent read the values the runtime reads.
+Radar's own config as the runtime loads it, as JSON: the radar section of config.yaml in the
+rendered radar ConfigMap (templates/radar/configmap.yaml), so after the tpl and with the chart's
+agent and cloud settings. Every reader of radar.config reads this, so a templated key or value
+means to the guards what it means to the runtime. Fails when a file is not valid YAML, or when
+another file or key case also sets radar.
+*/}}
+{{- define "radar.runtimeConfig" -}}
+{{- $cm := include (print .Template.BasePath "/radar/configmap.yaml") . | fromYaml }}
+{{- $radar := dict }}
+{{- range $name, $data := ($cm.data | default dict) }}
+{{- $file := fromYaml (toString $data) }}
+{{- if hasKey $file "Error" }}
+{{- fail (printf "radar: the runtime's %s is not valid YAML after the tpl of radar.config: %s" $name $file.Error) }}
+{{- end }}
+{{- range $k, $v := $file }}
+{{- if and (eq (lower $k) "radar") (or (ne $name "config.yaml") (ne $k "radar")) }}
+{{- fail (printf "radar: the runtime's %s sets %s outside radar.config, which Radar's guards check: remove it" $name $k) }}
+{{- end }}
+{{- end }}
+{{- if eq $name "config.yaml" }}{{ $radar = get $file "radar" }}{{ end }}
+{{- end }}
+{{- toJson $radar }}
+{{- end -}}
+
+{{/*
+radar.config.fix as the runtime reads it (radar.runtimeConfig), as YAML, so the dataproxy and the
+agent read the values the runtime reads.
 */}}
 {{- define "radar.fix" -}}
-{{- tpl (toYaml (dig "fix" dict (.Values.radar.config | default dict))) . -}}
+{{- $fix := dig "fix" dict (include "radar.runtimeConfig" . | fromJson) }}
+{{- /* radar.keySpelling refuses a fix that is not a mapping. */}}
+{{- if kindIs "map" $fix }}{{ toYaml $fix }}{{ end -}}
 {{- end -}}
 
 {{/*
@@ -208,61 +234,75 @@ dataproxy's authz use the domain the runtime writes in.
 {{- end -}}
 
 {{/*
-"true" when a radar.config switch is on as the runtime reads it: the value after tpl, as
-strconv.ParseBool reads it (true, t, 1; false, f, 0, empty or null are off). Anything else fails the
-render, so the chart, the dataproxy and the runtime cannot disagree. Takes (list <value> <root>
-<path for the message>).
+"true" when a switch is on as strconv.ParseBool reads it (true, t, 1; false, f, 0, empty or null
+are off). Anything else fails the render, so the chart, the dataproxy and the runtime cannot
+disagree. Takes (list <value> <path for the message>). For a value as a loader reads it (from
+radar.runtimeConfig or radar.loadedLeaves), which has had its tpl.
 */}}
-{{- define "radar.isTrue" -}}
+{{- define "radar.parseBool" -}}
 {{- $v := index . 0 }}
 {{- $s := "" }}
-{{- if not (kindIs "invalid" $v) }}{{ $s = tpl (toString $v) (index . 1) | trim | lower }}{{ end }}
+{{- if not (kindIs "invalid" $v) }}{{ $s = toString $v | trim | lower }}{{ end }}
 {{- if has $s (list "true" "t" "1") -}}
 true
 {{- else if not (has $s (list "" "false" "f" "0")) }}
-{{- fail (printf "radar: %s is %q; write true or false" (index . 2) $s) }}
+{{- fail (printf "radar: %s is %q; write true or false" (index . 1) $s) }}
 {{- end }}
 {{- end -}}
 
 {{/*
-"true" when radar.config.fix.enabled turns fixes on (radar.isTrue). The guards, the dataproxy and
-radar.writes all read it here.
+radar.parseBool of a values setting that its config file gets through tpl: the value after tpl.
+Takes (list <value> <root> <path for the message>).
+*/}}
+{{- define "radar.isTrue" -}}
+{{- $v := index . 0 }}
+{{- if not (kindIs "invalid" $v) }}{{ $v = tpl (toString $v) (index . 1) }}{{ end }}
+{{- include "radar.parseBool" (list $v (index . 2)) }}
+{{- end -}}
+
+{{/*
+"true" when radar.config.fix.enabled turns fixes on, as the runtime reads it. The guards, the
+dataproxy and radar.writes all read it here.
 */}}
 {{- define "radar.fixEnabled" -}}
-{{- $fix := dig "fix" dict (.Values.radar.config | default dict) }}
-{{- if kindIs "map" $fix }}
-{{- include "radar.isTrue" (list (get $fix "enabled") . "radar.config.fix.enabled") }}
-{{- end }}
+{{- include "radar.parseBool" (list (dig "enabled" nil (include "radar.fix" . | fromYaml)) "radar.config.fix.enabled") }}
 {{- end -}}
 
 {{/*
-Fails the render when the values spell a key of Radar's that the chart reads in another case. The
-runtime's config loader matches keys in any case, so Fix.Enabled or connection.Host would reach it
-while the chart, which reads the exact key, saw nothing. Each row is a values path and the keys the
-chart reads or writes there (the agent's: templates/radar/configmap.yaml). Namespace templates are
-not here: radar.loadedConfig reads them from the rendered config files, in any case.
+Fails the render when Radar's config spells a key of Radar's that the chart reads in another case,
+or gives one of these sections as something other than a mapping. The runtime's config loader
+matches keys in any case, so Fix.Enabled or connection.Host would reach it while the chart, which
+reads the exact key, saw nothing. Each row is a path and the keys the chart reads or writes there
+(the agent's: templates/radar/configmap.yaml). The radar.config rows read the config as the runtime
+loads it (radar.runtimeConfig), so a key that a template writes is checked too. Namespace templates
+are not here: radar.loadedConfig reads them from the rendered config files, in any case.
 */}}
 {{- define "radar.keySpelling" -}}
+{{- $roots := dict "radar.config" (include "radar.runtimeConfig" . | fromJson) "config.union.connection" (dig "union" "connection" dict (.Values.config | default dict)) }}
 {{- $rows := list
-      (list "radar.config" (list "fix" "jobs" "agent" "retention" "detectors"))
-      (list "radar.config.agent" (list "enabled" "url" "dailyDiagnoses" "timeout"))
-      (list "radar.config.fix" (list "enabled" "orgs" "developmentDomain" "writer"))
-      (list "radar.config.fix.writer" (list "useRuntimeCredentials"))
-      (list "radar.config.retention" (list "conversations"))
-      (list "radar.config.detectors" (list "cost"))
-      (list "radar.config.detectors.cost" (list "cloud"))
-      (list "config.union.connection" (list "host")) }}
+      (list "radar.config" "" (list "fix" "jobs" "agent" "retention" "detectors"))
+      (list "radar.config" "agent" (list "enabled" "url" "dailyDiagnoses" "timeout"))
+      (list "radar.config" "fix" (list "enabled" "orgs" "developmentDomain" "writer"))
+      (list "radar.config" "fix.writer" (list "useRuntimeCredentials"))
+      (list "radar.config" "retention" (list "conversations"))
+      (list "radar.config" "detectors" (list "cost"))
+      (list "radar.config" "detectors.cost" (list "cloud"))
+      (list "config.union.connection" "" (list "host")) }}
 {{- range $row := $rows }}
 {{- $path := index $row 0 }}
-{{- $m := $.Values }}
-{{- range $p := splitList "." $path }}
-{{- if kindIs "map" $m }}{{ $m = get $m $p }}{{ end }}
+{{- $m := get $roots $path }}
+{{- range $p := compact (splitList "." (index $row 1)) }}
+{{- $path = printf "%s.%s" $path $p }}
+{{- if and (kindIs "map" $m) (hasKey $m $p) }}{{ $m = get $m $p }}{{ else }}{{ $m = first (list nil) }}{{ end }}
+{{- if not (or (kindIs "map" $m) (kindIs "invalid" $m)) }}
+{{- fail (printf "radar: %s is %q, not a mapping: the runtime cannot read it, so the chart does not guess (as the runtime loads it, after the tpl)" $path (toString $m)) }}
+{{- end }}
 {{- end }}
 {{- if kindIs "map" $m }}
 {{- range $k, $_ := $m }}
-{{- range $want := index $row 1 }}
+{{- range $want := index $row 2 }}
 {{- if and (eq (lower $k) (lower $want)) (ne $k $want) }}
-{{- fail (printf "radar: write %s.%s as %s.%s: the config loaders read keys in any case, but the chart reads only this spelling" $path $k $path $want) }}
+{{- fail (printf "radar: write %s.%s as %s.%s: the config loaders read keys in any case, but the chart reads only this spelling (as the runtime loads it, after the tpl)" $path $k $path $want) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -286,22 +326,21 @@ vendored path and Kourier's 3scale-kourier-gateway on the knative-operator path.
 
 {{/*
 "true" when the values ask for jobs: the job task's image (radar.jobs.image.repository), which the
-runtime turns jobs on with. Jobs are not available in this chart, so the guards fail the render
-then (see radar.guards).
+runtime turns jobs on with, or a jobs section in Radar's config as the runtime loads it. Jobs are
+not available in this chart, so the guards fail the render then (see radar.guards).
 */}}
 {{- define "radar.jobs" -}}
-{{- if dig "jobs" "image" "repository" "" (.Values.radar | default dict) -}}
+{{- if or (dig "jobs" "image" "repository" "" (.Values.radar | default dict)) (hasKey (include "radar.runtimeConfig" . | fromJson) "jobs") -}}
 true
 {{- end -}}
 {{- end -}}
 
 {{/*
 "true" when Radar is set up to write: fixes or jobs, turned on in any place the config can
-say so (radar.config.fix.enabled, radar.jobs.image.repository). Every guard that protects writes keys off this, so no setting can
-turn writes on around them.
+say so (radar.config.fix.enabled, radar.config.jobs, radar.jobs.image.repository). Every guard that
+protects writes keys off this, so no setting can turn writes on around them.
 */}}
 {{- define "radar.writes" -}}
-{{- $config := .Values.radar.config | default dict -}}
 {{- if or (include "radar.fixEnabled" .) (include "radar.jobs" .) -}}
 true
 {{- end -}}
@@ -309,19 +348,21 @@ true
 
 {{/*
 "true" on a serverless cluster, which runs tasks for many orgs. The serverless dataplane values mark
-it in the cluster resource manager's config (clusterResourcesPrivate.app.isServerless).
+it in the cluster resource manager's config (clusterResourcesPrivate.app.isServerless), as a
+boolean (radar.isTrue: --set-string ...=false is off). The rendered clusterresourcesync files count
+too, in any key case (radar.loadedLeaves), and the cluster is serverless when either says so.
 */}}
 {{- define "radar.serverless" -}}
 {{- $crm := dig "config" dict (.Values.clusterresourcesync | default dict) -}}
-{{- if or (dig "clusterResourcesPrivate" "app" "isServerless" false $crm) (dig "cluster_resources" "isServerless" false $crm) -}}
-true
-{{- else -}}
+{{- $on := list -}}
+{{- $on = append $on (include "radar.isTrue" (list (dig "clusterResourcesPrivate" "app" "isServerless" nil $crm) $ "clusterresourcesync.config.clusterResourcesPrivate.app.isServerless")) -}}
+{{- $on = append $on (include "radar.isTrue" (list (dig "cluster_resources" "isServerless" nil $crm) $ "clusterresourcesync.config.cluster_resources.isServerless")) -}}
 {{- range $key := list "clusterresourcesprivate.app.isserverless" "cluster_resources.isserverless" -}}
 {{- range $v := include "radar.loadedLeaves" (list $ "union-clusterresourcesync-config" $key) | fromJsonArray -}}
-{{- if eq (lower (toString $v)) "true" }}true{{ end -}}
+{{- $on = append $on (include "radar.parseBool" (list $v (printf "union-clusterresourcesync-config %s" $key))) -}}
 {{- end -}}
 {{- end -}}
-{{- end -}}
+{{- if has "true" $on }}true{{ end -}}
 {{- end -}}
 
 {{/*
@@ -642,12 +683,33 @@ give the host, not the bucket. The chart's Flyte prefixes use s3:// or gs://.
 {{- end -}}
 
 {{/*
+Radar's boolean switches in the values, as JSON. The securityContext booleans are not here: the
+chart passes them to Kubernetes, which reads them as booleans.
+*/}}
+{{- define "radar.switches" -}}
+{{- list "radar.enabled" "radar.enablePprof" "radar.runtimeNetworkPolicy.enabled" "radar.serviceAccount.create" "radar.callerAuth.requireDigest" "radar.proxyNetworkPolicy.enabled" "radar.storageDenyConfigured" "radar.agent.enabled" "radar.agent.model.refusalFallback" "radar.agent.readLogs" "radar.agent.networkPolicy.enabled" "radar.agent.networkPolicy.egress.enabled" | toJson -}}
+{{- end -}}
+
+{{/*
 Fails the render when Radar's settings are unsafe or inconsistent. Fixes and jobs act on objects
 other processes write and hold write credentials, so they need everything the security review asks
 for (unionai/cloud radar/README.md, Security).
 */}}
 {{- define "radar.guards" -}}
 {{- if .Values.radar.enabled }}
+{{- /* Radar's templates test these switches as Go templates do, where any string but "" is true,
+       so a quoted "false" (--set-string) would turn on what it means to turn off. They must be
+       booleans. tests/test-radar-guards.sh checks that the list holds every boolean under radar
+       in values.yaml. */}}
+{{- range $path := include "radar.switches" . | fromJsonArray }}
+{{- $v := $.Values }}
+{{- range $p := splitList "." $path }}
+{{- if and (kindIs "map" $v) (hasKey $v $p) }}{{ $v = get $v $p }}{{ else }}{{ $v = first (list nil) }}{{ end }}
+{{- end }}
+{{- if not (or (kindIs "bool" $v) (kindIs "invalid" $v)) }}
+{{- fail (printf "radar: %s is %q; write true or false, not a string (Radar's templates read any string but \"\" as true)" $path (toString $v)) }}
+{{- end }}
+{{- end }}
 {{- if not (include "radar.org" .) }}
 {{- fail "radar: needs orgName (global.ORG_NAME): Radar's issues and the caller assertions the operator proxy checks name the organization" }}
 {{- end }}
@@ -665,6 +727,11 @@ for (unionai/cloud radar/README.md, Security).
        sends every task to the release namespace or to a secret store namespace (the proxy's is
        where the console saves the agent's model key). */}}
 {{- include "radar.keySpelling" . }}
+{{- /* The runtime's agent section turns the agent on and names its URL, so it comes only with
+       radar.agent, whose guards (signing key, view-only app, app serving, model) then apply. */}}
+{{- if and (not .Values.radar.agent.enabled) (include "radar.parseBool" (list (dig "agent" "enabled" nil (include "radar.runtimeConfig" . | fromJson)) "radar.config.agent.enabled")) }}
+{{- fail "radar: radar.config.agent.enabled needs radar.agent.enabled: the agent is set up with radar.agent, so its guards apply. Remove radar.config.agent.enabled or turn on radar.agent" }}
+{{- end }}
 {{- /* Radar's sections of the proxy's config (proxy.radar, dataproxy.radar) come only from radar.*
        values, which the guards check. Rendered with Radar off (radar.loadedLeaves), the
        union-operator files hold none, so any there came from elsewhere (config.configOverrides,
@@ -732,18 +799,18 @@ for (unionai/cloud radar/README.md, Security).
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $config := .Values.radar.config | default dict }}
+{{- $config := include "radar.runtimeConfig" . | fromJson }}
 {{- /* Jobs are not available in this chart. A job needs a cloud credential made for it alone, the
        jobs network check and Radar's model relay, which only the union-operator chart in
        unionai/cloud has. A shared job identity on a service account any task can name (the design
        the union-operator chart removed) would let a task read and change every project's jobs. The
        runtime turns jobs on whenever it has a job image, so radar.config.jobs, which would reach
        the runtime around these guards, is refused too. */}}
-{{- if include "radar.jobs" . }}
-{{- fail "radar: jobs are not available in this chart yet: each job needs its own cloud credential, the jobs network check and Radar's model relay, which only the union-operator chart (unionai/cloud) has. Leave radar.jobs.image.repository empty" }}
-{{- end }}
 {{- if hasKey $config "jobs" }}
 {{- fail "radar: remove radar.config.jobs: jobs are not available in this chart yet, and the runtime would turn them on around the chart's guards" }}
+{{- end }}
+{{- if include "radar.jobs" . }}
+{{- fail "radar: jobs are not available in this chart yet: each job needs its own cloud credential, the jobs network check and Radar's model relay, which only the union-operator chart (unionai/cloud) has. Leave radar.jobs.image.repository empty" }}
 {{- end }}
 {{- /* The proxy NetworkPolicy admits named pods only. The chart's ingress routes to the proxy, so
        its controller must be admitted: the chart's own ingress-nginx is, by its name label in the
@@ -816,8 +883,7 @@ for (unionai/cloud radar/README.md, Security).
 {{- if not .Values.radar.serviceAccount.create }}
 {{- fail "radar: fixes and jobs need radar.serviceAccount.create, so Radar does not run as the operator" }}
 {{- end }}
-{{- $fix := dig "fix" dict $config }}
-{{- $runtimeCredentials := include "radar.isTrue" (list (dig "writer" "useRuntimeCredentials" false $fix) . "radar.config.fix.writer.useRuntimeCredentials") }}
+{{- $runtimeCredentials := include "radar.parseBool" (list (dig "writer" "useRuntimeCredentials" nil (include "radar.fix" . | fromYaml)) "radar.config.fix.writer.useRuntimeCredentials") }}
 {{- /* The runtime refuses useRuntimeCredentials outside Union's own org (radar/config/fix.go), so
        the chart does not take it in place of the writer anywhere else. */}}
 {{- if and $runtimeCredentials (ne (include "radar.org" .) "dogfood") }}

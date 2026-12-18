@@ -1026,5 +1026,70 @@ for field in hostNetwork hostPID hostIPC; do
 done
 must_render --set radar.enabled=false --set additionalPodSpec.hostNetwork=true
 
+# Copilot on 073bd1ee: the guards read Radar's config as the runtime loads it (radar.runtimeConfig,
+# the rendered radar ConfigMap after the tpl), so a key or value that a template writes means to the
+# guards what it means to the runtime. Each row: a radar.config, then the text the render must fail
+# with ("" when it must render).
+tpl_rows=(
+  "fix: {enabled: '{{ \"true\" }}'}|radar.auth.appId"
+  "'{{ \"fix\" }}': {enabled: true}|radar.auth.appId"
+  "'{{ \"fix\" }}': {'{{ \"enabled\" }}': '{{ \"t\" }}'}|radar.auth.appId"
+  "'{{ \"Fix\" }}': {enabled: true}|write radar.config.Fix as radar.config.fix"
+  "fix: {'{{ \"ENABLED\" }}': true}|write radar.config.fix.ENABLED as radar.config.fix.enabled"
+  "'{{ \"jobs\" }}': {image: x/radar-job:1}|remove radar.config.jobs"
+  "'{{ \"agent\" }}': {enabled: true}|radar.config.agent.enabled needs radar.agent.enabled"
+  "fix: '{{ \"on\" }}'|radar.config.fix is \"on\", not a mapping"
+  "fix: {enabled: '{{ \"yes\" }}'}|radar.config.fix.enabled is \"yes\""
+  "fix: {enabled: '{{ \"false\" }}'}|"
+)
+for row in "${tpl_rows[@]}"; do
+  printf 'radar:\n  enabled: true\n  config:\n    %s\n' "${row%%|*}" >"$tmp/tplconfig.yaml"
+  if [ -n "${row#*|}" ]; then
+    must_fail "${row#*|}" -f "$tmp/tplconfig.yaml"
+  else
+    must_render -f "$tmp/tplconfig.yaml"
+  fi
+done
+printf 'radar:\n  config:\n    fix:\n      enabled: true\n      writer: {'"'"'{{ "useRuntimeCredentials" }}'"'"': true}\n' >"$tmp/tplconfig.yaml"
+must_fail "for the dogfood org only" -f "$tmp/secure.yaml" -f "$tmp/tplconfig.yaml"
+# (conversations: null drops the default key: the runtime's YAML loader refuses a key given twice.)
+printf 'radar:\n  enabled: true\n  config:\n    retention: {conversations: null, '"'"'{{ "conversations" }}'"'"': 720h}\n' >"$tmp/tplconfig.yaml"
+must_render -f "$tmp/tplconfig.yaml"
+expect proxyconfig 'conversationRetention: 720h'
+
+# Copilot on 073bd1ee: switches are read as booleans, not by truthiness. The serverless markers go
+# through radar.isTrue, and each boolean under radar in values.yaml must be a boolean.
+must_render -f "$tmp/secure.yaml" --set-string "$crm.clusterResourcesPrivate.app.isServerless=false"
+must_render -f "$tmp/secure.yaml" --set-string "$crm.cluster_resources.isServerless=false"
+printf 'clusterresourcesync:\n  config:\n    clusterResourcesPrivate: {app: {isServerless: '"'"'{{ "false" }}'"'"'}}\n' >"$tmp/serverless.yaml"
+must_render -f "$tmp/secure.yaml" -f "$tmp/serverless.yaml"
+printf 'clusterresourcesync:\n  config:\n    cluster_resources: {isServerless: '"'"'{{ "T" }}'"'"'}\n' >"$tmp/serverless.yaml"
+must_fail "serverless (multi-org)" -f "$tmp/secure.yaml" -f "$tmp/serverless.yaml"
+must_fail "serverless (multi-org)" -f "$tmp/secure.yaml" --set-string "$crm.clusterResourcesPrivate.app.isServerless=true"
+must_fail "isServerless is \"maybe\"" -f "$tmp/secure.yaml" --set-string "$crm.clusterResourcesPrivate.app.isServerless=maybe"
+must_render -f "$tmp/secure.yaml" --set clusterresourcesync.enabled=true \
+  --set-string "$crm.clusterResourcesPrivate.app.isServerless=false"
+want=$(uv run -q --no-project --with pyyaml python - "$chart/values.yaml" <<'PY'
+import sys, yaml
+def walk(node, path):
+    for k, v in node.items():
+        p = f"{path}.{k}"
+        if isinstance(v, bool) and not path.endswith("ecurityContext"):
+            print(p)
+        elif isinstance(v, dict) and p != "radar.config":
+            walk(v, p)
+walk(yaml.safe_load(open(sys.argv[1]))["radar"], "radar")
+PY
+)
+have=$(sed -n '/define "radar.switches"/,/end -}}/p' "$chart/templates/radar/_radar.tpl" | grep -v define | grep -o '"radar\.[^"]*"' | tr -d '"' | sort -u || true)
+if [ "$(echo "$want" | sort -u)" != "$have" ]; then
+  echo "FAIL: radar.switches does not list every boolean under radar in values.yaml:"; diff <(echo "$want" | sort -u) <(echo "$have") || true; failures=$((failures + 1))
+fi
+for path in $want; do
+  must_fail "$path is \"false\"; write true or false, not a string" -f "$tmp/secure.yaml" --set-string "$path=false"
+done
+must_render -f "$tmp/secure.yaml" --set radar.enablePprof=false
+expect_not radarconfig "enablePprof"
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"
