@@ -986,6 +986,28 @@ class GpuFaultWatcherTest(unittest.TestCase):
         stderr = render({"unionNodeAgent": {"preinstallAdmissionPolicies": "true"}}, success=False)
         self.assertIn("unionNodeAgent.preinstallAdmissionPolicies must be a YAML boolean", stderr)
 
+    def test_preinstalled_policies_refuse_another_workload_on_the_agent_account(self):
+        # The policies match the agent's account, so another workload on it would have its
+        # node and event writes held, as the quarantine operator's node patches would be.
+        pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "custom"}}
+        pod["spec"] = {"serviceAccountName": "union-node-agent", "containers": [{"name": "c"}]}
+        operator = {**QUARANTINE, "operator": {"serviceAccount": {"name": "union-node-agent"}}}
+        preinstall = {"unionNodeAgent": {"preinstallAdmissionPolicies": True}}
+        for label, values, sharer in (
+            ("extraObjects", {"extraObjects": [pod]}, "extraObjects Pod custom"),
+            ("quarantine operator", operator, "the operator"),
+        ):
+            with self.subTest(case=label):
+                stderr = render({**values, **preinstall}, "1.30.0", success=False)
+                self.assertIn(
+                    f"{sharer} also runs as union-node-agent, the service account of the "
+                    "Union node agent, and the agent's admission policies would hold its node "
+                    "and event writes",
+                    stderr,
+                )
+                # Without the value, nothing new is refused.
+                self.assertIsNotNone(render(values, "1.30.0"))
+
     def test_node_policy_refuses_a_replacement_node_with_the_same_name(self):
         # Kubernetes does not check a pod-bound token's node claims against the Node, so
         # a token from a deleted node must not write a new node with its name.

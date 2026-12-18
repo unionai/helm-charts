@@ -159,7 +159,8 @@ The render checks, run once from the DaemonSet:
 - The broker's host directories must be absolute and not the node's root.
 - With the broker in the agent, the readiness list may not wait for union-uvol-broker,
   which no longer exists.
-- No other workload may run as union-node-agent, which every agent creates.
+- No other workload may run as union-node-agent, which every agent creates and the
+  admission policies match, also when they are pre-installed without the agent.
 - The component configs may not set a key that the chart writes into the same section:
   enabled, the broker settings that its mounts, probe and scrape follow, and the
   watcher's metricsBindAddress.
@@ -228,11 +229,6 @@ The render checks, run once from the DaemonSet:
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* The chart creates this account for every agent, the broker alone included. Another workload that names it would share the agent's grants and token settings. */ -}}
-{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" "union-node-agent" "self" "the Union node agent") -}}
-{{- if $shared -}}
-{{- fail (printf "%s as union-node-agent, the service account of the Union node agent, and would get its grants and token settings. Give the other workloads accounts of their own." $shared) -}}
-{{- end -}}
 {{- $switch := dict "enabled" "unionNodeAgent.components" -}}
 {{- $brokerKeys := merge (dict "driverName" "uvolMountBroker.driverName" "kubeletDir" "uvolMountBroker.kubeletDir" "socketDir" "uvolMountBroker.socketDir" "stateDir" "uvolMountBroker.stateDir" "nodeCacheDir" "uvolMountBroker.nodeCache.hostPath" "blockAllow" "uvolMountBroker.block.allow" "blockFreezeMax" "uvolMountBroker.block.freezeMax" "metricsScope" "uvolMountBroker.metricsScope" "profilerPort" "uvolMountBroker.profilerPort") $switch -}}
 {{- range $component := list (dict "on" (include "nodeAgent.readiness.enabled" .) "key" "nodeobserver.config" "value" .Values.nodeobserver.config "reserved" $switch) (dict "on" (include "nodeAgent.broker.enabled" .) "key" "uvolMountBroker.config" "value" .Values.uvolMountBroker.config "reserved" $brokerKeys) (dict "on" (include "gpuFaultWatcher.enabled" .) "key" "gpuFaultWatcher.config" "value" (.Values.gpuFaultWatcher | default dict).config "reserved" (merge (dict "metricsBindAddress" "gpuFaultWatcher.metricsPort") $switch)) -}}
@@ -255,6 +251,19 @@ The render checks, run once from the DaemonSet:
 {{- $minimum = include "nodeAgent.gpuFaultWatcherMinVersion" . -}}
 {{- if and (include "gpuFaultWatcher.enabled" .) (include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum)) -}}
 {{- fail (printf "unionNodeAgent.components.gpuFaultWatcher.enabled needs union image %s or later: the watcher in image %s has no /readyz for the readiness probe and no union_gpufaultwatcher_last_fault_timestamp_seconds for the alerts. Set image.union.tag to a newer release." $minimum (include "dataplane.unionTag" .)) -}}
+{{- end -}}
+{{- end -}}
+{{- /*
+The chart creates this account for every agent, the broker alone included, and the
+admission policies, also pre-installed without the agent, match it. Another workload
+that names it would share the agent's grants and token settings, or have its node and
+event writes held by the policies.
+*/ -}}
+{{- $agent := include "nodeAgent.enabled" . -}}
+{{- if or $agent (include "nodeAgent.admissionPoliciesRender" .) -}}
+{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" "union-node-agent" "self" "the Union node agent") -}}
+{{- if $shared -}}
+{{- fail (printf "%s as union-node-agent, the service account of the Union node agent, and %s. Give the other workloads accounts of their own." $shared (ternary "would get its grants and token settings" "the agent's admission policies would hold its node and event writes" (not (empty $agent)))) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

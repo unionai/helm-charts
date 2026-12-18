@@ -536,6 +536,17 @@ true
 {{- end -}}
 
 {{/*
+"true" when the own-node admission policies render: for an agent component that calls
+the API, or without the agent with unionNodeAgent.preinstallAdmissionPolicies. The
+preinstall value is read first, so a wrong type fails in every render.
+*/}}
+{{- define "nodeAgent.admissionPoliciesRender" -}}
+{{- if and (or (include "nodeAgent.preinstallAdmissionPolicies" .) (include "nodeAgent.usesAPI" .)) (include "gpuFaultWatcher.admissionPolicies" .) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 "true" when unionNodeAgent.preinstallAdmissionPolicies is true. A missing or null value
 means false, and a string fails, as for restrictNodeWrites.
 */}}
