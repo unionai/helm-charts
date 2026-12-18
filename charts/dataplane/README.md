@@ -664,8 +664,13 @@ its kind, so it also covers kinds that run pods through an operator, such as a
 Prometheus or an Argo Workflow. It skips `metadata` and the top-level `data`,
 `stringData`, `binaryData` and `status`. A field of that name that is not a pod's
 account also counts, such as the account that a Flux Kustomization acts as, since that
-object then acts with the account's grants. Splitting the accounts gives each
-component its own account, and each needs its own cloud identity binding first (see
+object then acts with the account's grants. The check does not understand Helm values
+passed in an object (Flux HelmRelease or Argo CD Application values, and an
+Application can also target another namespace), manifests embedded as strings (an Argo
+Workflow `resource.manifest`), or service account token Secrets. Whoever sets
+`extraObjects` can also create bindings, so the check guards against mistakes, not
+against a hostile values author. Splitting the accounts gives each component its own
+account, and each needs its own cloud identity binding first (see
 [docs/rbac/](docs/rbac/README.md)). The render sees only the chart's manifests, not
 the pods that run now. So when you split a common account, give the operator a name
 that no running pod uses, or let the split roll out before you turn on quarantine.

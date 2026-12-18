@@ -832,12 +832,13 @@ which is never the operator's or the agent's account.
 {{- if hasKey $object "Error" -}}
 {{- fail (printf "an extraObjects document does not parse, so the chart cannot check its service account: %s" $object.Error) -}}
 {{- end -}}
-{{- $isList := hasSuffix "List" (toString $object.kind) -}}
+{{- $isList := and (hasSuffix "List" (toString $object.kind)) (hasKey $object "items") -}}
 {{- range $item := ternary ($object.items | default list) (list $object) $isList -}}
 {{- $kind := toString $item.kind -}}
 {{- if and $isList (hasSuffix "List" $kind) (hasKey $item "items") -}}
 {{- fail "an extraObjects list holds another list, which the chart cannot check for service accounts. Put the inner items in the outer list." -}}
 {{- end -}}
+{{- $label := trim (printf "%s %s" $kind (dig "metadata" "name" "" $item)) -}}
 {{- if eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace -}}
 {{- $frontier := list (dict "path" "" "node" $item) -}}
 {{- range until 32 -}}
@@ -847,7 +848,7 @@ which is never the operator's or the agent's account.
 {{- if kindIs "map" $entry.node -}}
 {{- range $key, $child := $entry.node -}}
 {{- if and (has $key (list "serviceAccountName" "serviceAccount")) (kindIs "string" $child) $child -}}
-{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s %s at %s%s" $kind (dig "metadata" "name" "" $item) $prefix $key) "sa" $child) -}}
+{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s at %s%s" $label $prefix $key) "sa" $child) -}}
 {{- else if and (or (kindIs "map" $child) (kindIs "slice" $child)) (ne $key "metadata") (not (and (eq $entry.path "") (has $key (list "data" "stringData" "binaryData" "status")))) -}}
 {{- $next = append $next (dict "path" (printf "%s%s" $prefix $key) "node" $child) -}}
 {{- end -}}
@@ -863,7 +864,7 @@ which is never the operator's or the agent's account.
 {{- $frontier = $next -}}
 {{- end -}}
 {{- if $frontier -}}
-{{- fail (printf "extraObjects %s %s nests deeper than 32 levels, which the chart does not walk for service accounts." $kind (dig "metadata" "name" "" $item)) -}}
+{{- fail (printf "extraObjects %s nests deeper than 32 levels, which the chart does not walk for service accounts." $label) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

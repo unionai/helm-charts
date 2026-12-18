@@ -2418,10 +2418,13 @@ class GpuQuarantineTest(unittest.TestCase):
                 self.assertIn(
                     expected, render({**QUARANTINE, "extraObjects": objects}, success=False)
                 )
-        # Free-form values with the same key are not accounts: an annotation, a ConfigMap
-        # entry, and a map in place of a name, as in a chart's values.
+        # Free-form values with the same key are not accounts: an annotation, also in a
+        # pod template, a status, a ConfigMap entry, and a map in place of a name, as in a
+        # chart's values.
         annotated = workload(account="app")
         annotated["metadata"]["annotations"] = {"serviceAccountName": "operator-system"}
+        annotated["spec"]["template"]["metadata"] = dict(annotated["metadata"])
+        annotated["status"] = {"serviceAccountName": "operator-system"}
         data = {**other, "data": {"serviceAccountName": "operator-system"}}
         values = {"apiVersion": "example.com/v1", "kind": "Release", "metadata": {"name": "r"}}
         values["spec"] = {"values": {"serviceAccount": {"name": "operator-system"}}}
@@ -2437,11 +2440,24 @@ class GpuQuarantineTest(unittest.TestCase):
             render({**QUARANTINE, "extraObjects": [workload(namespace="elsewhere")]})
         )
         # A list in a list fails rather than pass unchecked. A custom kind whose name ends
-        # in List but holds no items is an ordinary object.
+        # in List but holds no items is an ordinary object, in a list or on its own.
         custom = {"apiVersion": "resources.teleport.dev/v1", "kind": "TeleportAccessList"}
         custom.update({"metadata": {"name": "x"}, "spec": {"title": "x"}})
         listed = {"apiVersion": "v1", "kind": "List", "items": [custom]}
         self.assertIsNotNone(render({**QUARANTINE, "extraObjects": [listed]}))
+        allow = {"apiVersion": "example.com/v1", "kind": "AllowList", "metadata": {"name": "a"}}
+        allow["spec"] = {"template": {"spec": {"serviceAccountName": "operator-system"}}}
+        self.assertIn(
+            "extraObjects AllowList a at spec.template.spec.serviceAccountName also runs",
+            render({**QUARANTINE, "extraObjects": [allow]}, success=False),
+        )
+        # An object without a name is named by its kind alone.
+        unnamed = workload("Pod")
+        del unnamed["metadata"]
+        self.assertIn(
+            "extraObjects Pod at spec.serviceAccountName also runs",
+            render({**QUARANTINE, "extraObjects": [unnamed]}, success=False),
+        )
         nested = {
             "apiVersion": "v1",
             "kind": "List",
@@ -3983,6 +3999,25 @@ PROMTOOL_CASES = [
             ),
         ],
         [("45m", UNAVAILABLE, [fired(node="old")])],
+    ),
+    # kube-state-metrics restarts at 30m while the DaemonSet lacks a pod from the first
+    # scrape. The new instance has fewer than 10 samples, but the window counts the
+    # DaemonSet across instances, so the timer does not restart.
+    (
+        [
+            *agent_daemonset(
+                "0x30 stale", desired="1x30 stale", current="0x30 stale", instance="ksm-a"
+            ),
+            *agent_daemonset(
+                "_x32 0x58", desired="_x32 1x58", current="_x32 0x58", instance="ksm-b"
+            ),
+            *node_metrics("old"),
+        ],
+        [
+            ("38m", UNAVAILABLE, []),
+            ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")]),
+            ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")]),
+        ],
     ),
     # Two kube-state-metrics targets: one still reports the pod not Ready, the other
     # Ready, so the node is covered. When both report it not Ready, the alert fires
