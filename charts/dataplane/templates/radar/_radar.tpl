@@ -256,7 +256,12 @@ a Radar guard gets a row here.
       (list "namespace_mapping" (list "template"))
       (list "config.operator.org" (list "namespaceTemplate"))
       (list "leaseworker.config" (list "namespace-template"))
-      (list "leaseworker.raw_config" (list "namespace-template")) }}
+      (list "leaseworker.raw_config" (list "namespace-template"))
+      (list "config.configOverrides" (list "operator" "namespace_mapping"))
+      (list "config.configOverrides.operator" (list "org"))
+      (list "config.configOverrides.operator.org" (list "namespaceTemplate"))
+      (list "config.configOverrides.namespace_mapping" (list "template"))
+      (list "config.union.connection" (list "host")) }}
 {{- range $row := $rows }}
 {{- $path := index $row 0 }}
 {{- $m := $.Values }}
@@ -365,8 +370,13 @@ for (unionai/cloud radar/README.md, Security).
        store namespace (project union, domain production gives union-production). An empty
        template is the operator's default, {{ project }}-{{ domain }}. The leaseworker keeps its
        own namespace-template from leaseworker.config and leaseworker.raw_config
-       (leaseworker/configmap.yaml), so each of those is checked too. Other spellings of these keys
-       are refused by radar.keySpelling. */}}
+       (leaseworker/configmap.yaml), so each of those is checked too. So are the two that
+       config.configOverrides can set in the operator's config-overrides.yaml, which the operator
+       and its proxy load beside config.yaml: operator.org.namespaceTemplate, the namespace the
+       operator puts apps (user code) in (unionai/cloud operator/cmd/root.go startAppWorkers,
+       operator/apps/controller.go AppNamespace), and namespace_mapping.template, the task
+       namespace the proxy reads (operator/dataproxy/radar_register.go, agent_handler.go). Other
+       spellings of these keys are refused by radar.keySpelling. */}}
 {{- $templates := list (list "namespace_mapping.template" (include "dataplane.namespaceTemplate" .)) }}
 {{- if .Values.leaseworker.enabled }}
 {{- range $source := list "config" "raw_config" }}
@@ -374,6 +384,13 @@ for (unionai/cloud radar/README.md, Security).
 {{- $templates = append $templates (list (printf "leaseworker.%s.namespace-template" $source) .) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- $overrides := .Values.config.configOverrides | default dict }}
+{{- with dig "operator" "org" "namespaceTemplate" "" $overrides }}
+{{- $templates = append $templates (list "config.configOverrides.operator.org.namespaceTemplate" .) }}
+{{- end }}
+{{- with dig "namespace_mapping" "template" "" $overrides }}
+{{- $templates = append $templates (list "config.configOverrides.namespace_mapping.template" .) }}
 {{- end }}
 {{- $placeholder := "\\{\\{[^}]*\\}\\}" }}
 {{- range $t := $templates }}

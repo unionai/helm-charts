@@ -373,6 +373,21 @@ leaseworker:
     namespace-template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
 YAML
 must_render --set radar.enabled=true -f "$tmp/lw-prefix.yaml"
+# Review fix3: config.configOverrides reaches the operator's config-overrides.yaml, where
+# operator.org.namespaceTemplate places apps (user code) and namespace_mapping.template is the
+# proxy's task namespace, so both are checked too.
+must_fail "config.configOverrides.operator.org.namespaceTemplate puts every task in union" --set radar.enabled=true \
+  --set config.configOverrides.operator.org.namespaceTemplate=union
+must_fail "config.configOverrides.namespace_mapping.template puts every task in union" --set radar.enabled=true \
+  --set config.configOverrides.namespace_mapping.template=union
+cat > "$tmp/overrides-prefix.yaml" <<'YAML'
+config:
+  configOverrides:
+    operator:
+      org:
+        namespaceTemplate: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+YAML
+must_render --set radar.enabled=true -f "$tmp/overrides-prefix.yaml"
 
 # useRuntimeCredentials stands in for the writer only in the dogfood org.
 must_fail "dogfood org only" -f "$tmp/secure.yaml" --set radar.fixWriter.secretName= --set radar.config.fix.enabled=true \
@@ -698,7 +713,10 @@ for spelling in radar.config.fix.Orgs radar.config.fix.Writer.useRuntimeCredenti
   radar.config.retention.Conversations radar.config.Detectors.cost.cloud \
   radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud \
   namespace_mapping.Template config.operator.org.NamespaceTemplate \
-  leaseworker.config.Namespace-Template leaseworker.raw_config.NAMESPACE-TEMPLATE; do
+  leaseworker.config.Namespace-Template leaseworker.raw_config.NAMESPACE-TEMPLATE \
+  config.configOverrides.Operator.org.namespaceTemplate config.configOverrides.operator.ORG.namespaceTemplate \
+  config.configOverrides.operator.org.NamespaceTemplate config.configOverrides.Namespace_Mapping.template \
+  config.configOverrides.namespace_mapping.Template config.union.connection.Host; do
   must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=union"
 done
 # Review fix2 MUST: propeller and clusterresourcesync read namespace_mapping in any case, so a
