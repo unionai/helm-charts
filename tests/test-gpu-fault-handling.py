@@ -1847,6 +1847,41 @@ class GpuQuarantineTest(unittest.TestCase):
         missing = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": True, "dryRun": None}}}
         self.assertTrue(operator_config(render(missing))["gpuQuarantine"]["dryRun"])
 
+    def test_settings_must_have_their_documented_types(self):
+        # The operator decodes weakly, so "" would reach it as dry run off or no cap.
+        def quarantine(**settings):
+            return {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": True, **settings}}}
+
+        for settings, expected in (
+            ({"dryRun": ""}, "config.gpuQuarantine.dryRun must be a YAML boolean"),
+            ({"cordon": "true"}, "config.gpuQuarantine.cordon must be a YAML boolean"),
+            ({"faultHistory": {"enabled": "false"}}, "faultHistory.enabled must be a YAML boolean"),
+            ({"faultHistory": True}, "config.gpuQuarantine.faultHistory must be a map"),
+            ({"maxQuarantinedNodes": ""}, "maxQuarantinedNodes must be a whole number"),
+            ({"maxQuarantinedNodes": "5"}, "maxQuarantinedNodes must be a whole number"),
+            ({"maxQuarantinedNodes": 1.5}, "maxQuarantinedNodes must be a whole number"),
+            ({"maxQuarantinedNodes": -1}, "maxQuarantinedNodes must be a whole number"),
+            ({"resyncPeriod": ""}, "resyncPeriod must be a duration string"),
+            ({"resyncPeriod": 600}, "resyncPeriod must be a duration string"),
+            ({"resyncPeriod": "10 minutes"}, "resyncPeriod must be a duration string"),
+        ):
+            with self.subTest(settings=settings):
+                self.assertIn(expected, render(quarantine(**settings), success=False))
+        config = operator_config(
+            render(quarantine(maxQuarantinedNodes=0, resyncPeriod="1h30m", cordon=False))
+        )["gpuQuarantine"]
+        self.assertEqual(
+            (config["maxQuarantinedNodes"], config["resyncPeriod"], config["cordon"]),
+            (0, "1h30m", False),
+        )
+        # Missing settings take the operator's default, which is the chart's.
+        missing = quarantine(
+            cordon=None, maxQuarantinedNodes=None, resyncPeriod=None, faultHistory=None
+        )
+        self.assertEqual(
+            operator_config(render(missing))["gpuQuarantine"], {"enabled": True, "dryRun": True}
+        )
+
     def test_enabled_grants_node_patches_and_the_lease(self):
         docs = render(QUARANTINE)
         self.assertTrue(

@@ -36,6 +36,26 @@ data:
     {{- if kindIs "invalid" $quarantine.dryRun }}
     {{- $_ := set $quarantine "dryRun" true }}
     {{- end }}
+    {{- /* The operator decodes these weakly, so "" would reach it as false or 0: dry
+    run off, or no cap. A missing key takes the operator's default, which is the
+    chart's. */}}
+    {{- $history := $quarantine.faultHistory }}
+    {{- if not (or (kindIs "invalid" $history) (kindIs "map" $history)) }}
+    {{- fail (printf "config.gpuQuarantine.faultHistory must be a map such as {enabled: true}, not %v." $history) }}
+    {{- end }}
+    {{- range $key, $value := dict "dryRun" $quarantine.dryRun "cordon" $quarantine.cordon "faultHistory.enabled" ($history | default dict).enabled }}
+    {{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) }}
+    {{- fail (printf "config.gpuQuarantine.%s must be a YAML boolean (true or false), not %q." $key (toString $value)) }}
+    {{- end }}
+    {{- end }}
+    {{- $cap := $quarantine.maxQuarantinedNodes }}
+    {{- if not (or (kindIs "invalid" $cap) (and (or (kindIs "float64" $cap) (kindIs "int64" $cap) (kindIs "int" $cap)) (eq (toString $cap) (toString (int64 $cap))) (ge (int64 $cap) 0))) }}
+    {{- fail (printf "config.gpuQuarantine.maxQuarantinedNodes must be a whole number, 0 or more (0 means no cap), not %q." (toString $cap)) }}
+    {{- end }}
+    {{- $resync := $quarantine.resyncPeriod }}
+    {{- if not (or (kindIs "invalid" $resync) (and (kindIs "string" $resync) (regexMatch `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$` $resync))) }}
+    {{- fail (printf "config.gpuQuarantine.resyncPeriod must be a duration string such as 10m or 1h30m, not %q." (toString $resync)) }}
+    {{- end }}
     gpuQuarantine:
       {{- toYaml $quarantine | nindent 6 }}
   {{- end }}
