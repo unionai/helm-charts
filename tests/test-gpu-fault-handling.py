@@ -3413,6 +3413,38 @@ def gap(minutes):
     return f"_x{minutes} " if minutes else ""
 
 
+def growing_fleet(arrivals, stuck=False, lag=0):
+    """An old node with a Ready agent pod, a GPU node joining at each minute in arrivals
+    whose pod exists at once and is Ready a minute later, and with stuck an old node
+    the DaemonSet never creates a pod for. The DaemonSet status counts each new pod lag
+    minutes after its node."""
+    old = 2 if stuck else 1
+
+    def samples(count):
+        return " ".join(str(count(t)) for t in range(90))
+
+    series = [
+        *agent_daemonset(
+            samples(lambda t: old - 1 + sum(a <= t < a + 1 + lag for a in arrivals)),
+            desired=samples(lambda t: old + sum(a <= t for a in arrivals)),
+            current=samples(lambda t: 1 + sum(a + lag <= t for a in arrivals)),
+        ),
+        *node_metrics("old"),
+        *agent_pod_metrics("agent-old", node="old", ready="1x90"),
+        *(node_metrics("stuck") if stuck else []),
+    ]
+    for k, a in enumerate(arrivals):
+        series += node_metrics(f"n-{k}", created=60 * a, present=f"{gap(a)}1x{90 - a}")
+        series += agent_pod_metrics(
+            f"agent-{k}",
+            node=f"n-{k}",
+            created=60 * a,
+            present=f"{gap(a)}1x{90 - a}",
+            ready=f"{gap(a)}0 1x{89 - a}",
+        )
+    return series
+
+
 PROMTOOL_CASES = [
     # The last fault gauge holds the fault's Unix time; the test clock starts at 0.
     (
@@ -3577,10 +3609,30 @@ PROMTOOL_CASES = [
         ],
         [("45m", UNAVAILABLE, []), ("55m", UNAVAILABLE, [fired(node="new")])],
     ),
-    # An old node with no agent pod: the DaemonSet cannot create one.
+    # An old node with no agent pod from 10m: the DaemonSet cannot create one. The
+    # DaemonSet lacks the pod at every minute from 10m to 19m, then the timer runs.
     (
         [*agent_daemonset("0x10 1x80", current="1x10 0x80"), *node_metrics("old")],
-        [("38m", UNAVAILABLE, []), ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+        [("45m", UNAVAILABLE, []), ("52m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+    ),
+    # An old node never gets an agent pod while a new GPU node joins every 3 to 8
+    # minutes and gets its pod at once. The new nodes do not hide the old one.
+    (
+        growing_fleet([5, 8, 13, 21, 25, 31, 38, 41, 46, 54, 58, 64, 71, 74, 79, 87], stuck=True),
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
+    ),
+    # A new GPU node joins every 3 to 8 minutes, and the DaemonSet status counts its pod
+    # a minute after the node. The DaemonSet is short only for that minute.
+    (
+        growing_fleet([5, 8, 13, 21, 25, 31, 38, 41, 46, 54, 58, 64, 71, 74, 79, 87], lag=1),
+        [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
+    ),
+    # A new GPU node joins every 2 minutes, and the DaemonSet status counts its pod 2
+    # minutes after the node, so the status is always one short. The counts cannot tell
+    # this from a node that never gets a pod, so it fires.
+    (
+        growing_fleet(list(range(5, 88, 2)), lag=2),
+        [("40m", UNAVAILABLE, []), ("50m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # An agent pod Pending without a node, as at a full node's pod limit, while other
     # pools keep adding nodes. Only the pod's age counts.
@@ -3723,8 +3775,9 @@ PROMTOOL_CASES = [
         [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(node="old")])],
     ),
     # New nodes keep coming, one every 2 minutes, and each gets a pod at once that is
-    # Ready a minute later. The DaemonSet always lacks one pod, but never for a node
-    # older than 10 minutes.
+    # Ready a minute later, but the DaemonSet always lacks one pod. The DaemonSet counts
+    # cannot tell which node lacks the pod. With pods created at once the status is
+    # never one short at every minute, so a deficit that persists is a fault.
     (
         [
             *agent_daemonset("1x90", current="0x90"),
@@ -3743,7 +3796,10 @@ PROMTOOL_CASES = [
                 ]
             ],
         ],
-        [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
+        [
+            ("45m", UNAVAILABLE, [fired(daemonset="union-node-agent")]),
+            ("85m", UNAVAILABLE, [fired(daemonset="union-node-agent")]),
+        ],
     ),
     # A node is deleted at 10m while its pod terminates for 40 minutes, not Ready.
     (

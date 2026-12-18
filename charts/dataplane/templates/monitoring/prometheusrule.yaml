@@ -223,11 +223,10 @@ spec:
         #   the node it waits for. A current sample of the same pod with a node ends it at
         #   once, as the pod then counts for its node.
         # - A node that never got a pod has no series of its own. The DaemonSet counts
-        #   cover it: more nodes without a pod than nodes created in the last 10m that got
-        #   an agent pod. A fleet that keeps adding nodes, each of which gets a pod
-        #   promptly, stays quiet. While such nodes keep arriving this can hide a node the
-        #   DaemonSet cannot create a pod for. Nodes without the agent, such as CPU nodes
-        #   next to the watcher alone, do not hide it.
+        #   cover it: the DaemonSet lacks a pod at every minute for 10 minutes, then for
+        #   the timer. The counts cannot tell which node lacks the pod. A new node gets
+        #   its pod within seconds, so a fleet that keeps adding nodes is not one short at
+        #   every minute, and a deficit that persists is a fault.
         # - kube-state-metrics reports no agent DaemonSet at all, as after it was deleted.
         # A node counts while kube-state-metrics reports it, so a deleted node drops out
         # at once. Scrape gaps and restarts do not start a timer again (see Scrape gaps
@@ -266,18 +265,11 @@ spec:
             )
             or
             max by (namespace, daemonset) (
-              last_over_time(kube_daemonset_status_desired_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
-              - last_over_time(kube_daemonset_status_current_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
-            )
-            > scalar(
-              count(
-                max by (node) (kube_node_created or (last_over_time(kube_node_created[5m]) unless on(instance) count by (instance) (kube_node_info)))
-                > time() - 600
-                and on(node)
-                max by (node) (max_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[10m]))
-              )
-              or vector(0)
-            )
+              min_over_time((
+                last_over_time(kube_daemonset_status_desired_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+                - last_over_time(kube_daemonset_status_current_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+              )[10m:1m])
+            ) > 0
             or
             absent(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"})
           for: 30m
