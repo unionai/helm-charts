@@ -169,6 +169,42 @@ def rules_for(role, resource):
     }
 
 
+OWN_NODE_POLICIES = ("union-node-agent-own-node-status", "union-node-agent-own-node-events")
+
+
+def default_namespace_events(docs, name):
+    """The Role and RoleBinding called name in default, where node events go."""
+    return tuple(
+        next(
+            (
+                d
+                for d in docs
+                if d["kind"] == kind
+                and d["metadata"]["name"] == name
+                and d["metadata"].get("namespace") == "default"
+            ),
+            None,
+        )
+        for kind in ("Role", "RoleBinding")
+    )
+
+
+def cluster_events_rules(docs, subject):
+    """The events verbs of every ClusterRole bound to this service account."""
+    bound = {
+        d["roleRef"]["name"]
+        for d in docs
+        if d["kind"] == "ClusterRoleBinding"
+        and any(s["name"] == subject for s in d.get("subjects") or [])
+    }
+    return {
+        verb
+        for d in docs
+        if d["kind"] == "ClusterRole" and d["metadata"]["name"] in bound
+        for verb in rules_for(d, "events")
+    }
+
+
 class GpuFaultWatcherTest(unittest.TestCase):
     def test_off_by_default(self):
         docs = render()
@@ -430,10 +466,19 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 self.assertIn(expected, render(values, success=False))
 
     def test_rbac_writes_node_status_but_never_cordons_or_taints(self):
-        role = find(render(WATCHER), "ClusterRole", "union-gpufaultwatcher")
-        self.assertEqual(rules_for(role, "nodes/status"), {"patch"})
-        self.assertEqual(rules_for(role, "nodes"), {"get"})
-        self.assertEqual(rules_for(role, "pods"), {"get", "list", "watch"})
+        # The watcher records events on pods in every namespace, so its events rule
+        # stays cluster-wide, with or without readiness.
+        expected = [
+            {"apiGroups": [""], "resources": ["events"], "verbs": ["create", "patch"]},
+            {"apiGroups": ["events.k8s.io"], "resources": ["events"], "verbs": ["create", "patch"]},
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
+            {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get"]},
+            {"apiGroups": [""], "resources": ["nodes/status"], "verbs": ["patch"]},
+        ]
+        for values in (WATCHER, agent("readiness", "gpuFaultWatcher")):
+            with self.subTest(values=values):
+                role = find(render(values), "ClusterRole", "union-gpufaultwatcher")
+                self.assertEqual(role["rules"], expected)
 
     def test_without_cluster_permissions_fails(self):
         # The watcher is privileged, in the host PID namespace and reads and writes
@@ -628,7 +673,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 d
                 for d in docs
                 if d["kind"].startswith("ValidatingAdmissionPolicy")
-                and "gpufaultwatcher" in d["metadata"]["name"]
+                and "own-node" in d["metadata"]["name"]
             ]
         )
 
@@ -641,7 +686,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertTrue(daemonset["spec"]["selector"]["matchLabels"].items() <= labels.items())
 
     def test_admission_policies_hold_the_watcher_to_its_own_node_from_kubernetes_1_30(self):
-        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        names = OWN_NODE_POLICIES
         opted_out = {**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": False}}
         for docs in (
             render(WATCHER, "1.29.0"),
@@ -688,7 +733,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
         docs = render(agent("readiness", "gpuFaultWatcher"), "1.30.0")
         role = find(docs, "ClusterRole", "union-node-agent-cluster-write")
         self.assertEqual(rules_for(role, "nodes"), {"update"})
-        status = find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-status")
+        status = find(docs, "ValidatingAdmissionPolicy", "union-node-agent-own-node-status")
         rule = status["spec"]["matchConstraints"]["resourceRules"][0]
         self.assertEqual(rule["operations"], ["UPDATE"])
         self.assertEqual(rule["resources"], ["nodes", "nodes/status"])
@@ -697,8 +742,58 @@ class GpuFaultWatcherTest(unittest.TestCase):
             'variables.node != "" && variables.node == object.metadata.name',
         )
 
+    def test_admission_policies_hold_readiness_alone(self):
+        # Readiness updates its node and records events on it, so it gets the policies
+        # without the watcher.
+        readiness = agent("readiness")
+        docs = render(readiness, "1.30.0")
+        for name in OWN_NODE_POLICIES:
+            with self.subTest(name=name):
+                policy = find(docs, "ValidatingAdmissionPolicy", name)
+                self.assertEqual(
+                    policy["metadata"]["labels"]["app.kubernetes.io/name"], "union-node-agent"
+                )
+                self.assertEqual(
+                    policy["spec"]["matchConditions"],
+                    [
+                        {
+                            "name": "node-agent-service-account",
+                            "expression": 'request.userInfo.username == '
+                            '"system:serviceaccount:union:union-node-agent"',
+                        }
+                    ],
+                )
+                self.assertNotIn("watcher", json.dumps(policy["spec"]["validations"]))
+                binding = find(docs, "ValidatingAdmissionPolicyBinding", name)
+                self.assertEqual(binding["spec"]["policyName"], name)
+        # Readiness creates events on its node with source.host set to the node and no
+        # reportingInstance, which the reporter check accepts.
+        events = find(docs, "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[1])["spec"]
+        self.assertEqual(
+            events["matchConstraints"]["resourceRules"][0]["operations"], ["CREATE", "UPDATE"]
+        )
+        self.assertIn('variables.host in ["", variables.node]', events["validations"][0]["expression"])
+        # The policies are left out where they cannot render or are turned off, and the
+        # render does not fail, also with singleNamespace.
+        for label, values, kube_version, api in (
+            ("no API", readiness, "1.30.0", False),
+            ("Kubernetes 1.29", readiness, "1.29.0", True),
+            ("opted out", {**readiness, "gpuFaultWatcher": {"restrictNodeWrites": False}}, "1.30.0", True),
+            ("singleNamespace, no API", agent("readiness", singleNamespace=True), "1.30.0", False),
+            ("broker alone", agent("broker"), "1.30.0", True),
+        ):
+            with self.subTest(case=label):
+                docs = render(values, kube_version, admission_policy_api=api)
+                self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
+                for name in OWN_NODE_POLICIES:
+                    for kind in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                        self.assertIsNone(find(docs, kind, name))
+        docs = render(agent("readiness", singleNamespace=True))
+        for name in OWN_NODE_POLICIES:
+            self.assertIsNotNone(find(docs, "ValidatingAdmissionPolicy", name))
+
     def test_restrict_node_writes_is_on_unless_set_to_false(self):
-        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        names = OWN_NODE_POLICIES
         # A release upgraded with --reuse-values from a chart without the key has no
         # value at all, and a null removes the default.
         with tempfile.TemporaryDirectory() as directory:
@@ -786,7 +881,7 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
                 events = find(
                     docs,
                     "ValidatingAdmissionPolicy",
-                    f"{namespace}-gpufaultwatcher-own-node-events",
+                    f"{namespace}-node-agent-own-node-events",
                 )["spec"]
                 variables = {v["name"]: v["expression"] for v in events["variables"]}
                 self.assertIn("object.involvedObject.kind", variables["target"])
@@ -797,11 +892,11 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
                 )
         # The other mode records node events, so its policy does not refuse them.
         docs = render({"singleNamespace": False, **WATCHER})
-        events = find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-events")
+        events = find(docs, "ValidatingAdmissionPolicy", "union-node-agent-own-node-events")
         self.assertNotIn("target", {v["name"] for v in events["spec"]["variables"]})
 
     def test_admission_policies_always_render(self):
-        names = ("union-gpufaultwatcher-own-node-status", "union-gpufaultwatcher-own-node-events")
+        names = OWN_NODE_POLICIES
         # The API alone decides in this mode, since a cluster that serves it runs 1.30 or
         # later.
         for kube_version in ("1.30.0", "1.29.0"):
@@ -824,7 +919,7 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
         docs = render({"singleNamespace": False, **WATCHER}, admission_policy_api=False)
         self.assertIsNotNone(find(docs, "DaemonSet", "union-node-agent"))
         self.assertIsNone(
-            find(docs, "ValidatingAdmissionPolicy", "union-gpufaultwatcher-own-node-status")
+            find(docs, "ValidatingAdmissionPolicy", "union-node-agent-own-node-status")
         )
 
     def test_restrict_node_writes_false_fails(self):
@@ -1297,21 +1392,44 @@ class NodeAgentTest(unittest.TestCase):
         self.assertEqual(rules_for(write, "nodes"), {"update"})
         self.assertIsNone(find(docs, "DaemonSet", "union-nodeobserver"))
         # A Warning event on its node when the MIG layout fails. Node events go to
-        # default, so with singleNamespace there is no grant and the event is only logged.
-        # With the watcher, its ClusterRole has the grant.
-        for components, single, expected in (
-            (("readiness",), False, {"create"}),
-            (("readiness",), True, set()),
-            (("readiness", "gpuFaultWatcher"), False, set()),
+        # default, so the grant is a Role there, never a cluster-wide one. With
+        # singleNamespace there is no grant and the event is only logged. With the
+        # watcher, its ClusterRole has the grant.
+        for components, single, role_in_default in (
+            (("readiness",), False, True),
+            (("readiness",), True, False),
+            (("readiness", "gpuFaultWatcher"), False, False),
         ):
             with self.subTest(components=components, singleNamespace=single):
                 docs = render(agent(*components, singleNamespace=single))
                 write = find(docs, "ClusterRole", "union-node-agent-cluster-write")
-                self.assertEqual(rules_for(write, "events"), expected)
+                self.assertEqual(rules_for(write, "events"), set())
+                role, binding = default_namespace_events(docs, "union-node-agent-node-events")
+                self.assertEqual(role is not None, role_in_default)
+                self.assertEqual(binding is not None, role_in_default)
         docs = render(agent("readiness", "gpuFaultWatcher", singleNamespace=False))
         self.assertIn(
             "create", rules_for(find(docs, "ClusterRole", "union-gpufaultwatcher"), "events")
         )
+
+    def test_readiness_records_node_events_through_a_role_in_default(self):
+        for namespace in ("union", "default"):
+            with self.subTest(namespace=namespace):
+                docs = render(agent("readiness", singleNamespace=False), namespace=namespace)
+                name = f"{namespace}-node-agent-node-events"
+                role, binding = default_namespace_events(docs, name)
+                self.assertEqual(
+                    role["rules"], [{"apiGroups": [""], "resources": ["events"], "verbs": ["create"]}]
+                )
+                self.assertEqual(
+                    binding["roleRef"],
+                    {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name},
+                )
+                self.assertEqual(
+                    binding["subjects"],
+                    [{"kind": "ServiceAccount", "name": "union-node-agent", "namespace": namespace}],
+                )
+                self.assertEqual(cluster_events_rules(docs, "union-node-agent"), set())
 
     def test_invalid_shapes_fail(self):
         for values, expected in (
@@ -1445,9 +1563,34 @@ class GpuQuarantineTest(unittest.TestCase):
         cluster_role = find(docs, "ClusterRole", "union-operator-cluster-write")
         self.assertEqual(rules_for(cluster_role, "nodes"), {"patch"})
         self.assertEqual(rules_for(cluster_role, "nodes/status"), {"patch"})
-        self.assertEqual(rules_for(cluster_role, "events"), {"create", "patch"})
         role = find(docs, "Role", "union-operator-comp-ns-write")
         self.assertEqual(rules_for(role, "leases"), {"get", "create", "update"})
+
+    def test_events_on_nodes_are_granted_in_default_only(self):
+        # The controller records events only on nodes, which client-go puts in default.
+        for namespace in ("union", "default"):
+            with self.subTest(namespace=namespace):
+                docs = render(QUARANTINE, namespace=namespace)
+                name = f"{namespace}-operator-node-events"
+                role, binding = default_namespace_events(docs, name)
+                self.assertEqual(
+                    role["rules"],
+                    [{"apiGroups": [""], "resources": ["events"], "verbs": ["create", "patch"]}],
+                )
+                self.assertEqual(
+                    binding["roleRef"],
+                    {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": name},
+                )
+                self.assertEqual(
+                    binding["subjects"],
+                    [{"kind": "ServiceAccount", "name": "operator-system", "namespace": namespace}],
+                )
+                self.assertEqual(cluster_events_rules(docs, "operator-system"), set())
+        off = render({"singleNamespace": False})
+        self.assertEqual(default_namespace_events(off, "union-operator-node-events"), (None, None))
+        # Without its service account the chart creates none of the operator's RBAC.
+        byo = render({**QUARANTINE, "operator": {"serviceAccount": {"create": False}}})
+        self.assertEqual(default_namespace_events(byo, "union-operator-node-events"), (None, None))
 
     def test_operator_knows_its_pod_for_the_lease(self):
         operator = find(render(QUARANTINE), "Deployment", "union-operator")

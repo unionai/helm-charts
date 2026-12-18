@@ -12545,9 +12545,9 @@ template:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: union-gpufaultwatcher-own-node-status
+  name: union-node-agent-own-node-status
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
@@ -12561,7 +12561,7 @@ spec:
       operations: ["UPDATE"]
       resources: ["nodes", "nodes/status"]
   matchConditions:
-  - name: gpufaultwatcher-service-account
+  - name: node-agent-service-account
     expression: 'request.userInfo.username == "system:serviceaccount:union:union-node-agent"'
   variables:
   - name: node
@@ -12587,9 +12587,9 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: union-gpufaultwatcher-own-node-events
+  name: union-node-agent-own-node-events
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
@@ -12607,7 +12607,7 @@ spec:
       operations: ["CREATE", "UPDATE"]
       resources: ["events"]
   matchConditions:
-  - name: gpufaultwatcher-service-account
+  - name: node-agent-service-account
     expression: 'request.userInfo.username == "system:serviceaccount:union:union-node-agent"'
   variables:
   - name: node
@@ -12638,11 +12638,11 @@ spec:
       (variables.instance != "" || variables.host != "") &&
       variables.instance in ["", variables.node] &&
       variables.host in ["", variables.node]
-    message: the GPU fault watcher may only record events reported from the node it runs on
+    message: the Union node agent may only record events reported from the node it runs on
     messageExpression: >-
       variables.node == "" ?
-      "the GPU fault watcher's token names no node, so it may not record events" :
-      "the GPU fault watcher on " + variables.node +
+      "the Union node agent's token names no node, so it may not record events" :
+      "the Union node agent on " + variables.node +
       " may only record events reported from that node, not from reporting instance " +
       (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
       (variables.host != "" ? variables.host : "(none)")
@@ -12652,46 +12652,47 @@ spec:
       ((variables.oldInstance != "" || variables.oldHost != "") &&
       variables.oldInstance in ["", variables.node] &&
       variables.oldHost in ["", variables.node])
-    message: the GPU fault watcher may only update events reported from the node it runs on
+    message: the Union node agent may only update events reported from the node it runs on
     messageExpression: >-
-      "the GPU fault watcher on " + (variables.node != "" ? variables.node : "(no node)") +
+      "the Union node agent on " + (variables.node != "" ? variables.node : "(no node)") +
       " may only update events reported from that node, not one from reporting instance " +
       (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
       (variables.oldHost != "" ? variables.oldHost : "(none)")
     reason: Forbidden
-  # In singleNamespace mode the watcher records no events on nodes, and the DaemonSet
-  # turns them off. This also holds an older watcher that ignores that setting, as when
-  # the release namespace is default, where its event grant meets the events of nodes.
+  # In singleNamespace mode the agent records no events on nodes: readiness gets no
+  # grant in default, and the DaemonSet turns the watcher's node events off. This also
+  # holds an older watcher that ignores that setting, as when the release namespace is
+  # default, where its event grant meets the events of nodes.
   - expression: 'variables.target != "Node" && variables.oldTarget != "Node"'
-    message: in singleNamespace mode the GPU fault watcher may not record events on nodes
+    message: in singleNamespace mode the Union node agent may not record events on nodes
     reason: Forbidden
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: union-gpufaultwatcher-own-node-status
+  name: union-node-agent-own-node-status
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
-  policyName: union-gpufaultwatcher-own-node-status
+  policyName: union-node-agent-own-node-status
   validationActions: [Deny]
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: union-gpufaultwatcher-own-node-events
+  name: union-node-agent-own-node-events
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
-  policyName: union-gpufaultwatcher-own-node-events
+  policyName: union-node-agent-own-node-events
   validationActions: [Deny]
 ---
 # Source: dataplane/templates/webhook/pre-upgrade-cleanup.yaml

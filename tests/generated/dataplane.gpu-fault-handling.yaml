@@ -8184,13 +8184,6 @@ rules:
     - nodes/status
     verbs:
     - patch
-  - apiGroups:
-    - ""
-    resources:
-    - events
-    verbs:
-    - create
-    - patch
 ---
 # Source: dataplane/templates/common/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -8922,6 +8915,26 @@ rules:
     verbs:
       - get
 ---
+# Source: dataplane/templates/operator/serviceaccount.yaml
+# GPU quarantine records its events only on nodes, and client-go puts the events of a
+# cluster-scoped object in default, so the grant is a Role there. The recorder patches
+# an event to count repeats. The names carry the release namespace, since each release
+# binds its own operator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: union-operator-node-events
+  namespace: default
+  labels:
+    app.kubernetes.io/name: union-operator
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
 # Source: dataplane/templates/prometheus/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -9240,6 +9253,26 @@ subjects:
     name: leaseworker
     namespace: union
 
+---
+# Source: dataplane/templates/operator/serviceaccount.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: union-operator-node-events
+  namespace: default
+  labels:
+    app.kubernetes.io/name: union-operator
+    app.kubernetes.io/instance: release-name
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: union-operator-node-events
+subjects:
+  - kind: ServiceAccount
+    name: operator-system
+    namespace: union
 ---
 # Source: dataplane/templates/prometheus/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -13872,9 +13905,9 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: union-gpufaultwatcher-own-node-status
+  name: union-node-agent-own-node-status
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
@@ -13888,7 +13921,7 @@ spec:
       operations: ["UPDATE"]
       resources: ["nodes", "nodes/status"]
   matchConditions:
-  - name: gpufaultwatcher-service-account
+  - name: node-agent-service-account
     expression: 'request.userInfo.username == "system:serviceaccount:union:union-node-agent"'
   variables:
   - name: node
@@ -13914,9 +13947,9 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: union-gpufaultwatcher-own-node-events
+  name: union-node-agent-own-node-events
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
@@ -13934,7 +13967,7 @@ spec:
       operations: ["CREATE", "UPDATE"]
       resources: ["events"]
   matchConditions:
-  - name: gpufaultwatcher-service-account
+  - name: node-agent-service-account
     expression: 'request.userInfo.username == "system:serviceaccount:union:union-node-agent"'
   variables:
   - name: node
@@ -13959,11 +13992,11 @@ spec:
       (variables.instance != "" || variables.host != "") &&
       variables.instance in ["", variables.node] &&
       variables.host in ["", variables.node]
-    message: the GPU fault watcher may only record events reported from the node it runs on
+    message: the Union node agent may only record events reported from the node it runs on
     messageExpression: >-
       variables.node == "" ?
-      "the GPU fault watcher's token names no node, so it may not record events" :
-      "the GPU fault watcher on " + variables.node +
+      "the Union node agent's token names no node, so it may not record events" :
+      "the Union node agent on " + variables.node +
       " may only record events reported from that node, not from reporting instance " +
       (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
       (variables.host != "" ? variables.host : "(none)")
@@ -13973,9 +14006,9 @@ spec:
       ((variables.oldInstance != "" || variables.oldHost != "") &&
       variables.oldInstance in ["", variables.node] &&
       variables.oldHost in ["", variables.node])
-    message: the GPU fault watcher may only update events reported from the node it runs on
+    message: the Union node agent may only update events reported from the node it runs on
     messageExpression: >-
-      "the GPU fault watcher on " + (variables.node != "" ? variables.node : "(no node)") +
+      "the Union node agent on " + (variables.node != "" ? variables.node : "(no node)") +
       " may only update events reported from that node, not one from reporting instance " +
       (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
       (variables.oldHost != "" ? variables.oldHost : "(none)")
@@ -13985,28 +14018,28 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: union-gpufaultwatcher-own-node-status
+  name: union-node-agent-own-node-status
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
-  policyName: union-gpufaultwatcher-own-node-status
+  policyName: union-node-agent-own-node-status
   validationActions: [Deny]
 ---
 # Source: dataplane/templates/gpufaultwatcher/admissionpolicy.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: union-gpufaultwatcher-own-node-events
+  name: union-node-agent-own-node-events
   labels:
-    app.kubernetes.io/name: gpufaultwatcher
+    app.kubernetes.io/name: union-node-agent
     app.kubernetes.io/instance: release-name
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
 spec:
-  policyName: union-gpufaultwatcher-own-node-events
+  policyName: union-node-agent-own-node-events
   validationActions: [Deny]
 ---
 # Source: dataplane/templates/webhook/pre-upgrade-cleanup.yaml

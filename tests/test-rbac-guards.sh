@@ -2281,7 +2281,7 @@ expect-rule "and patches node status, unpinned" present \
 expect-rule "and records events in the release namespace" present \
   union-node-agent-comp-ns-write "core events create,patch -" "${GFW[@]}"
 expect-manifest "and gets no events role in default, where the events of a node go" \
-  absent "gpufaultwatcher-node-events" "${GFW[@]}"
+  absent "name: union-node-agent-node-events" "${GFW[@]}"
 expect-manifest "so the DaemonSet turns its node events off" \
   present "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}"
 for v in get list watch create update patch delete deletecollection; do
@@ -2308,9 +2308,9 @@ expect-binding-subject "and the release-namespace events role" \
 expect-binding-namespaces "which is bound in the release namespace" \
   RoleBinding union-node-agent-comp-ns-write "${NAMESPACE}" "${GFW[@]}"
 expect-manifest "the own-node status policy renders where the cluster serves the API" \
-  present "name: union-gpufaultwatcher-own-node-status" "${GFW[@]}" "${VAP[@]}"
+  present "name: union-node-agent-own-node-status" "${GFW[@]}" "${VAP[@]}"
 expect-manifest "and so does the own-node events policy" \
-  present "name: union-gpufaultwatcher-own-node-events" "${GFW[@]}" "${VAP[@]}"
+  present "name: union-node-agent-own-node-events" "${GFW[@]}" "${VAP[@]}"
 expect-refusal "a cluster without the ValidatingAdmissionPolicy API is refused, since the policies hold the node writes" \
   "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy" \
   --set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
@@ -2352,11 +2352,23 @@ expect-role-resource "the node write is in its own cluster role" \
 expect-role-resource "and stays outside singleNamespace" \
   present union-node-agent-cluster-write nodes "${NRD[@]}" --set singleNamespace=false \
   --set clusterresourcesync.enabled=true
-expect-rule "it records node events outside singleNamespace" present \
+expect-rule "it records node events outside singleNamespace, in a Role in default" present \
+  union-node-agent-node-events "core events create -" "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-binding-namespaces "which is bound in default" \
+  RoleBinding union-node-agent-node-events default "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-binding-subject "to the agent's own identity" \
+  RoleBinding union-node-agent-node-events union-node-agent "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-rule "and not cluster-wide" absent \
   union-node-agent-cluster-write "core events create -" "${NRD[@]}" --set singleNamespace=false \
   --set clusterresourcesync.enabled=true
-expect-rule "and not with singleNamespace, where it has no grant in default" absent \
-  union-node-agent-cluster-write "core events create -" "${NRD[@]}"
+expect-manifest "and no Role in default with singleNamespace, where it has no grant there" \
+  absent "name: union-node-agent-node-events" "${NRD[@]}"
+expect-manifest "nor with the watcher, whose ClusterRole covers it" \
+  absent "name: union-node-agent-node-events" "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
 expect-refusal "readiness and the standalone node observer do not both run" \
   "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true" \
   "${NRD[@]}" --set nodeobserver.enabled=true

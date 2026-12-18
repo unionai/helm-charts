@@ -545,11 +545,12 @@ true
 {{- end -}}
 
 {{/*
-"true" when the chart installs the own-node admission policies of the watcher: with
-restrictNodeWrites, on a cluster that serves the API. Outside singleNamespace mode the
+"true" when the chart may install the own-node admission policies of the Union node
+agent: with restrictNodeWrites, on a cluster that serves the API. The policies render
+only when a component of the agent calls the API. Outside singleNamespace mode the
 Kubernetes version must also be 1.30 or later. In singleNamespace mode the API alone
-decides, since the render already fails without it, and a cluster that serves the v1
-API runs 1.30 or later.
+decides, since a cluster that serves the v1 API runs 1.30 or later, and the watcher
+fails the render without it.
 */}}
 {{- define "gpuFaultWatcher.admissionPolicies" -}}
 {{- if and (include "gpuFaultWatcher.restrictNodeWrites" .) (include "gpuFaultWatcher.admissionPolicyAPI" .) -}}

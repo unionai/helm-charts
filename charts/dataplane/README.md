@@ -529,10 +529,18 @@ readiness alone it has no host mounts other than `nodeobserver.additionalVolumes
 it meets the restricted Pod Security level unless those hold a hostPath. The broker never calls the Kubernetes API, so with
 the broker alone the pod gets no API token. The agent's cluster grants are the union
 of its components' grants, on the `union-node-agent` service account. Readiness may
-record a Warning event on its node when the node's MIG layout fails, so with
-`singleNamespace: false` and no watcher it gets `create` on events. With
-`singleNamespace` it gets no grant in `default`, where node events go, and the event
-is only logged.
+record a Warning event on its node when the node's MIG layout fails. Kubernetes keeps
+the events of a node in `default`, so with `singleNamespace: false` and no watcher it
+gets `create` on events through the Role `<namespace>-node-agent-node-events` in
+`default`. With the watcher, the watcher's ClusterRole covers this. With
+`singleNamespace` it gets no grant in `default`, and the event is only logged.
+
+Readiness updates its node to remove the startup taint. RBAC cannot hold that update
+to one node, so with `gpuFaultWatcher.restrictNodeWrites` (default true) the chart
+installs the own-node admission policies for the agent (see
+[GPU fault handling](#gpu-fault-handling)). They need Kubernetes 1.30 and later and a
+cluster that serves ValidatingAdmissionPolicy. On an older cluster, or one without the
+API, they are left out and the update is not held to one node.
 
 With the watcher, the readiness probe reads the watcher's `/readyz`, which also
 includes the broker's CSI registration when the broker runs. A watcher whose pod
@@ -651,6 +659,7 @@ nodes:
 - apiGroups: [""]
   resources: ["nodes/status"]
   verbs: ["patch"]
+# Role in default, where Kubernetes keeps the events of a node
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["create", "patch"]
@@ -660,16 +669,21 @@ nodes:
   verbs: ["get", "create", "update"]
 ```
 
-On Kubernetes 1.30 and later the chart also installs ValidatingAdmissionPolicies that
-let the watcher write the status of its own node only, and record only events reported
-from that node. When readiness runs with the watcher, the same policy holds its node
-updates (the startup taint removal) to its own node. The event check reads the event's reporter, not the pod the event is
-about, so a watcher can still record an event about a pod on another node as long as
-it reports it from its own node. The policies refuse a watcher whose service account
-token names no node. Pod-bound tokens name it from Kubernetes 1.30
-(ServiceAccountTokenPodNodeInfo), so on a cluster with that feature turned off, set
-`gpuFaultWatcher.restrictNodeWrites: false`, which also leaves the policies out. They
-render only when the cluster serves `admissionregistration.k8s.io/v1`
+On Kubernetes 1.30 and later the chart also installs ValidatingAdmissionPolicies,
+`<namespace>-node-agent-own-node-status` and `<namespace>-node-agent-own-node-events`,
+that let the Union node agent write its own node and its status only, and record only
+events reported from that node. They hold each component that calls the API: the
+watcher, and readiness, which removes the startup taint from its node and records
+Warning events on it. They render also with readiness alone. The event check reads the
+event's reporter, not the pod the event is about, so a watcher can still record an
+event about a pod on another node as long as it reports it from its own node. The
+policies refuse an agent whose service account token names no node. Pod-bound tokens
+name it from Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo). On a cluster with that
+feature turned off, the policies also refuse the readiness update that removes the
+startup taint, so new nodes keep that taint and get no work. There, set
+`gpuFaultWatcher.restrictNodeWrites: false`, which also leaves the policies out. The
+key holds readiness too, although its name is from the watcher. The policies render
+only when the cluster serves `admissionregistration.k8s.io/v1`
 ValidatingAdmissionPolicy, so an offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy` along with
 `--kube-version` to include them.
