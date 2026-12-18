@@ -91,7 +91,7 @@ check-vendored-crds:
 	exit $${fail}
 
 .PHONY: helm-test
-helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test radar-guards-test metrics-drop-test
+helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test radar-guards-test radar-operator-config-test metrics-drop-test
 	./tests/run.sh helm
 
 # Every Union workload the dataplane chart renders carries the component label the
@@ -109,6 +109,12 @@ inline-leaseworker-test: requirements
 
 # Radar's guards (charts/dataplane/templates/radar/_radar.tpl) fail every unsafe combination
 # of settings, and Radar renders nothing while it is off.
+# The operator config Radar's snapshots render has only keys the cloud operator's structs have:
+# the operator loads its config in strict mode, so an unknown key stops it.
+.PHONY: radar-operator-config-test
+radar-operator-config-test: requirements
+	uv run python tests/test-radar-operator-config.py
+
 .PHONY: radar-guards-test
 radar-guards-test:
 	helm dependency update $(CHART_DIR)

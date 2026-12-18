@@ -36,22 +36,15 @@ http://radar-agent.{{ .Release.Namespace }}.svc.cluster.local
 {{- end -}}
 
 {{/*
-"true" when the operator proxy gets a radar section: it reads Radar's bucket or checks
-signatures, caller assertions or the agent's tokens.
-*/}}
-{{- define "radar.proxyConfig.enabled" -}}
-{{- $s := .Values.radar -}}
-{{- if and $s.enabled (or $s.signing.secretName $s.storageContainer $s.callerAuth.secretName $s.agent.enabled) -}}
-true
-{{- end -}}
-{{- end -}}
-
-{{/*
-The operator proxy's radar section (proxy.radar in the operator ConfigMap). Must match the Radar
-runtime's settings (templates/radar/configmap.yaml).
+The operator proxy's radar section (proxy.radar in the operator ConfigMap), rendered whenever
+radar.enabled. Must match the Radar runtime's settings (templates/radar/configmap.yaml). enabled
+is what the proxy and the operator read: without it they do nothing of Radar's (unionai/cloud
+operator/dataproxy/radar_register.go, operator/cmd/radar.go). Keys: RadarProxyConfig in
+operator/dataproxy/config.go; tests/test-radar-operator-config.py checks them.
 */}}
 {{- define "radar.proxyConfig" -}}
 {{- $s := .Values.radar -}}
+enabled: true
 {{- with $s.signing.secretName }}
 signingKeyPath: /etc/union/radar-signing/{{ $s.signing.key }}
 {{- end }}
@@ -66,6 +59,13 @@ requireDigest: true
 {{- /* Caller assertions must name this org and cluster. */}}
 organization: {{ include "radar.org" . | quote }}
 cluster: {{ include "getClusterName" . | quote }}
+{{- /* The runtime deletes conversations past radar.config.retention.conversations, and the proxy
+       hides and deletes them past this, so both take the same value, through tpl as the
+       runtime's config is. */}}
+{{- $retention := dig "retention" dict ($s.config | default dict) }}
+{{- if hasKey $retention "conversations" }}
+conversationRetention: {{ tpl ($retention.conversations | toString) $ | quote }}
+{{- end }}
 {{- if $s.agent.enabled }}
 {{- /* Questions in the console go to Radar's agent in this cluster. */}}
 agent:
@@ -133,7 +133,9 @@ the Radar runtime takes as the usage price table's own cloud (AWS).
 
 {{/*
 The dataplane dataproxy's radar section (zero trust): it serves this cluster's Radar issues and
-signs who the caller is for the operator proxy.
+signs who the caller is for the operator proxy. Keys: RadarConfig in unionai/cloud
+dataproxy/config/config.go, as the union-operator chart renders them
+(operator/deploy/helm/templates/configmap.yaml); tests/test-radar-operator-config.py checks them.
 */}}
 {{- define "radar.dataproxyConfig" -}}
 {{- $s := .Values.radar -}}
@@ -142,12 +144,17 @@ clusterName: {{ include "getClusterName" . | quote }}
 {{- with $s.callerAuth.secretName }}
 callerKeyPath: /etc/union/radar-caller/{{ $s.callerAuth.key }}
 {{- end }}
-organization: {{ include "radar.org" . | quote }}
-cluster: {{ include "getClusterName" . | quote }}
-{{- /* The runtime deletes conversations past this; the proxy stops serving them at the same age. */}}
-{{- $retention := dig "retention" dict ($s.config | default dict) }}
-{{- if hasKey $retention "conversations" }}
-conversationRetention: {{ $retention.conversations | toString | quote }}
+{{- /* The console's fix requests and decisions come in here, so the runtime's fix switch and orgs
+       turn them on too, and authz checks the domain the runtime writes in. */}}
+{{- $fix := dig "fix" dict ($s.config | default dict) }}
+{{- if dig "enabled" false $fix }}
+fix:
+  enabled: true
+  orgs: {{ dig "orgs" list $fix | toJson }}
+  {{- /* After the same tpl the runtime's config gets. */}}
+  {{- with tpl (dig "developmentDomain" "" $fix | toString) $ | trim }}
+  developmentDomain: {{ . | quote }}
+  {{- end }}
 {{- end }}
 {{- end -}}
 
