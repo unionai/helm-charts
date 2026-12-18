@@ -11,9 +11,10 @@
   missing after `helm upgrade --reuse-values`.
 - What the proxy's account gains: with `commonServiceAccount.enabled: false`,
   `proxy-system` gains nodes, and with `singleNamespace` also pods. On the shared
-  `union-system` account with `singleNamespace` and `apps.enabled: false` (and no
-  `clusterWidePods`), the account gains pods in all namespaces, for every workload on
-  it, Fluent Bit included. On the shared account otherwise it gains nothing, since
+  `union-system` account with `singleNamespace` and `apps.enabled: false`, and
+  without `config.operator.clusterHealth.nodeCapacity.enabled` and `clusterWidePods`
+  both true, the account gains pods in all namespaces, for every workload on it, Fluent
+  Bit included. On the shared account otherwise it gains nothing, since
   other roles already grant these reads.
 - To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
   data unless the proxy's account has these reads from another role.
