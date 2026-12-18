@@ -1147,15 +1147,13 @@ fi
 # loader pods' env or the chart-wide env, in any case; the entries the chart sets itself render.
 unsigned=RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL
 env_rows=(
-  "--set-json proxy.podEnv=[{\"name\":\"$unsigned\",\"value\":\"2099-01-01T00:00:00Z\"}]|container operator-proxy sets the environment variable $unsigned"
+  "--set-json proxy.podEnv=[{\"name\":\"$unsigned\",\"value\":\"2099-01-01T00:00:00Z\"}]|container operator-proxy sets the environment variable $unsigned, which the service reads directly (it is not in a config file the guards check). Remove it: the chart sets it itself, from radar.signing.acceptUnsignedUntil"
   "--set additionalPodEnvVars.$unsigned=2099-01-01T00:00:00Z|sets the environment variable $unsigned"
   "--set additionalPodEnvVars.radar_signing_accept_unsigned_until=2099|sets the environment variable radar_signing_accept_unsigned_until"
-  "--set additionalPodEnvVars.POD_NAMESPACE=union|sets the environment variable POD_NAMESPACE"
+  "--set additionalPodEnvVars.POD_NAMESPACE=union|sets the environment variable POD_NAMESPACE, which the service reads directly (it is not in a config file the guards check). Remove it: the chart sets it itself, from the pod's namespace"
   "--set-json proxy.podEnv=[{\"name\":\"POD_NAME\",\"value\":\"x\"}]|sets the environment variable POD_NAME"
   "--set additionalPodEnvVars.CLUSTER_NAME=other|sets the environment variable CLUSTER_NAME"
-  "--set additionalPodEnvVars.TUNNEL_TOKEN_FILE=/tmp/t|sets the environment variable TUNNEL_TOKEN_FILE"
-  "--set additionalPodEnvVars.KUBERNETES_SERVICE_HOST=10.0.0.1|sets the environment variable KUBERNETES_SERVICE_HOST"
-  "--set additionalPodEnvVars.KUBERNETES_SERVICE_PORT=443|sets the environment variable KUBERNETES_SERVICE_PORT"
+  "--set additionalPodEnvVars.TUNNEL_TOKEN_FILE=/tmp/t|Remove it: the chart never sets it"
 )
 for row in "${env_rows[@]}"; do
   # shellcheck disable=SC2086
@@ -1164,7 +1162,10 @@ done
 must_render -f "$tmp/secure.yaml" --set radar.signing.acceptUnsignedUntil=2026-11-01T00:00:00Z
 expect proxydeploy "name: $unsigned"
 must_render -f "$tmp/secure.yaml" --set additionalPodEnvVars.SOME_SETTING=1
-must_render --set radar.enabled=false --set additionalPodEnvVars.KUBERNETES_SERVICE_HOST=10.0.0.1
+must_render --set radar.enabled=false --set additionalPodEnvVars.TUNNEL_TOKEN_FILE=/tmp/t
+# Review fix14: clusters without kube-proxy set the API server's address for every pod.
+must_render -f "$tmp/secure.yaml" --set additionalPodEnvVars.KUBERNETES_SERVICE_HOST=10.0.0.1 \
+  --set additionalPodEnvVars.KUBERNETES_SERVICE_PORT=6443
 
 # Copilot on f2924ae7: radar.loadedLeaves renders the loaders' ConfigMaps with the real values (only
 # Radar's own sections left out), so a template in the values reads radar.enabled as it is.

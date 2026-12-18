@@ -499,26 +499,26 @@ whichever file the loader reads last). Takes radar.loadedLeaves' (list <root> <C
 
 {{/*
 Environment variables the operator, its proxy, the dataproxy and Radar's runtime read directly
-(os.Getenv, not through a config file the guards check), each with the one entry the chart sets
-for it ("" when the chart never sets it), as JSON. In unionai/cloud:
+(os.Getenv, not through a config file the guards check), as JSON: for each, the one entry the
+chart sets ({} when the chart never sets it) and, for the guard's message, what the chart sets it
+from. In unionai/cloud:
 RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL radar/seal/seal.go:87 (accepts unsigned calls until then);
 POD_NAMESPACE operator/cmd/root.go:320,1031, operator/dataproxy/reverse_proxy.go:473,
 log_service.go:1504, spark_history_handler.go:24, operator/support/run.go:174;
 POD_NAME operator/dataproxy/radar_service.go:212; CLUSTER_NAME dataproxy/service/hooks.go:475;
-TUNNEL_TOKEN_FILE operator/cmd/tunnel.go:25; KUBERNETES_SERVICE_HOST and _PORT
-operator/dataproxy/radar_job_netcheck.go:324 and client-go's in-cluster config.
+TUNNEL_TOKEN_FILE operator/cmd/tunnel.go:25. KUBERNETES_SERVICE_HOST and _PORT are not here:
+clusters without kube-proxy set them for every pod, and the proxy reads them directly only for
+jobs (operator/dataproxy/radar_job_netcheck.go:324), which this chart refuses.
 */}}
 {{- define "radar.directEnv" -}}
 {{- $unsigned := dict }}
 {{- with .Values.radar.signing.acceptUnsignedUntil }}{{ $unsigned = dict "name" "RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL" "value" (toString .) }}{{ end }}
 {{- dict
-      "RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL" $unsigned
-      "POD_NAMESPACE" (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace")))
-      "POD_NAME" (dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name")))
-      "CLUSTER_NAME" (dict "name" "CLUSTER_NAME" "valueFrom" (dict "secretKeyRef" (dict "name" "operator-cluster-name" "key" "cluster_name")))
-      "TUNNEL_TOKEN_FILE" dict
-      "KUBERNETES_SERVICE_HOST" dict
-      "KUBERNETES_SERVICE_PORT" dict
+      "RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL" (dict "entry" $unsigned "from" "radar.signing.acceptUnsignedUntil, in the operator proxy and Radar's runtime only")
+      "POD_NAMESPACE" (dict "entry" (dict "name" "POD_NAMESPACE" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.namespace"))) "from" "the pod's namespace (fieldRef metadata.namespace)")
+      "POD_NAME" (dict "entry" (dict "name" "POD_NAME" "valueFrom" (dict "fieldRef" (dict "fieldPath" "metadata.name"))) "from" "the pod's name (fieldRef metadata.name)")
+      "CLUSTER_NAME" (dict "entry" (dict "name" "CLUSTER_NAME" "valueFrom" (dict "secretKeyRef" (dict "name" "operator-cluster-name" "key" "cluster_name"))) "from" "the Secret operator-cluster-name")
+      "TUNNEL_TOKEN_FILE" (dict "entry" dict "from" "")
     | toJson }}
 {{- end -}}
 
@@ -532,7 +532,7 @@ and is not the entry the chart sets for it.
 {{- $name := upper (toString $e.name) }}
 {{- if not (hasKey $direct $name) -}}
 true
-{{- else if and (get $direct $name) (eq (toJson $e) (toJson (get $direct $name))) -}}
+{{- else if and (get $direct $name).entry (eq (toJson $e) (toJson (get $direct $name).entry)) -}}
 true
 {{- end }}
 {{- end -}}
@@ -850,7 +850,10 @@ for (unionai/cloud radar/README.md, Security).
 {{- with include "radar.configEnv" . | fromJsonArray }}
 {{- $e := first . }}
 {{- if eq (len $e) 3 }}
-{{- fail (printf "radar: %s sets the environment variable %s, which the service reads directly (it is not in a config file the guards check). Remove it: the chart sets it where it is needed, from the values the guards check (radar.signing.acceptUnsignedUntil for RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL)" (index $e 0) (index $e 1)) }}
+{{- $from := (get (include "radar.directEnv" $ | fromJson) (upper (index $e 1))).from }}
+{{- $why := "the chart never sets it, and the service would act on it around Radar's guards" }}
+{{- if $from }}{{ $why = printf "the chart sets it itself, from %s" $from }}{{ end }}
+{{- fail (printf "radar: %s sets the environment variable %s, which the service reads directly (it is not in a config file the guards check). Remove it: %s" (index $e 0) (index $e 1) $why) }}
 {{- end }}
 {{- if eq (index $e 1) "envFrom" }}
 {{- fail (printf "radar: %s takes environment variables from envFrom, whose names Radar's guards cannot check (flytestdlib reads a dotted name such as RADAR.FIX.ENABLED as a config key). Set them with env, or leave radar.enabled off" (index $e 0)) }}
