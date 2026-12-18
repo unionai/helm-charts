@@ -419,6 +419,12 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 watcher(priorityClass={"value": "1000.0"}),
                 "gpuFaultWatcher.priorityClass.value must be a whole number",
             ),
+            # The message shows a quoted number as given.
+            (
+                watcher(priorityClass={"value": "1000000001"}),
+                "gpuFaultWatcher.priorityClass.value must be a whole number from "
+                '-2147483648 to 1000000000, not "1000000001"',
+            ),
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))

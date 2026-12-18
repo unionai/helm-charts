@@ -515,15 +515,19 @@ upgrade, wait until no agent pod with the broker's `kubelet-dir` volume is left,
 terminating pods included:
 
 ```sh
-while :; do
-  names=$(kubectl get pods -n <namespace> -l app.kubernetes.io/name=union-node-agent \
-      -o jsonpath='{range .items[*]}{.spec.volumes[*].name}{"\n"}{end}') \
-    || { echo "kubectl failed, do not continue" >&2; break; }
-  printf '%s\n' "$names" | grep -qw kubelet-dir || { echo "no broker pods left"; break; }
-  sleep 10
-done
+wait_for_broker_pods() {
+  while :; do
+    names=$(kubectl get pods -n <namespace> -l app.kubernetes.io/name=union-node-agent \
+        -o jsonpath='{range .items[*]}{.spec.volumes[*].name}{"\n"}{end}') \
+      || { echo "kubectl failed, do not continue" >&2; return 1; }
+    printf '%s\n' "$names" | grep -qw kubelet-dir || return 0
+    sleep 10
+  done
+}
+wait_for_broker_pods && echo "no broker pods left"
 ```
-Do the second upgrade only after the loop prints `no broker pods left`.
+Do the second upgrade only after `no broker pods left`. The function returns 1 on a
+kubectl failure, so a script can run `wait_for_broker_pods && helm upgrade ...`.
 If readiness waits for the broker, put `union-uvol-broker` back in
 `nodeobserver.config.criticalDaemonSets` in the upgrade that turns
 `uvolMountBroker.enabled` on.
