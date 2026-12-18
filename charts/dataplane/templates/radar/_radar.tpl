@@ -177,15 +177,13 @@ true
 {{- end -}}
 
 {{/*
-"true" when Radar is set up to write: fixes, code pushes or jobs, turned on in any place the
-config can say so (radar.config.fix.enabled, radar.git.enabled, radar.config.git.enabled,
-radar.jobs.image.repository). Every guard that protects writes keys off this, so no setting can
+"true" when Radar is set up to write: fixes or jobs, turned on in any place the config can
+say so (radar.config.fix.enabled, radar.jobs.image.repository). Every guard that protects writes keys off this, so no setting can
 turn writes on around them.
 */}}
 {{- define "radar.writes" -}}
 {{- $config := .Values.radar.config | default dict -}}
-{{- $git := .Values.radar.git | default dict -}}
-{{- if or (dig "fix" "enabled" false $config) (dig "git" "enabled" false $config) (dig "enabled" false $git) (include "radar.jobs" .) -}}
+{{- if or (dig "fix" "enabled" false $config) (include "radar.jobs" .) -}}
 true
 {{- end -}}
 {{- end -}}
@@ -290,18 +288,13 @@ for (unionai/cloud radar/README.md, Security).
 {{- if and (include "radar.proxyNetworkPolicy.rendered" .) .Values.ingress.enabled (not $nginxAdmitted) (not .Values.radar.proxyNetworkPolicy.from) }}
 {{- fail "radar: the proxy NetworkPolicy admits named pods only, and ingress.enabled routes to the operator proxy: list the ingress controller in radar.proxyNetworkPolicy.from (e.g. its namespace), or turn on the chart's ingress-nginx without ingress-nginx.nameOverride or ingress-nginx.namespaceOverride" }}
 {{- end }}
-{{- range $section := list (dig "fix" dict $config) (dig "git" dict $config) (.Values.radar.git | default dict) }}
-{{- range $k, $v := $section }}
+{{- range $k, $v := dig "fix" dict $config }}
 {{- if and (eq (lower $k) "enabled") (ne $k "enabled") }}
 {{- fail (printf "radar: write %s as enabled; the guards only read lowercase" $k) }}
 {{- end }}
 {{- end }}
-{{- end }}
 {{- if and .Values.radar.signing.acceptUnsignedUntil (not .Values.radar.storageContainer) }}
 {{- fail "radar: radar.signing.acceptUnsignedUntil needs radar.storageContainer; in the metadata bucket a task pod could plant unsigned objects during the window" }}
-{{- end }}
-{{- if hasKey $config "git" }}
-{{- fail "radar: put code change settings under radar.git, not radar.config.git, so the GitHub App key is mounted and the guards apply" }}
 {{- end }}
 {{- if and .Values.radar.storageContainer (not .Values.storage.enableMultiContainer) }}
 {{- fail "radar: radar.storageContainer needs storage.enableMultiContainer, or Radar cannot reach its bucket" }}

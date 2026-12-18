@@ -81,29 +81,12 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- with .Values.radar.notify.secretName }}
-        {{- /* The customer's Slack, Linear or Jira credentials; read only by this pod. */}}
-        - name: notify-secret
-          secret:
-            secretName: {{ . }}
-            defaultMode: 0440
-        {{- end }}
         {{- with .Values.radar.fixWriter.secretName }}
         {{- /* Radar's development-only writer app (unionai/cloud radar/fix/README.md). */}}
         - name: fix-writer-secret
           secret:
             secretName: {{ . }}
             defaultMode: 0440
-        {{- end }}
-        {{- if (.Values.radar.git | default dict).enabled }}
-        {{- /* The GitHub App's private key, from the customer's own secret in the dataplane. */}}
-        - name: github-app
-          secret:
-            secretName: {{ .Values.radar.git.privateKeySecret.name }}
-            defaultMode: 0440
-            items:
-              - key: {{ .Values.radar.git.privateKeySecret.key }}
-                path: {{ .Values.radar.git.privateKeySecret.key }}
         {{- end }}
       containers:
         - name: radar
@@ -155,19 +138,9 @@ spec:
               mountPath: /etc/radar/signing
               readOnly: true
             {{- end }}
-            {{- if .Values.radar.notify.secretName }}
-            - name: notify-secret
-              mountPath: /etc/radar/notify
-              readOnly: true
-            {{- end }}
             {{- if .Values.radar.fixWriter.secretName }}
             - name: fix-writer-secret
               mountPath: /etc/union/radar-fix-writer
-              readOnly: true
-            {{- end }}
-            {{- if (.Values.radar.git | default dict).enabled }}
-            - name: github-app
-              mountPath: /etc/radar/github
               readOnly: true
             {{- end }}
 {{- end }}

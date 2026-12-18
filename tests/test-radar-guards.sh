@@ -162,7 +162,6 @@ for text in "app: radar" "/etc/union/radar-" "RADAR_"; do
 done
 must_render --set radar.enabled=true
 must_render -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true
-must_render -f "$tmp/secure.yaml" --set radar.git.enabled=true --set radar.git.github.appId=1
 
 # Radar needs a caller key or the proxy NetworkPolicy, whatever else is on.
 must_fail "callerAuth.secretName or radar.proxyNetworkPolicy.enabled" --set radar.enabled=true --set radar.callerAuth.secretName= --set radar.proxyNetworkPolicy.enabled=false
@@ -264,10 +263,8 @@ must_fail "serverless (multi-org)" -f "$tmp/secure.yaml" --set "$crm.cluster_res
 must_render -f "$tmp/secure.yaml" --set "$crm.clusterResourcesPrivate.app.isServerless=false"
 must_render --set "$crm.clusterResourcesPrivate.app.isServerless=true" --set "$crm.cluster_resources.isServerless=true"
 
-# Every way to turn writes on goes through the guards.
-for on in radar.config.fix.enabled radar.git.enabled; do
-  must_fail "radar.auth.appId" --set radar.enabled=true --set "$on=true"
-done
+# Turning writes on goes through the guards.
+must_fail "radar.auth.appId" --set radar.enabled=true --set radar.config.fix.enabled=true
 # H1, M4: jobs are not available in this chart. A job needs its own cloud credential, the jobs
 # network check and the model relay, which only the union-operator chart in unionai/cloud has, so
 # setting the job image fails the render with the reason, whatever else is set. No radar-job service
@@ -364,23 +361,11 @@ must_fail "dogfood org only" -f "$tmp/secure.yaml" --set radar.fixWriter.secretN
 must_render -f "$tmp/secure.yaml" --set radar.fixWriter.secretName= --set radar.config.fix.enabled=true \
   --set radar.config.fix.writer.useRuntimeCredentials=true --set global.ORG_NAME=dogfood
 
-# radar.git's commit author, poll interval and read limits reach the runtime's config; unset, the
-# runtime's defaults apply.
-git_on=(-f "$tmp/secure.yaml" --set radar.git.enabled=true --set radar.git.github.appId=1)
-must_render "${git_on[@]}" --set radar.git.authorName="Acme Bot" --set radar.git.authorEmail=bot@acme.com \
-  --set radar.git.pollInterval=30s --set radar.git.maxFiles=500 --set radar.git.maxFileBytes=2097152
-for want in 'authorName: "Acme Bot"' 'authorEmail: "bot@acme.com"' 'pollInterval: "30s"' 'maxFiles: 500' 'maxFileBytes: 2097152'; do
-  expect radarconfig "$want"
-done
-must_render "${git_on[@]}"
-for unset in authorName pollInterval maxFiles; do expect_not radarconfig "$unset"; done
-
 # 0 daily diagnoses means no cap (-1 to the runtime), as in the operator chart.
 must_render -f "$tmp/agent.yaml" --set radar.agent.dailyDiagnoses=0
 expect radarconfig "dailyDiagnoses: -1"
 must_render -f "$tmp/agent.yaml"
 expect radarconfig "dailyDiagnoses: 20"
-must_fail "not radar.config.git" --set radar.enabled=true --set radar.config.git.enabled=true
 # Review 64 item 8: the runtime's agent section turns the agent on only with radar.agent, whose
 # guards (signing key, view-only app, app serving, model) then apply. Any spelling of enabled.
 must_fail "radar.config.agent.enabled needs radar.agent.enabled" --set radar.enabled=true --set radar.config.agent.enabled=true
@@ -388,7 +373,7 @@ must_fail "radar.config.agent.enabled needs radar.agent.enabled" --set radar.ena
   --set radar.config.agent.url=http://example
 must_render --set radar.enabled=true --set radar.config.agent.enabled=false
 must_render -f "$tmp/agent.yaml" --set radar.config.agent.enabled=true
-for spelling in radar.config.Fix.enabled radar.config.FIX.enabled radar.config.fix.Enabled radar.config.Git.enabled radar.git.Enabled; do
+for spelling in radar.config.Fix.enabled radar.config.FIX.enabled radar.config.fix.Enabled; do
   must_fail "only read lowercase" -f "$tmp/secure.yaml" --set "$spelling=true"
 done
 
