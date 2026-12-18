@@ -13774,18 +13774,14 @@ spec:
               replace the node.
 
         # Reads only kube-state-metrics, so it also renders with quarantine and no
-        # watcher, where the controller acts on a condition that is already set. While
-        # kube-state-metrics reports any node, the current condition counts, so a node
-        # deleted just before the hour ends drops out at once. While it reports none, the
-        # last value of the last 5m carries the condition over a scrape gap or a
-        # kube-state-metrics restart, so the 1h timer does not start again.
+        # watcher, where the controller acts on a condition that is already set. While a
+        # kube-state-metrics target or shard reports any node, its current condition
+        # counts, so a node deleted just before the hour ends drops out at once. While it
+        # reports none, its last value of the last 5m carries the condition over a scrape
+        # gap or a restart, so the 1h timer does not start again.
         - alert: UnionDPGPUFaultUnresolved
           expr: |
-            (
-              max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"})
-              or
-              (max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m])) unless on() count(kube_node_info))
-            ) == 1
+            max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} or (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) unless on(instance) count by (instance) (kube_node_info))) == 1
           for: 1h
           labels:
             severity: warning
@@ -13821,10 +13817,9 @@ spec:
         #   next to the watcher alone, do not hide it.
         # - kube-state-metrics reports no agent DaemonSet at all, as after it was deleted.
         # A node counts while kube-state-metrics reports it, so a deleted node drops out
-        # at once. While kube-state-metrics reports no node at all, and for the other
-        # inputs, the last value of the last 5m counts, so a scrape gap or a
-        # kube-state-metrics restart does not start a timer again. A node reported by two
-        # kube-state-metrics targets counts once.
+        # at once. While a kube-state-metrics target or shard reports no node, and for the
+        # other inputs, the last value of the last 5m counts, so a scrape gap or a restart
+        # does not start a timer again. A node reported by two targets counts once.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             (
@@ -13833,11 +13828,7 @@ spec:
               )
               and on(node)
               (
-                (
-                  max by (node) (kube_node_created)
-                  or
-                  (max by (node) (last_over_time(kube_node_created[5m])) unless on() count(kube_node_info))
-                )
+                max by (node) (kube_node_created or (last_over_time(kube_node_created[5m]) unless on(instance) count by (instance) (kube_node_info)))
                 < time() - 600
               )
               unless on(namespace, node)
@@ -13864,11 +13855,7 @@ spec:
             )
             > scalar(
               count(
-                (
-                  max by (node) (kube_node_created)
-                  or
-                  (max by (node) (last_over_time(kube_node_created[5m])) unless on() count(kube_node_info))
-                )
+                max by (node) (kube_node_created or (last_over_time(kube_node_created[5m]) unless on(instance) count by (instance) (kube_node_info)))
                 > time() - 600
                 and on(node)
                 max by (node) (max_over_time(kube_pod_info{namespace="union", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[10m]))
@@ -13913,11 +13900,7 @@ spec:
               max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) == 1)
             )
             and on(node)
-            (
-              max by (node) (kube_node_info)
-              or
-              (max by (node) (last_over_time(kube_node_info[5m])) unless on() count(kube_node_info))
-            )
+            max by (node) (kube_node_info or (last_over_time(kube_node_info[5m]) unless on(instance) count by (instance) (kube_node_info)))
             and on(namespace)
             (max by (namespace) (last_over_time(union_gpuquarantine_held_nodes{namespace="union"}[5m])) > 0)
           for: 1h

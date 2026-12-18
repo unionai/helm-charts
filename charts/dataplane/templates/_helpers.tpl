@@ -685,10 +685,15 @@ the paths as written, so the parent may be mounted last and hide the child.
 {{- /*
 .value as a whole number from .min to .max, printed in decimal, or a render failure
 that names .key. .what says what the number is, such as "a whole TCP port". A YAML
-number may be a float, and a plain int cast would silently change 9096.5 or 1e20.
+number may be a float, and a plain int cast would silently change 9096.5 or 1e20. A
+quoted number such as "9096" is accepted, as the standalone workloads accept it, but
+not with a leading zero, which the int casts in the templates read as octal.
 */}}
 {{- define "dataplane.wholeNumber" -}}
 {{- $v := .value -}}
+{{- if and (kindIs "string" $v) (regexMatch "^-?(0|[1-9][0-9]*)$" $v) -}}
+{{- $v = float64 $v -}}
+{{- end -}}
 {{- if not (and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (floor $v) (float64 $v)) (ge (float64 $v) (float64 .min)) (le (float64 $v) (float64 .max))) -}}
 {{- fail (printf "%s must be %s from %d to %d, not %q.%s" .key (.what | default "a whole number") .min .max (toString $v) (.note | default "")) -}}
 {{- end -}}
@@ -2297,7 +2302,7 @@ Without either, the value renders as written.
 {{- $names = append $names (toString $job.job_name) -}}
 {{- if eq (toString $job.job_name) "kube-state-metrics" -}}
 {{- range $rule := $job.metric_relabel_configs | default list -}}
-{{- if and (eq (toString $rule.action) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") (hasKey $rule "regex") -}}
+{{- if and (eq (lower (toString $rule.action)) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") (hasKey $rule "regex") -}}
 {{- $regex := toString $rule.regex -}}
 {{- range $name := $keep -}}
 {{- if not (regexMatch (printf "^(?:%s)$" $regex) $name) -}}

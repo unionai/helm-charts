@@ -367,16 +367,20 @@ class GpuFaultWatcherTest(unittest.TestCase):
     def test_metrics_port_is_a_whole_tcp_port(self):
         # The probe and container port take it as an integer, and the watcher binds it as
         # written, so both must be the same whole port.
-        for port in (9096.5, 0, 65536, "9096"):
+        # PyYAML quotes each of these strings, so Helm reads them as strings.
+        for port in (9096.5, 0, 65536, "010", "9096.0", "9096 "):
             with self.subTest(port=port):
                 stderr = render(watcher(metricsPort=port), success=False)
                 self.assertIn("gpuFaultWatcher.metricsPort must be a whole TCP port", stderr)
-        docs = render(watcher(metricsPort=65535))
-        pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
-        ports = [p["containerPort"] for c in pod["containers"] for p in c.get("ports", [])]
-        self.assertIn(65535, ports)
-        config = yaml.safe_load(find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"])
-        self.assertEqual(config["gpuFaultWatcher"]["metricsBindAddress"], ":65535")
+        for port in (65535, "65535"):
+            with self.subTest(port=port):
+                docs = render(watcher(metricsPort=port))
+                pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
+                ports = [p["containerPort"] for c in pod["containers"] for p in c.get("ports", [])]
+                self.assertIn(65535, ports)
+                agent_yaml = find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"]
+                config = yaml.safe_load(agent_yaml)
+                self.assertEqual(config["gpuFaultWatcher"]["metricsBindAddress"], ":65535")
 
     def test_agent_numbers_are_whole_and_in_range(self):
         # A YAML number may be a float, and a plain int cast would change it silently.
@@ -407,9 +411,30 @@ class GpuFaultWatcherTest(unittest.TestCase):
                 },
                 "unionNodeAgent.priorityClass.value must be a whole number",
             ),
+            (
+                watcher(startupFailureThreshold="0"),
+                "gpuFaultWatcher.startupFailureThreshold must be a whole number",
+            ),
+            (
+                watcher(priorityClass={"value": "1000.0"}),
+                "gpuFaultWatcher.priorityClass.value must be a whole number",
+            ),
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))
+        # A quoted whole number renders, as it does for the standalone workloads.
+        docs = render(watcher(startupFailureThreshold="30", priorityClass={"value": "-1000"}))
+        pod = agent_pod(docs)
+        self.assertEqual(pod["containers"][0]["startupProbe"]["failureThreshold"], 30)
+        self.assertEqual(find(docs, "PriorityClass", pod["priorityClassName"])["value"], -1000)
+        values = agent("broker", uvolMountBroker={"enabled": False, "profilerPort": "10254"})
+        values["unionNodeAgent"]["priorityClass"] = {"value": "1000"}
+        docs = render(values)
+        pod = agent_pod(docs)
+        ports = [p["containerPort"] for c in pod["containers"] for p in c.get("ports", [])]
+        self.assertIn(10254, ports)
+        self.assertEqual(find(docs, "PriorityClass", pod["priorityClassName"])["value"], 1000)
+        render(agent("readiness", nodeobserver={"config": {"profilerPort": "10254"}}))
 
     def test_broker_env_does_not_override_the_agent_env(self):
         # The broker's podEnv follows the chart's env in the shared container, and the
@@ -2012,7 +2037,7 @@ class GpuQuarantineTest(unittest.TestCase):
                 'faultHistory must be a map such as {enabled: true}, not "true"',
             ),
             ({"maxQuarantinedNodes": ""}, "maxQuarantinedNodes must be a whole number"),
-            ({"maxQuarantinedNodes": "5"}, "maxQuarantinedNodes must be a whole number"),
+            ({"maxQuarantinedNodes": "05"}, "maxQuarantinedNodes must be a whole number"),
             ({"maxQuarantinedNodes": 1.5}, "maxQuarantinedNodes must be a whole number"),
             ({"maxQuarantinedNodes": -1}, "maxQuarantinedNodes must be a whole number"),
             # A whole float past the int range would not survive the cast.
@@ -2025,8 +2050,10 @@ class GpuQuarantineTest(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.assertIn(expected, render(quarantine(**settings), success=False))
         # A values file gives whole numbers as float64; a large one must stay whole.
-        config = operator_config(render(quarantine(maxQuarantinedNodes=1000000)))
-        self.assertEqual(config["gpuQuarantine"]["maxQuarantinedNodes"], 1000000)
+        # A quoted whole number becomes an integer.
+        for cap in (1000000, "1000000"):
+            config = operator_config(render(quarantine(maxQuarantinedNodes=cap)))
+            self.assertEqual(config["gpuQuarantine"]["maxQuarantinedNodes"], 1000000)
         config = operator_config(
             render(quarantine(maxQuarantinedNodes=0, resyncPeriod="1h30m", cordon=False))
         )["gpuQuarantine"]
@@ -2713,7 +2740,7 @@ class GpuMonitoringTest(unittest.TestCase):
             <= metrics
         )
         # A chain of keep rules: each one is extended, and the second still drops the
-        # other series the first keeps.
+        # other series the first keeps. Prometheus reads the action in any case.
         chain = (
             own
             + """    - source_labels: [__name__]
@@ -2721,14 +2748,16 @@ class GpuMonitoringTest(unittest.TestCase):
       action: keep
     - source_labels: [__name__]
       regex: "kube_pod_info"
-      action: keep
+      action: Keep
 """
         )
         for name, value in (("default", None), ("own", own), ("chain", chain)):
             extra = {"prometheus": {"extraScrapeConfigs": value}} if value else {}
             rules = kube_state_metrics_job({**on, **extra})["metric_relabel_configs"]
             keeps = [
-                r for r in rules if r["action"] == "keep" and r["source_labels"] == ["__name__"]
+                r
+                for r in rules
+                if r["action"].lower() == "keep" and r["source_labels"] == ["__name__"]
             ]
             for keep in keeps:
                 for metric in metrics:
@@ -3680,6 +3709,59 @@ PROMTOOL_CASES = [
         ],
         [("61m", "UnionDPGPUFaultUnresolved", [])],
     ),
+    # Sharded kube-state-metrics: the shard that reports the faulted node restarts at
+    # 30m and is back 2 minutes later, while another shard keeps reporting its node.
+    # The 1h timer does not restart.
+    (
+        [
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="n", instance="a"}',
+                "values": "1x30 stale",
+            },
+            {"series": 'kube_node_info{node="n", instance="a"}', "values": "1x30 stale"},
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="n", instance="a2"}',
+                "values": "_x32 1x100",
+            },
+            {"series": 'kube_node_info{node="n", instance="a2"}', "values": "_x32 1x100"},
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="m", instance="b"}',
+                "values": "0x130",
+            },
+            {"series": 'kube_node_info{node="m", instance="b"}', "values": "1x130"},
+        ],
+        [("61m", "UnionDPGPUFaultUnresolved", [fired(node="n")])],
+    ),
+    # Sharded kube-state-metrics: the faulted node's shard fails one scrape in 10.
+    (
+        [
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="n", instance="a"}',
+                "values": " ".join((["1"] * 9 + ["stale"]) * 13),
+            },
+            {
+                "series": 'kube_node_info{node="n", instance="a"}',
+                "values": " ".join((["1"] * 9 + ["stale"]) * 13),
+            },
+            {"series": 'kube_node_info{node="m", instance="b"}', "values": "1x130"},
+        ],
+        [
+            ("61m", "UnionDPGPUFaultUnresolved", [fired(node="n")]),
+            ("100m", "UnionDPGPUFaultUnresolved", [fired(node="n")]),
+        ],
+    ),
+    # Sharded kube-state-metrics: the shard that reports node old restarts at 30m while
+    # the agent pod on old is not ready, and another shard reports the pod.
+    (
+        [
+            *agent_daemonset("1x130", desired="1x130", current="1x130", instance="b"),
+            *node_metrics("old", present="1x30 stale", instance="a"),
+            *node_metrics("old", present="_x32 1x98", instance="a2"),
+            *node_metrics("cpu", present="1x130", instance="b"),
+            *agent_pod_metrics("p", node="old", ready="1x10 0x120", present="1x130", instance="b"),
+        ],
+        [("41m", UNAVAILABLE, [fired(node="old")])],
+    ),
     # UnionDPGPUQuarantineHeld: the operator leader changes at 30m, and the new leader
     # reports the held node 2 minutes later. The 1h timer does not restart.
     (
@@ -3710,6 +3792,31 @@ PROMTOOL_CASES = [
             ("55m", "UnionDPGPUQuarantineHeld", []),
             ("65m", "UnionDPGPUQuarantineHeld", [fired(node="h")]),
         ],
+    ),
+    # Sharded kube-state-metrics: the shard that reports held node h restarts at 40m.
+    (
+        [
+            {
+                "series": 'union_gpuquarantine_node_quarantined{namespace="union", pod="op", node="h", reason="Xid79"}',
+                "values": "1x130",
+            },
+            {
+                "series": 'union_gpuquarantine_held_nodes{namespace="union", pod="op"}',
+                "values": "1x130",
+            },
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="h", instance="a"}',
+                "values": "0x40 stale",
+            },
+            {"series": 'kube_node_info{node="h", instance="a"}', "values": "1x40 stale"},
+            {
+                "series": 'kube_node_status_condition{condition="GPUXidCritical", status="true", node="h", instance="a2"}',
+                "values": "_x42 0x88",
+            },
+            {"series": 'kube_node_info{node="h", instance="a2"}', "values": "_x42 1x88"},
+            {"series": 'kube_node_info{node="m", instance="b"}', "values": "1x130"},
+        ],
+        [("61m", "UnionDPGPUQuarantineHeld", [fired(node="h")])],
     ),
     # Node a is held from 11m until its release at 51m, and node b from 42m. The
     # namespace always has a held node after 11m, but neither node was held for an hour

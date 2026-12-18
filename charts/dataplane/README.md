@@ -515,10 +515,15 @@ upgrade, wait until no agent pod with the broker's `kubelet-dir` volume is left,
 terminating pods included:
 
 ```sh
-while kubectl get pods -n <namespace> -l app.kubernetes.io/name=union-node-agent \
-    -o jsonpath='{range .items[*]}{.spec.volumes[*].name}{"\n"}{end}' \
-    | grep -qw kubelet-dir; do sleep 10; done
+while :; do
+  names=$(kubectl get pods -n <namespace> -l app.kubernetes.io/name=union-node-agent \
+      -o jsonpath='{range .items[*]}{.spec.volumes[*].name}{"\n"}{end}') \
+    || { echo "kubectl failed, do not continue" >&2; break; }
+  printf '%s\n' "$names" | grep -qw kubelet-dir || { echo "no broker pods left"; break; }
+  sleep 10
+done
 ```
+Do the second upgrade only after the loop prints `no broker pods left`.
 If readiness waits for the broker, put `union-uvol-broker` back in
 `nodeobserver.config.criticalDaemonSets` in the upgrade that turns
 `uvolMountBroker.enabled` on.
@@ -843,7 +848,9 @@ quarantine series the release namespace, which the dashboard filters on. The cha
 adds only the watcher's job. A value of your own must keep the `kube-state-metrics`
 and `union-services` jobs, or scrape the same targets in other jobs: the agent
 availability and unresolved fault alerts and panels read kube-state-metrics, and the
-quarantine alert and panels read the operator. With
+quarantine alert and panels read the operator. A keep rule on another label, or a
+drop rule, can still remove these series, so check that your rules keep the series
+listed above. With
 `prometheus.server.configMapOverrideName` cleared the subchart renders its own
 ConfigMap without these parts, so add them to your scrape config. The embedded Prometheus
 does not load PrometheusRules, so the alerts need Prometheus Operator or the rules
