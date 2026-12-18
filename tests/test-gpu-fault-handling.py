@@ -2034,6 +2034,56 @@ class NodeAgentTest(unittest.TestCase):
                 "the union-node-agent mount kubelet-dir (/var/run/secrets) is Bidirectional and "
                 "holds the service account token path /var/run/secrets/kubernetes.io/serviceaccount",
             ),
+            # A path counts as below another as written or with /var/run read as /run,
+            # since an image may have a real /var/run. In every shape the broker runs in,
+            # and for the token path.
+            (
+                {
+                    "uvolMountBroker": {
+                        "enabled": True,
+                        "kubeletDir": "/var",
+                        "socketDir": "/var/run/x",
+                        "stateDir": "/opt/uvol",
+                    }
+                },
+                "the union-uvol-broker mount uvol-sockets (uvolMountBroker.socketDir, "
+                "/var/run/x) is inside the Bidirectional mount kubelet-dir "
+                "(uvolMountBroker.kubeletDir, /var)",
+            ),
+            *[
+                (
+                    agent(
+                        "broker",
+                        uvolMountBroker={
+                            "enabled": False,
+                            "kubeletDir": kubelet,
+                            "socketDir": socket,
+                            "stateDir": "/opt/uvol",
+                        },
+                    ),
+                    f"mount uvol-sockets ({socket}) is inside the Bidirectional mount "
+                    f"kubelet-dir ({kubelet})",
+                )
+                for kubelet, socket in (
+                    ("/var", "/var/run/x"),
+                    ("/run", "/var/run/x"),
+                    ("/var/run", "/run/x"),
+                )
+            ],
+            (
+                agent(
+                    "readiness",
+                    "broker",
+                    uvolMountBroker={
+                        "enabled": False,
+                        "kubeletDir": "/var",
+                        "socketDir": "/opt/s",
+                        "stateDir": "/opt/uvol",
+                    },
+                ),
+                "the union-node-agent mount kubelet-dir (/var) is Bidirectional and holds the "
+                "service account token path",
+            ),
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, render(values, success=False))
@@ -2042,6 +2092,15 @@ class NodeAgentTest(unittest.TestCase):
             "broker", uvolMountBroker={"enabled": False, "kubeletDir": "/var/run/secrets"}
         )
         self.assertFalse(agent_pod(render(values))["automountServiceAccountToken"])
+        # Unrelated paths, and a name that only starts like another, are not nested.
+        for kubelet, socket in (("/var/lib/k", "/var/run/uvol"), ("/var/runner", "/run/x")):
+            values = agent(
+                "readiness",
+                "broker",
+                uvolMountBroker={"enabled": False, "kubeletDir": kubelet, "socketDir": socket},
+            )
+            with self.subTest(kubelet=kubelet):
+                self.assertIsNotNone(render(values))
 
     def test_no_mount_hides_the_token_path_when_the_agent_uses_the_api(self):
         # Kubernetes does not add the token to a container that mounts its path, and

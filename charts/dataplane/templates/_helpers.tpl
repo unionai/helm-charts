@@ -647,12 +647,14 @@ of the minimum pass. Other tags, such as a commit SHA, are not checked.
 {{- end -}}
 
 {{- /*
-"true" when the container path .path is .dir or below it. Most images link /var/run to
-/run, so the two name one directory. Where a host path must really be below another,
-use dataplane.pathWithin, since the host may not have the link.
+"true" when the container path .path is .dir or below it, as written or with /var/run
+read as /run. Most images link /var/run to /run, so the two name one directory, but an
+image may have a real /var/run, where /var/run/x is below /var only as written. Where a
+host path must really be below another, use dataplane.pathWithin, since the host may
+not have the link.
 */}}
 {{- define "dataplane.mountWithin" -}}
-{{- include "dataplane.pathWithin" (dict "path" (include "dataplane.runPath" .path) "dir" (include "dataplane.runPath" .dir)) -}}
+{{- if or (include "dataplane.pathWithin" .) (include "dataplane.pathWithin" (dict "path" (include "dataplane.runPath" .path) "dir" (include "dataplane.runPath" .dir))) }}true{{ end -}}
 {{- end -}}
 
 {{- /*
