@@ -2823,12 +2823,21 @@ def last_fault(node, values, **labels):
 DAY = 86400
 
 
-def agent_pod_metrics(pod, node="", created=-DAY, phases=None, ready=None, deleted=None, **labels):
-    """kube-state-metrics series of an agent pod: info, creation time, phases, Ready."""
+def agent_pod_metrics(
+    pod,
+    node="",
+    created=-DAY,
+    phases=None,
+    ready=None,
+    deleted=None,
+    present="1x90",
+    **labels,
+):
+    """kube-state-metrics series of an agent pod: info, creation time, phases, Ready.
+    present is the info series' values, for a pod that comes and goes."""
     selector = ", ".join(
         f'{k}="{v}"' for k, v in {"namespace": "union", "pod": pod, **labels}.items()
     )
-    present = "1x90"
     series = [
         {
             "series": (
@@ -2837,7 +2846,10 @@ def agent_pod_metrics(pod, node="", created=-DAY, phases=None, ready=None, delet
             ),
             "values": present,
         },
-        {"series": f"kube_pod_created{{{selector}}}", "values": f"{created}x90"},
+        {
+            "series": f"kube_pod_created{{{selector}}}",
+            "values": re.sub(r"\b1x", f"{created}x", present),
+        },
     ]
     for phase, values in (phases or {"Running": present}).items():
         series.append(
@@ -2880,6 +2892,12 @@ def fired(**labels):
 
 # Each case is (input series, [(eval time, alert, expected alerts)]), on a one-minute grid.
 UNAVAILABLE = "UnionDPGPUFaultWatcherUnavailable"
+
+
+def gap(minutes):
+    """Missing samples for the first minutes of a series."""
+    return f"_x{minutes} " if minutes else ""
+
 
 PROMTOOL_CASES = [
     # The last fault gauge holds the fault's Unix time; the test clock starts at 0.
@@ -3081,7 +3099,8 @@ PROMTOOL_CASES = [
     # node, while new nodes keep coming.
     (
         [
-            *agent_daemonset("0x90"),
+            *agent_daemonset("0x10 1x80"),
+            {"series": 'kube_node_info{node="old"}', "values": "1x90"},
             *agent_pod_metrics(
                 "evicted",
                 node="old",
@@ -3091,6 +3110,28 @@ PROMTOOL_CASES = [
             *agent_pod_metrics("replacement", node="old", created=660, ready="_x11 1x79"),
         ],
         [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
+    ),
+    # Each new agent pod on an old node is evicted 5 minutes after it starts, so none
+    # gets to 10 minutes old. The failed pod stays listed for 8 minutes more, without
+    # the Failed phase series, which the embedded Prometheus drops.
+    (
+        [
+            *agent_daemonset("1x90"),
+            {"series": 'kube_node_info{node="old"}', "values": "1x90"},
+            *[
+                series
+                for k in range(11)
+                for series in agent_pod_metrics(
+                    f"evicted-{k}",
+                    node="old",
+                    created=480 * k,
+                    present=f"{gap(8 * k)}1x12 stale",
+                    phases={"Running": f"{gap(8 * k)}1x4 0x7 stale"},
+                    ready=f"{gap(8 * k)}0x12 stale",
+                )
+            ],
+        ],
+        [("33m", UNAVAILABLE, []), ("40m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # A deleted node's pod terminates for 40 minutes and is not Ready.
     (

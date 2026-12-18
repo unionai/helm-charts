@@ -46,7 +46,10 @@ identity confined to one namespace cannot deploy this chart.
 
 - **App serving reads cluster-wide.** It is on by default in both modes, and Knative's
   binaries watch every namespace regardless of how their RBAC is written. To hold an install
-  to the allowlist, set `apps.enabled: false`.
+  to the allowlist, set `apps.enabled: false`. The operator proxy still lists and watches
+  pods in every namespace for the GPUs tab. On the shared `union-system` account every
+  workload on that account, Fluent Bit included, gets that read. Set
+  `proxy.gpuNodes.enabled: false` to leave it out.
 - **Split identities need cloud bindings first.** At `commonServiceAccount.enabled: false`,
   each new account needs a workload-identity binding before it can reach cloud storage. That
   is an IRSA trust subject on AWS, a Workload Identity member on GCP, or a federated

@@ -6,14 +6,15 @@
 
 - An upgrade gives the proxy `list` and `watch` on nodes across the cluster, and with
   `singleNamespace` also on pods, in the ClusterRole `<namespace>-proxy-cluster-read`,
-  for the console's GPUs tab. With `singleNamespace: false` the proxy already reads
-  pods in every namespace. The grant is on by default (`proxy.gpuNodes.enabled: true`),
-  also when the GPU fault watcher and quarantine are off, and when the key is missing
-  after `helm upgrade --reuse-values`.
-- With `commonServiceAccount.enabled` (the default) the grant goes to the shared
-  account, which already has these reads from other roles at default values. With
-  `commonServiceAccount.enabled: false` it is a new cluster-wide read for
-  `proxy-system`.
+  for the console's GPUs tab. The grant is on by default (`proxy.gpuNodes.enabled:
+  true`), also when the GPU fault watcher and quarantine are off, and when the key is
+  missing after `helm upgrade --reuse-values`.
+- What the proxy's account gains: with `commonServiceAccount.enabled: false`,
+  `proxy-system` gains nodes, and with `singleNamespace` also pods. On the shared
+  `union-system` account with `singleNamespace` and `apps.enabled: false` (and no
+  `clusterWidePods`), the account gains pods in all namespaces, for every workload on
+  it, Fluent Bit included. On the shared account otherwise it gains nothing, since
+  other roles already grant these reads.
 - To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
   data unless the proxy's account has these reads from another role.
 

@@ -621,11 +621,14 @@ permissions that `singleNamespace` (the default) takes away, so its render fails
 that mode. The watcher renders in that mode with narrow grants (see
 [The watcher with singleNamespace](#the-watcher-with-singlenamespace)).
 
-Turn on the watcher and quarantine in one release per cluster only, and turn both on in
-the same release. The chart cannot see other releases. Two watchers on a node record
-each fault twice. Two quarantine controllers each watch and patch every node, but each
-counts only its own release's quarantined nodes against `maxQuarantinedNodes` and holds
-its own Lease, so together they can quarantine up to twice the cap.
+Turn on the watcher and quarantine in one release per cluster only. If you turn on
+both, turn them on in the same release. The chart cannot see other releases. Two watchers on a node record
+each fault twice, as two events and two metric series. Two quarantine controllers hold
+different Leases, so both run, and both act on every node. Each counts the quarantine
+taints of all nodes against its own `maxQuarantinedNodes`, so two that decide at the
+same time can both take the last place under the cap. With different settings one can
+enforce while the other is in dry run, or apply a different cap. Each also records its
+own events and metrics for the same nodes.
 `UnionDPGPUFaultUnresolved` reads the node condition, which has no release namespace,
 so each release with an alert pages for the same node.
 
@@ -789,7 +792,7 @@ whichever of the two features are on:
 | `UnionDPGPUFaultDetected` | The watcher recorded a critical GPU fault on a node in the last 10 minutes, or reported one late, after a restart or a scrape gap, that is newer than any it reported in the hour before. | The alert shows only that the watcher saw the fault, so check that the node's `GPUXidCritical` condition is true. With quarantine enforcing, also check that the node carries the `union.ai/gpu-quarantine` taint before you count on it being out of scheduling. Then check the GPU. |
 | `UnionDPGPUFaultUnresolved` | A node's `GPUXidCritical` condition has been true for an hour, so the node was neither released nor replaced. It reads only kube-state-metrics, so it also comes with quarantine alone. | Check the GPU. If the node carries the `union.ai/gpu-quarantine` taint, release it or replace it. Otherwise (no quarantine, dry run, or the cap reached) replace it: the release annotation is ignored and nothing keeps work off the node. |
 | `UnionDPGPUQuarantineHeld` | A node has stayed quarantined for an hour after its condition was cleared without the release annotation. | Check the GPU, then release the node or replace it. |
-| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, an agent pod that is Pending or Running, not being deleted, and created more than 10 minutes ago was not ready, so faults on its node go unreported. It also fires when the DaemonSet could not create a pod for a node, and when kube-state-metrics reports no agent DaemonSet. New nodes whose agent pod is still starting do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | With the watcher alone, the agent reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop. Next to another component, it requests `unionNodeAgent.resources` and runs at the agent's priority class, so look first for a crash loop or a component that is not ready: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
+| `UnionDPGPUFaultWatcherUnavailable` | For 30 minutes, an agent pod that is Pending or Running, not being deleted, and created more than 10 minutes ago was not ready, so faults on its node go unreported. It also fires for a node that has a failed agent pod and no ready one, as when each new agent pod is evicted before it is 10 minutes old, when the DaemonSet could not create a pod for a node, and when kube-state-metrics reports no agent DaemonSet. New nodes whose agent pod is still starting do not page. With the watcher alone the agent runs on GPU nodes only. Next to another component it runs on every node, so CPU nodes count too. | With the watcher alone, the agent reserves no resources and never preempts, so look for an eviction under memory pressure, a node at its pod limit, or a crash loop. Next to another component, it requests `unionNodeAgent.resources` and runs at the agent's priority class, so look first for a crash loop or a component that is not ready: `kubectl get pods -n <namespace> -o wide -l app.kubernetes.io/name=union-node-agent`. |
 
 The alerts and the dashboard read these series. A Prometheus of your own must keep
 them, with their `namespace`, `pod`, `node` and `daemonset` labels:
@@ -933,13 +936,22 @@ covers the routes.
 
 The console's GPUs tab needs the operator proxy to list and watch nodes, and the pods
 on them, across the cluster. With `proxy.gpuNodes.enabled` (the default, also when the
-key is missing after `helm upgrade --reuse-values`), the chart gives the proxy's account
-these reads in the ClusterRole `<namespace>-proxy-cluster-read`, in both modes. With
-`commonServiceAccount.enabled: false` this is a cluster-wide read the proxy did not have
-before. Set `proxy.gpuNodes.enabled: false` to leave it out. The GPUs tab then has no
-node data unless the account gets these reads from another role: with
-`singleNamespace` and split accounts it has none, and on the shared `union-system`
-account with apps off it has the node read but the pod read only with
+key is missing after `helm upgrade --reuse-values`), the ClusterRole
+`<namespace>-proxy-cluster-read` gives the proxy's account `list` and `watch` on nodes,
+and with `singleNamespace` also on pods. With `singleNamespace: false` the proxy reads
+pods in every namespace through its work-namespace role. What the account gains:
+
+| Setup | The proxy's account gains |
+| --- | --- |
+| Split accounts (`commonServiceAccount.enabled: false`), `singleNamespace` | `proxy-system`: nodes and pods, `list` and `watch` |
+| Split accounts, `singleNamespace: false` | `proxy-system`: nodes, `list` and `watch` |
+| Shared `union-system`, `singleNamespace`, `apps.enabled: false`, no `clusterWidePods` | pods `list` and `watch` in all namespaces, for every workload on `union-system`, Fluent Bit included |
+| Shared `union-system`, any other setup | nothing: other roles on the account already grant these reads |
+
+Set `proxy.gpuNodes.enabled: false` to leave the grant out. The GPUs tab then has no
+node data unless the account gets these reads from another role: with split accounts it
+has no node read, and on the shared `union-system` account with `singleNamespace` and
+apps off it has the node read but the pod read only with
 `config.operator.clusterHealth.nodeCapacity.clusterWidePods`.
 
 [docs/rbac/](docs/rbac/README.md) is the full reference:

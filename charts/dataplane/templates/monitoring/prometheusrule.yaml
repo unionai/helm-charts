@@ -203,14 +203,18 @@ spec:
         # The watcher runs in the union-node-agent DaemonSet. An agent pod is down when it
         # is Pending or Running, is not being deleted, was created more than 10m ago, and
         # no series reports Ready true for it. A pod that kube-state-metrics does not
-        # report as ready yet is not ready. A Failed or evicted pod and a pod of a deleted
-        # node do not count, and a new node's pod has 10m to become ready, so a fleet that
-        # keeps adding nodes does not page. A node that should run the agent but has no
-        # pod bound to it counts too, as a pod that the DaemonSet cannot create or that
-        # stays Pending without a node. Each input takes its last value of the last 5m, so
-        # a scrape gap or a kube-state-metrics restart does not start the 30m timer again.
-        # It also fires when kube-state-metrics reports no agent DaemonSet at all, as after
-        # the DaemonSet was deleted; one with no node to run on still reports 0 unavailable.
+        # report as ready yet is not ready. A new node's pod has 10m to become ready, so a
+        # fleet that keeps adding nodes does not page. A node that still exists counts as
+        # down when it has a failed agent pod that is not being deleted and no ready one,
+        # as when each new agent pod is evicted before it is 10m old. The embedded
+        # Prometheus drops the Failed phase series, so a pod that is neither Pending nor
+        # Running counts as failed. A failed pod next to its ready replacement, and the
+        # pod of a deleted node, do not count. A node that should run the agent but has
+        # no pod bound to it counts too, as a pod that the DaemonSet cannot create. Each
+        # input takes its last value of the last 5m, so a scrape gap or a
+        # kube-state-metrics restart does not start the 30m timer again. It also fires
+        # when kube-state-metrics reports no agent DaemonSet at all, as after the
+        # DaemonSet was deleted; one with no node to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
           expr: |
             (
@@ -230,6 +234,32 @@ spec:
                 last_over_time(kube_pod_deletion_timestamp{namespace="{{ .Release.Namespace }}"}[5m])
                 unless on(namespace, pod)
                 (last_over_time(kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"}[5m]) == 1)
+              )
+            )
+            or
+            (
+              max by (namespace, daemonset) (
+                last_over_time(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+              ) > 0
+              and on()
+              count(
+                max by (namespace, pod, node) (
+                  last_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[5m])
+                )
+                unless on(namespace, pod)
+                (max by (namespace, pod) (last_over_time(kube_pod_status_phase{namespace="{{ .Release.Namespace }}", phase=~"Pending|Running"}[5m])) == 1)
+                unless on(namespace, pod)
+                last_over_time(kube_pod_deletion_timestamp{namespace="{{ .Release.Namespace }}"}[5m])
+                and on(node)
+                max by (node) (last_over_time(kube_node_info[5m]))
+                unless on(node)
+                max by (node) (
+                  max by (namespace, pod, node) (
+                    last_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent"}[5m])
+                  )
+                  and on(namespace, pod)
+                  (last_over_time(kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"}[5m]) == 1)
+                )
               )
             )
             or
