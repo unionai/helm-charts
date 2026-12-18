@@ -203,21 +203,22 @@ spec:
         {{- if (include "gpuFaultWatcher.enabled" $) }}
 
         # The watcher runs in the union-node-agent DaemonSet. The rule checks coverage one
-        # node at a time, so each node has its own 30m timer:
-        # - A node that had an agent pod in the last hour, still exists and is older than
+        # node at a time, so each node has its own 30m timer and its own alert:
+        # - A node that had an agent pod in the last 20m, still exists and is older than
         #   10m is down when no agent pod on it reports Ready true. It counts across pod
         #   replacements, so pods that fail or are evicted before they are ready, and
-        #   vanish between scrapes, do not hide the outage. It counts only while the
-        #   DaemonSet reports a pod unavailable, because a node that stops qualifying for
-        #   the agent loses its pod but stays in the hour. If another node is down at the
-        #   same time, such a node also alerts until its pod is an hour gone.
+        #   vanish between scrapes, do not hide the outage. 20m is longer than the
+        #   DaemonSet's 15m backoff between replacements of a failed pod. A node that stops
+        #   qualifying for the agent loses its pod and leaves the 20m before 30m pass.
         # - A pod the scheduler has not bound to a node has no node label, so a Pending pod
         #   without a node, created more than 10m ago and not being deleted, counts for
         #   the node it waits for.
         # - A node that never got a pod has no series of its own. The DaemonSet counts
-        #   cover it: more nodes without a pod than nodes created in the last 10m. A fleet
-        #   that keeps adding nodes, each of which gets a pod promptly, stays quiet. While
-        #   nodes keep arriving this can hide a node the DaemonSet cannot create a pod for.
+        #   cover it: more nodes without a pod than nodes created in the last 10m that got
+        #   an agent pod. A fleet that keeps adding nodes, each of which gets a pod
+        #   promptly, stays quiet. While such nodes keep arriving this can hide a node the
+        #   DaemonSet cannot create a pod for. Nodes without the agent, such as CPU nodes
+        #   next to the watcher alone, do not hide it.
         # - kube-state-metrics reports no agent DaemonSet at all, as after it was deleted.
         # Each input takes its last value of the last 5m, so a scrape gap or a
         # kube-state-metrics restart does not start a timer again, and a node reported by
@@ -226,7 +227,7 @@ spec:
           expr: |
             (
               max by (namespace, node) (
-                max_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[1h])
+                max_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[20m])
               )
               and on(node)
               (max by (node) (last_over_time(kube_node_created[5m])) < time() - 600)
@@ -236,8 +237,6 @@ spec:
                 and on(namespace, pod)
                 (last_over_time(kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"}[5m]) == 1)
               )
-              and on(namespace)
-              (max by (namespace) (max_over_time(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])) > 0)
             )
             or
             (
@@ -254,7 +253,14 @@ spec:
               last_over_time(kube_daemonset_status_desired_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
               - last_over_time(kube_daemonset_status_current_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
             )
-            > scalar(count(max by (node) (last_over_time(kube_node_created[5m])) > time() - 600) or vector(0))
+            > scalar(
+              count(
+                max by (node) (last_over_time(kube_node_created[5m])) > time() - 600
+                and on(node)
+                max by (node) (max_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[10m]))
+              )
+              or vector(0)
+            )
             or
             absent(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"})
           for: 30m

@@ -76,15 +76,10 @@ broker, else readiness.
 {{- end }}
 {{- $_ := set $names .name true }}
 {{- end }}
-{{- $paths := dict }}
 {{- range $mounts }}
 {{- $_ := include "nodeAgent.bool" (dict "value" .readOnly "key" (printf "readOnly of the union-node-agent mount %s" .name)) }}
-{{- $path := include "dataplane.runPath" .mountPath }}
-{{- if hasKey $paths $path }}
-{{- fail (printf "the union-node-agent mounts %s and %s both use %s (/var/run links to /run in most images). Kubernetes refuses a container with two mounts at one path: give them different paths." (get $paths $path) .name $path) }}
 {{- end }}
-{{- $_ := set $paths $path .name }}
-{{- end }}
+{{- include "dataplane.checkMounts" (dict "component" "union-node-agent" "mounts" $mounts) }}
 {{- /*
 Kubernetes adds the service account token mount when the pod uses the API, but not to a
 container that already mounts its path or a path below it. A parent mount is fine
@@ -102,23 +97,6 @@ most images, so both paths count.
 {{- fail (printf "the union-node-agent mount %s (%s) is read-only and holds the service account token path %s. The container runtime cannot make the token mount point in a read-only mount. Make %s writable or give it a path that does not hold the token path." .name .mountPath $token .name) }}
 {{- else if eq (.mountPropagation | default "") "Bidirectional" }}
 {{- fail (printf "the union-node-agent mount %s (%s) is Bidirectional and holds the service account token path %s. The token mount would propagate to the host. Give %s a path that does not hold the token path." .name .mountPath $token .name) }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
-{{- /*
-The runtime mounts a parent before its child by the paths as written, which it cannot do
-for a nesting that only the /var/run link to /run makes, so the parent may be mounted
-last and hide the child.
-*/}}
-{{- range $outer := $mounts }}
-{{- range $inner := $mounts }}
-{{- $self := and (eq $inner.name $outer.name) (eq (clean $inner.mountPath) (clean $outer.mountPath)) }}
-{{- if and (not $self) (include "dataplane.mountWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
-{{- if eq ($outer.mountPropagation | default "") "Bidirectional" }}
-{{- fail (printf "the union-node-agent mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) }}
-{{- else if not (include "dataplane.pathWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) }}
-{{- fail (printf "the union-node-agent mount %s (%s) is inside the mount %s (%s) only through the /var/run link to /run, so the runtime may mount %s last and hide %s. Write both paths under /run, or both under /var/run." $inner.name $inner.mountPath $outer.name $outer.mountPath $outer.name $inner.name) }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -1299,7 +1299,8 @@ class NodeAgentTest(unittest.TestCase):
             # The standalone broker has the same host directories.
             (
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/var/lib/kubelet/uvol"}},
-                "the union-uvol-broker mount /var/lib/kubelet/uvol is inside its Bidirectional mount",
+                "the union-uvol-broker mount uvol-state (/var/lib/kubelet/uvol) is inside the "
+                "Bidirectional mount kubelet-dir",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/"}},
@@ -1314,7 +1315,8 @@ class NodeAgentTest(unittest.TestCase):
                         "stateDir": "/var/run/kubelet/uvol",
                     }
                 },
-                "the union-uvol-broker mount /var/run/kubelet/uvol is inside its Bidirectional mount",
+                "the union-uvol-broker mount uvol-state (/var/run/kubelet/uvol) is inside the "
+                "Bidirectional mount kubelet-dir",
             ),
             (
                 {
@@ -1324,7 +1326,8 @@ class NodeAgentTest(unittest.TestCase):
                         "socketDir": "/run/kubelet/uvol",
                     }
                 },
-                "the union-uvol-broker mount /run/kubelet/uvol is inside its Bidirectional mount",
+                "the union-uvol-broker mount uvol-sockets (/run/kubelet/uvol) is inside the "
+                "Bidirectional mount kubelet-dir",
             ),
             (
                 {
@@ -1334,25 +1337,37 @@ class NodeAgentTest(unittest.TestCase):
                         "socketDir": "/var/run/kubelet",
                     }
                 },
-                "the union-uvol-broker mount of uvolMountBroker.kubeletDir (/run/kubelet/x) is "
-                "inside its mount /var/run/kubelet only through the /var/run link to /run",
+                "the union-uvol-broker mount kubelet-dir (/run/kubelet/x) is inside the mount "
+                "uvol-sockets (/var/run/kubelet) only through the /var/run link to /run",
+            ),
+            # The same holds between its other host directories.
+            (
+                {
+                    "uvolMountBroker": {
+                        "enabled": True,
+                        "socketDir": "/run/uvol/s",
+                        "stateDir": "/var/run/uvol",
+                    }
+                },
+                "the union-uvol-broker mount uvol-sockets (/run/uvol/s) is inside the mount "
+                "uvol-state (/var/run/uvol) only through the /var/run link to /run",
             ),
             # Its fixed mounts count too.
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc"}},
-                "the union-uvol-broker mount /etc/union is inside its Bidirectional mount",
+                "the union-uvol-broker mount config (/etc/union) is inside the Bidirectional mount",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc/union"}},
-                "the union-uvol-broker mount /etc/union is inside its Bidirectional mount",
+                "the union-uvol-broker mount config (/etc/union) is inside the Bidirectional mount",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev"}},
-                "the union-uvol-broker mount /dev/fuse is inside its Bidirectional mount",
+                "the union-uvol-broker mount dev-fuse (/dev/fuse) is inside the Bidirectional mount",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev/fuse"}},
-                "the union-uvol-broker mount /dev/fuse is inside its Bidirectional mount",
+                "the union-uvol-broker mount dev-fuse (/dev/fuse) is inside the Bidirectional mount",
             ),
             (
                 {
@@ -3379,18 +3394,52 @@ PROMTOOL_CASES = [
         ],
         [("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
     ),
-    # A node stops qualifying for the agent at 10m, and the DaemonSet deletes its pod.
-    # The node stays in the hour of nodes that had a pod, but the DaemonSet reports
-    # none unavailable.
+    # A node stops qualifying for the agent at 10m, and the DaemonSet deletes its pod,
+    # while a new GPU node starts every 4 minutes and its pod is not ready for the first
+    # 2, so the DaemonSet always reports a pod unavailable. The node leaves the 20m of
+    # nodes that had a pod before 30m pass.
     (
         [
-            *agent_daemonset("0x90", desired="1x10 0x80", current="1x10 0x80"),
+            *agent_daemonset("1x90"),
             *node_metrics("relabeled"),
             *agent_pod_metrics(
                 "removed", node="relabeled", present="1x10 stale", ready="1x10 stale"
             ),
+            *[
+                series
+                for k in range(23)
+                for spec in (
+                    node_metrics(
+                        f"gpu-{k}", created=240 * k, present=f"{gap(4 * k)}1x{90 - 4 * k}"
+                    ),
+                    agent_pod_metrics(
+                        f"agent-{k}",
+                        node=f"gpu-{k}",
+                        created=240 * k,
+                        present=f"{gap(4 * k)}1x{90 - 4 * k}",
+                        ready=f"{gap(4 * k)}0x2 1x{88 - 4 * k}",
+                    ),
+                )
+                for series in spec
+            ],
         ],
-        [("45m", UNAVAILABLE, [])],
+        [("35m", UNAVAILABLE, []), ("45m", UNAVAILABLE, []), ("85m", UNAVAILABLE, [])],
+    ),
+    # The watcher alone runs on GPU nodes only. One GPU node never gets a pod while a
+    # CPU node, which runs no agent, arrives every 8 minutes.
+    (
+        [
+            *agent_daemonset("1x90", current="0x90"),
+            *node_metrics("gpu"),
+            *[
+                series
+                for k in range(12)
+                for series in node_metrics(
+                    f"cpu-{k}", created=480 * k, present=f"{gap(8 * k)}1x{90 - 8 * k}"
+                )
+            ],
+        ],
+        [("25m", UNAVAILABLE, []), ("35m", UNAVAILABLE, [fired(daemonset="union-node-agent")])],
     ),
     # kube-state-metrics restarts at 30m: its series stop for 2 minutes and come back
     # from a new instance. The agent is down from 10m, and the timer does not restart.

@@ -20,20 +20,12 @@ Opt-in: disabled by default; enable per cluster with uvolMountBroker.enabled.
 */}}
 {{- if .Values.uvolMountBroker.enabled }}
 {{- include "uvolBroker.validateDirs" . }}
-{{- /* A mount nested in the Bidirectional kubelet mount propagates back to the host and doubles on every restart. The agent checks all its mounts in its own DaemonSet. */}}
-{{- $kubelet := clean .Values.uvolMountBroker.kubeletDir }}
-{{- $dirs := list "/etc/union" "/dev/fuse" .Values.uvolMountBroker.socketDir .Values.uvolMountBroker.stateDir }}
+{{- /* The container's mounts below, for the checks the agent also runs. */}}
+{{- $mounts := list (dict "name" "config" "mountPath" "/etc/union") (dict "name" "kubelet-dir" "mountPath" .Values.uvolMountBroker.kubeletDir "mountPropagation" "Bidirectional") (dict "name" "uvol-sockets" "mountPath" .Values.uvolMountBroker.socketDir) (dict "name" "uvol-state" "mountPath" .Values.uvolMountBroker.stateDir) (dict "name" "dev-fuse" "mountPath" "/dev/fuse") }}
 {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
-{{- $dirs = append $dirs .Values.uvolMountBroker.nodeCache.hostPath }}
+{{- $mounts = append $mounts (dict "name" "uvol-node-cache" "mountPath" .Values.uvolMountBroker.nodeCache.hostPath) }}
 {{- end }}
-{{- range $dirs }}
-{{- if include "dataplane.mountWithin" (dict "path" . "dir" $kubelet) }}
-{{- fail (printf "the union-uvol-broker mount %s is inside its Bidirectional mount of uvolMountBroker.kubeletDir (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." . $kubelet . $kubelet) }}
-{{- else if and (include "dataplane.mountWithin" (dict "path" $kubelet "dir" .)) (not (include "dataplane.pathWithin" (dict "path" $kubelet "dir" .))) }}
-{{- /* The runtime orders mounts by the paths as written, so it may mount the parent last and hide the kubelet mount. */}}
-{{- fail (printf "the union-uvol-broker mount of uvolMountBroker.kubeletDir (%s) is inside its mount %s only through the /var/run link to /run, so the runtime may mount %s last and hide it. Write both paths under /run, or both under /var/run." $kubelet . .) }}
-{{- end }}
-{{- end }}
+{{- include "dataplane.checkMounts" (dict "component" "union-uvol-broker" "mounts" $mounts) }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
