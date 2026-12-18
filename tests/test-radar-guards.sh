@@ -367,9 +367,10 @@ expect radarconfig "dailyDiagnoses: -1"
 must_render -f "$tmp/agent.yaml"
 expect radarconfig "dailyDiagnoses: 20"
 # Review 64 item 8: the runtime's agent section turns the agent on only with radar.agent, whose
-# guards (signing key, view-only app, app serving, model) then apply. Any spelling of enabled.
+# guards (signing key, view-only app, app serving, model) then apply. Another spelling of enabled is
+# refused.
 must_fail "radar.config.agent.enabled needs radar.agent.enabled" --set radar.enabled=true --set radar.config.agent.enabled=true
-must_fail "radar.config.agent.enabled needs radar.agent.enabled" --set radar.enabled=true --set radar.config.agent.Enabled=true \
+must_fail "the chart reads only this spelling" --set radar.enabled=true --set radar.config.agent.Enabled=true \
   --set radar.config.agent.url=http://example
 must_render --set radar.enabled=true --set radar.config.agent.enabled=false
 must_render -f "$tmp/agent.yaml" --set radar.config.agent.enabled=true
@@ -635,6 +636,42 @@ expect dataproxyradar 'developmentDomain: "acme-dev"'
 expect_not dataproxyradar '.Values.orgName'
 expect radarconfig "- 'acme'"
 
+# Review fix1: an explicit null development domain is the runtime's default, "development", for the
+# dataproxy and the agent too (not "<nil>").
+cat > "$tmp/devdomain-null.yaml" <<'YAML'
+radar:
+  config:
+    fix:
+      enabled: true
+      developmentDomain: null
+YAML
+must_render -f "$tmp/secure.yaml" --set zero_trust.enabled=true -f "$tmp/devdomain-null.yaml"
+expect dataproxyradar 'developmentDomain: "development"'
+expect_not dataproxyradar '<nil>'
+must_render -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" -f "$tmp/devdomain-null.yaml" \
+  -f "$tmp/secure.yaml"
+expect service 'value: "development"'
+expect_not service '<nil>'
+
+# Review fix1: radar.config switches are read once, after tpl, as the runtime reads them: a value
+# that renders "false" is off for the dataproxy and the guards too, and a value that is neither
+# true nor false fails.
+cat > "$tmp/fix-tpl.yaml" <<'YAML'
+radar:
+  config:
+    fix:
+      enabled: '{{ .Values.radar.storageDenyConfigured }}'
+YAML
+must_render -f "$tmp/secure.yaml" --set zero_trust.enabled=true -f "$tmp/fix-tpl.yaml"
+expect_not dataproxyradar 'orgs:'
+must_render -f "$tmp/secure.yaml" --set zero_trust.enabled=true -f "$tmp/fix-tpl.yaml" --set radar.storageDenyConfigured=true
+expect dataproxyradar 'orgs:'
+must_fail 'radar.config.fix.enabled is "maybe"; write true or false' -f "$tmp/secure.yaml" --set radar.config.fix.enabled=maybe
+must_render -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set-string radar.config.fix.writer.useRuntimeCredentials=false
+must_fail "dogfood org only" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set radar.fixWriter.secretName= \
+  --set-string radar.config.fix.writer.useRuntimeCredentials=true
+must_render --set radar.enabled=true --set-string radar.config.agent.enabled=false
+
 # Every key the chart reads in radar.config, in another case, fails: the runtime would read it and
 # the chart would not.
 for spelling in radar.config.fix.Orgs radar.config.fix.Writer.useRuntimeCredentials \
@@ -642,6 +679,12 @@ for spelling in radar.config.fix.Orgs radar.config.fix.Writer.useRuntimeCredenti
   radar.config.retention.Conversations radar.config.Detectors.cost.cloud \
   radar.config.detectors.Cost.cloud radar.config.detectors.cost.Cloud; do
   must_fail "the chart reads only this spelling" -f "$tmp/secure.yaml" --set "$spelling=x"
+done
+# The agent keys the chart writes (templates/radar/configmap.yaml): another case would reach the
+# runtime beside the chart's.
+for spelling in radar.config.agent.Timeout radar.config.agent.URL radar.config.agent.DailyDiagnoses \
+  radar.config.agent.ENABLED; do
+  must_fail "the chart reads only this spelling" -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" --set "$spelling=10s"
 done
 
 # Copilot, PR 643: the runtime's debug port has a Service in the union-services group, so the

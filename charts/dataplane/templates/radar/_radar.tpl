@@ -148,7 +148,7 @@ callerKeyPath: /etc/union/radar-caller/{{ $s.callerAuth.key }}
        turn them on too, and authz checks the domain the runtime writes in. The values as the
        runtime reads them, after tpl. */}}
 {{- $fix := include "radar.fix" . | fromYaml }}
-{{- if dig "enabled" false $fix }}
+{{- if include "radar.fixEnabled" . }}
 fix:
   enabled: true
   orgs: {{ dig "orgs" list $fix | toJson }}
@@ -172,19 +172,49 @@ default) and the zero-trust dataproxy as dataproxy.radar.fix.developmentDomain, 
 dataproxy's authz use the domain the runtime writes in.
 */}}
 {{- define "radar.devDomain" -}}
-{{- dig "developmentDomain" "" (include "radar.fix" . | fromYaml) | toString | trim | default "development" -}}
+{{- dig "developmentDomain" "" (include "radar.fix" . | fromYaml) | default "" | toString | trim | default "development" -}}
+{{- end -}}
+
+{{/*
+"true" when a radar.config switch is on as the runtime reads it: the value after tpl, as
+strconv.ParseBool reads it (true, t, 1; false, f, 0, empty or null are off). Anything else fails the
+render, so the chart, the dataproxy and the runtime cannot disagree. Takes (list <value> <root>
+<path for the message>).
+*/}}
+{{- define "radar.isTrue" -}}
+{{- $v := index . 0 }}
+{{- $s := "" }}
+{{- if not (kindIs "invalid" $v) }}{{ $s = tpl (toString $v) (index . 1) | trim | lower }}{{ end }}
+{{- if has $s (list "true" "t" "1") -}}
+true
+{{- else if not (has $s (list "" "false" "f" "0")) }}
+{{- fail (printf "radar: %s is %q; write true or false" (index . 2) $s) }}
+{{- end }}
+{{- end -}}
+
+{{/*
+"true" when radar.config.fix.enabled turns fixes on (radar.isTrue). The guards, the dataproxy and
+radar.writes all read it here.
+*/}}
+{{- define "radar.fixEnabled" -}}
+{{- $fix := dig "fix" dict (.Values.radar.config | default dict) }}
+{{- if kindIs "map" $fix }}
+{{- include "radar.isTrue" (list (get $fix "enabled") . "radar.config.fix.enabled") }}
+{{- end }}
 {{- end -}}
 
 {{/*
 Fails the render when radar.config spells a key the chart reads in another case. The runtime's
 config loader matches keys case-insensitively, so Fix.Enabled or fix.Orgs would reach the runtime
-while the guards, the dataproxy and the agent, which read the exact key, saw nothing. Each row is a
-path in radar.config and the keys the chart reads there.
+while the guards, the dataproxy and the agent, which read the exact key, saw nothing, and
+agent.Timeout would reach it beside the timeout the chart writes. Each row is a path in radar.config
+and the keys the chart reads or writes there (the agent's: templates/radar/configmap.yaml).
 */}}
 {{- define "radar.configSpelling" -}}
 {{- $config := .Values.radar.config | default dict }}
 {{- $rows := list
-      (list "" (list "fix" "git" "jobs" "agent" "retention" "detectors"))
+      (list "" (list "fix" "jobs" "agent" "retention" "detectors"))
+      (list "agent" (list "enabled" "url" "dailyDiagnoses" "timeout"))
       (list "fix" (list "enabled" "orgs" "developmentDomain" "writer"))
       (list "fix.writer" (list "useRuntimeCredentials"))
       (list "retention" (list "conversations"))
@@ -243,7 +273,7 @@ turn writes on around them.
 */}}
 {{- define "radar.writes" -}}
 {{- $config := .Values.radar.config | default dict -}}
-{{- if or (dig "fix" "enabled" false $config) (include "radar.jobs" .) -}}
+{{- if or (include "radar.fixEnabled" .) (include "radar.jobs" .) -}}
 true
 {{- end -}}
 {{- end -}}
@@ -383,13 +413,13 @@ for (unionai/cloud radar/README.md, Security).
 {{- fail "radar: fixes and jobs need radar.serviceAccount.create, so Radar does not run as the operator" }}
 {{- end }}
 {{- $fix := dig "fix" dict $config }}
-{{- $runtimeCredentials := dig "writer" "useRuntimeCredentials" false $fix }}
+{{- $runtimeCredentials := include "radar.isTrue" (list (dig "writer" "useRuntimeCredentials" false $fix) . "radar.config.fix.writer.useRuntimeCredentials") }}
 {{- /* The runtime refuses useRuntimeCredentials outside Union's own org (radar/config/fix.go), so
        the chart does not take it in place of the writer anywhere else. */}}
 {{- if and $runtimeCredentials (ne (include "radar.org" .) "dogfood") }}
 {{- fail "radar: radar.config.fix.writer.useRuntimeCredentials is for the dogfood org only; set radar.fixWriter.secretName" }}
 {{- end }}
-{{- if and (dig "enabled" false $fix) (not .Values.radar.fixWriter.secretName) (not $runtimeCredentials) }}
+{{- if and (include "radar.fixEnabled" .) (not .Values.radar.fixWriter.secretName) (not $runtimeCredentials) }}
 {{- fail "radar: fixes need radar.fixWriter.secretName, the development-only writer app (provisionctl create radarfixwriter)" }}
 {{- end }}
 {{- if not (include "radar.proxyNetworkPolicy.rendered" .) }}

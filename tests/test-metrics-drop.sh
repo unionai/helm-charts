@@ -191,6 +191,11 @@ notes "emptied override, own queue without the drop" "prometheus.server.remoteWr
   --set "$kps" --set-json "prometheus.server.remoteWrite=[$own]"
 notes "emptied override, own queue with the drop" none --set "$kps" --set-json "prometheus.server.remoteWrite=[$own_dropped]"
 notes "emptied override, no queues" none --set "$kps"
+# kube-prometheus-stack appends additionalRemoteWrite to remoteWrite: checked the same way.
+notes "kube-prometheus-stack additionalRemoteWrite without the drop" "monitoring.prometheus.prometheusSpec.additionalRemoteWrite[0] https://kp.example/push" \
+  --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.additionalRemoteWrite=[$kp_own]"
+notes "kube-prometheus-stack additionalRemoteWrite with the drop" none \
+  --set monitoring.enabled=true --set-json "monitoring.prometheus.prometheusSpec.additionalRemoteWrite=[$kp_dropped]"
 # The drop counts only as the first rule: a rule before it may rename __name__, and then the drop no
 # longer matches Radar's series, so such a queue is still named (Copilot, PR 643).
 rename_kp='{"sourceLabels":["__name__"],"regex":"(.*)","targetLabel":"__name__","replacement":"x_${1}","action":"replace"}'

@@ -1,13 +1,11 @@
 {{- if .Values.radar.enabled }}
 {{- /* The runtime's agent section turns the agent on and names its URL, so it comes only with
-       radar.agent, whose guards (signing key, view-only app, app serving, model) then apply. Any
-       spelling of enabled: the runtime's loader matches keys case-insensitively. */}}
+       radar.agent, whose guards (signing key, view-only app, app serving, model) then apply. Other
+       spellings of enabled are refused by radar.configSpelling. */}}
 {{- $agentConfig := get (.Values.radar.config | default dict) "agent" }}
 {{- if and (kindIs "map" $agentConfig) (not .Values.radar.agent.enabled) }}
-{{- range $k, $v := $agentConfig }}
-{{- if and (eq (lower $k) "enabled") $v }}
+{{- if include "radar.isTrue" (list (get $agentConfig "enabled") $ "radar.config.agent.enabled") }}
 {{- fail "radar: radar.config.agent.enabled needs radar.agent.enabled: the agent is set up with radar.agent, so its guards apply. Remove radar.config.agent.enabled or turn on radar.agent" }}
-{{- end }}
 {{- end }}
 {{- end }}
 apiVersion: v1
