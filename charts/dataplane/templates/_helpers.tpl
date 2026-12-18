@@ -632,35 +632,54 @@ use dataplane.pathWithin, since the host may not have the link.
 {{- end -}}
 
 {{- /*
-Fails when two of a container's mounts (.mounts: name, mountPath, mountPropagation) use
-one path, or one is nested in another in a way the runtime cannot honor. .component
-names the pod in the messages. A mount nested in a Bidirectional mount propagates back
-to the host and doubles on every container start. The runtime mounts a parent before its
-child by the paths as written, which it cannot do for a nesting that only the /var/run
-link to /run makes, so the parent may be mounted last and hide the child.
+Checks of a container's mounts (.mounts: name, mountPath, mountPropagation, and key, the
+values key that sets the path, where there is one). .component names the pod in the
+messages. The paths check fails when two mounts use one path.
 */}}
-{{- define "dataplane.checkMounts" -}}
+{{- define "dataplane.checkMountPaths" -}}
 {{- $component := .component -}}
 {{- $paths := dict -}}
 {{- range .mounts -}}
 {{- $path := include "dataplane.runPath" .mountPath -}}
 {{- if hasKey $paths $path -}}
-{{- fail (printf "the %s mounts %s and %s both use %s (/var/run links to /run in most images). Kubernetes refuses a container with two mounts at one path: give them different paths." $component (get $paths $path) .name $path) -}}
+{{- $first := get $paths $path -}}
+{{- $alias := ne (clean $first.mountPath) (clean .mountPath) -}}
+{{- fail (printf "the %s mounts %s and %s both use %s%s. Kubernetes refuses a container with two mounts at one path: give them different paths." $component (include "dataplane.mountLabel" $first) (include "dataplane.mountLabel" .) (ternary $path (clean .mountPath) $alias) (ternary " (/var/run links to /run in most images)" "" $alias)) -}}
 {{- end -}}
-{{- $_ := set $paths $path .name -}}
+{{- $_ := set $paths $path . -}}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+The nesting check fails for a mount nested in a Bidirectional mount, which propagates
+back to the host and doubles on every container start. It also fails for a nesting that
+only the /var/run link to /run makes: the runtime mounts a parent before its child by
+the paths as written, so the parent may be mounted last and hide the child.
+*/}}
+{{- define "dataplane.checkMountNesting" -}}
+{{- $component := .component -}}
 {{- range $outer := .mounts -}}
 {{- range $inner := $.mounts -}}
 {{- $self := and (eq $inner.name $outer.name) (eq (clean $inner.mountPath) (clean $outer.mountPath)) -}}
 {{- if and (not $self) (include "dataplane.mountWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) -}}
+{{- $in := include "dataplane.mountDescription" $inner -}}
+{{- $out := include "dataplane.mountDescription" $outer -}}
 {{- if eq ($outer.mountPropagation | default "") "Bidirectional" -}}
-{{- fail (printf "the %s mount %s (%s) is inside the Bidirectional mount %s (%s). A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $component $inner.name $inner.mountPath $outer.name $outer.mountPath $inner.mountPath $outer.mountPath) -}}
+{{- fail (printf "the %s mount %s is inside the Bidirectional mount %s. A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $component $in $out $inner.mountPath $outer.mountPath) -}}
 {{- else if not (include "dataplane.pathWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) -}}
-{{- fail (printf "the %s mount %s (%s) is inside the mount %s (%s) only through the /var/run link to /run, so the runtime may mount %s last and hide %s. Write both paths under /run, or both under /var/run." $component $inner.name $inner.mountPath $outer.name $outer.mountPath $outer.name $inner.name) -}}
+{{- fail (printf "the %s mount %s is inside the mount %s only through the /var/run link to /run, so the runtime may mount %s last and hide %s. Write both paths under /run, or both under /var/run." $component $in $out $outer.name $inner.name) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "dataplane.mountLabel" -}}
+{{- .name }}{{ with .key }} ({{ . }}){{ end -}}
+{{- end -}}
+
+{{- define "dataplane.mountDescription" -}}
+{{- .name }} ({{ with .key }}{{ . }}, {{ end }}{{ .mountPath }})
 {{- end -}}
 
 {{- /*

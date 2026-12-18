@@ -1299,8 +1299,9 @@ class NodeAgentTest(unittest.TestCase):
             # The standalone broker has the same host directories.
             (
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/var/lib/kubelet/uvol"}},
-                "the union-uvol-broker mount uvol-state (/var/lib/kubelet/uvol) is inside the "
-                "Bidirectional mount kubelet-dir",
+                "the union-uvol-broker mount uvol-state (uvolMountBroker.stateDir, "
+                "/var/lib/kubelet/uvol) is inside the Bidirectional mount kubelet-dir "
+                "(uvolMountBroker.kubeletDir, /var/lib/kubelet)",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "stateDir": "/"}},
@@ -1315,8 +1316,8 @@ class NodeAgentTest(unittest.TestCase):
                         "stateDir": "/var/run/kubelet/uvol",
                     }
                 },
-                "the union-uvol-broker mount uvol-state (/var/run/kubelet/uvol) is inside the "
-                "Bidirectional mount kubelet-dir",
+                "the union-uvol-broker mount uvol-state (uvolMountBroker.stateDir, "
+                "/var/run/kubelet/uvol) is inside the Bidirectional mount kubelet-dir",
             ),
             (
                 {
@@ -1326,8 +1327,8 @@ class NodeAgentTest(unittest.TestCase):
                         "socketDir": "/run/kubelet/uvol",
                     }
                 },
-                "the union-uvol-broker mount uvol-sockets (/run/kubelet/uvol) is inside the "
-                "Bidirectional mount kubelet-dir",
+                "the union-uvol-broker mount uvol-sockets (uvolMountBroker.socketDir, "
+                "/run/kubelet/uvol) is inside the Bidirectional mount kubelet-dir",
             ),
             (
                 {
@@ -1337,8 +1338,9 @@ class NodeAgentTest(unittest.TestCase):
                         "socketDir": "/var/run/kubelet",
                     }
                 },
-                "the union-uvol-broker mount kubelet-dir (/run/kubelet/x) is inside the mount "
-                "uvol-sockets (/var/run/kubelet) only through the /var/run link to /run",
+                "the union-uvol-broker mount kubelet-dir (uvolMountBroker.kubeletDir, "
+                "/run/kubelet/x) is inside the mount uvol-sockets (uvolMountBroker.socketDir, "
+                "/var/run/kubelet) only through the /var/run link to /run",
             ),
             # The same holds between its other host directories.
             (
@@ -1349,17 +1351,20 @@ class NodeAgentTest(unittest.TestCase):
                         "stateDir": "/var/run/uvol",
                     }
                 },
-                "the union-uvol-broker mount uvol-sockets (/run/uvol/s) is inside the mount "
-                "uvol-state (/var/run/uvol) only through the /var/run link to /run",
+                "the union-uvol-broker mount uvol-sockets (uvolMountBroker.socketDir, "
+                "/run/uvol/s) is inside the mount uvol-state (uvolMountBroker.stateDir, "
+                "/var/run/uvol) only through the /var/run link to /run",
             ),
             # Its fixed mounts count too.
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc"}},
-                "the union-uvol-broker mount config (/etc/union) is inside the Bidirectional mount",
+                "the union-uvol-broker mount config (/etc/union) is inside the Bidirectional "
+                "mount kubelet-dir (uvolMountBroker.kubeletDir, /etc)",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/etc/union"}},
-                "the union-uvol-broker mounts config and kubelet-dir both use /etc/union",
+                "the union-uvol-broker mounts config and kubelet-dir "
+                "(uvolMountBroker.kubeletDir) both use /etc/union. Kubernetes",
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev"}},
@@ -1367,7 +1372,8 @@ class NodeAgentTest(unittest.TestCase):
             ),
             (
                 {"uvolMountBroker": {"enabled": True, "kubeletDir": "/dev/fuse"}},
-                "the union-uvol-broker mounts kubelet-dir and dev-fuse both use /dev/fuse",
+                "the union-uvol-broker mounts kubelet-dir (uvolMountBroker.kubeletDir) and "
+                "dev-fuse both use /dev/fuse. Kubernetes",
             ),
             (
                 {
@@ -1715,7 +1721,23 @@ class NodeAgentTest(unittest.TestCase):
                         ],
                     },
                 ),
-                "the union-node-agent mounts a and b both use /run/x",
+                "the union-node-agent mounts a and b both use /run/x (/var/run links to /run",
+            ),
+            # A mount that breaks the token check and the nesting check reports the token.
+            (
+                agent(
+                    "readiness",
+                    "broker",
+                    uvolMountBroker={"enabled": False, "kubeletDir": "/var/run/secrets/x"},
+                    nodeobserver={
+                        "additionalVolumes": [{"name": "a", "hostPath": {"path": "/opt/a"}}],
+                        "additionalVolumeMounts": [
+                            {"name": "a", "mountPath": "/run/secrets", "readOnly": True}
+                        ],
+                    },
+                ),
+                "the union-node-agent mount a (/run/secrets) is read-only and holds the service "
+                "account token path",
             ),
             # A parent through the link may be mounted last and hide the kubelet mount.
             (

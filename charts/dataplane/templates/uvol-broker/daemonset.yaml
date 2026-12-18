@@ -21,11 +21,12 @@ Opt-in: disabled by default; enable per cluster with uvolMountBroker.enabled.
 {{- if .Values.uvolMountBroker.enabled }}
 {{- include "uvolBroker.validateDirs" . }}
 {{- /* The container's mounts below, for the checks the agent also runs. */}}
-{{- $mounts := list (dict "name" "config" "mountPath" "/etc/union") (dict "name" "kubelet-dir" "mountPath" .Values.uvolMountBroker.kubeletDir "mountPropagation" "Bidirectional") (dict "name" "uvol-sockets" "mountPath" .Values.uvolMountBroker.socketDir) (dict "name" "uvol-state" "mountPath" .Values.uvolMountBroker.stateDir) (dict "name" "dev-fuse" "mountPath" "/dev/fuse") }}
+{{- $mounts := list (dict "name" "config" "mountPath" "/etc/union") (dict "name" "kubelet-dir" "key" "uvolMountBroker.kubeletDir" "mountPath" .Values.uvolMountBroker.kubeletDir "mountPropagation" "Bidirectional") (dict "name" "uvol-sockets" "key" "uvolMountBroker.socketDir" "mountPath" .Values.uvolMountBroker.socketDir) (dict "name" "uvol-state" "key" "uvolMountBroker.stateDir" "mountPath" .Values.uvolMountBroker.stateDir) (dict "name" "dev-fuse" "mountPath" "/dev/fuse") }}
 {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
-{{- $mounts = append $mounts (dict "name" "uvol-node-cache" "mountPath" .Values.uvolMountBroker.nodeCache.hostPath) }}
+{{- $mounts = append $mounts (dict "name" "uvol-node-cache" "key" "uvolMountBroker.nodeCache.hostPath" "mountPath" .Values.uvolMountBroker.nodeCache.hostPath) }}
 {{- end }}
-{{- include "dataplane.checkMounts" (dict "component" "union-uvol-broker" "mounts" $mounts) }}
+{{- include "dataplane.checkMountPaths" (dict "component" "union-uvol-broker" "mounts" $mounts) }}
+{{- include "dataplane.checkMountNesting" (dict "component" "union-uvol-broker" "mounts" $mounts) }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet

@@ -78,9 +78,9 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   these to `prometheus.extraScrapeConfigs`, so `helm upgrade --reuse-values` keeps
   them. With `monitoring.alerting.enabled`, four alerts are added: a recent critical
   fault, a fault unresolved for 1h, a node held in quarantine for 1h and a node without
-  a ready agent pod for 30m. The last one alerts once per node, so an agent outage on
-  the whole fleet gives one alert per node. With `monitoring.dashboards.enabled`, a GPU
-  faults dashboard is added.
+  a ready agent pod for 30m. The last one alerts once per node for most causes, so an
+  agent outage on the whole fleet gives one alert per node. With
+  `monitoring.dashboards.enabled`, a GPU faults dashboard is added.
 - Turn on the watcher and quarantine in one release per cluster only, in the same
   release (README, "GPU fault handling").
 
