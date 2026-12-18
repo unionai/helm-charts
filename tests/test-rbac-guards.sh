@@ -2315,10 +2315,10 @@ expect-refusal "a cluster without the ValidatingAdmissionPolicy API is refused, 
   "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy" \
   --set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
 expect-render "a null restrictNodeWrites means the default, true" \
-  "${GFW[@]}" --set gpuFaultWatcher.restrictNodeWrites=null
+  "${GFW[@]}" --set unionNodeAgent.restrictNodeWrites=null
 expect-refusal "restrictNodeWrites: false is refused, since the policies hold the node writes" \
-  "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace" \
-  "${GFW[@]}" --set gpuFaultWatcher.restrictNodeWrites=false
+  "unionNodeAgent.restrictNodeWrites: false is not allowed with singleNamespace" \
+  "${GFW[@]}" --set unionNodeAgent.restrictNodeWrites=false
 expect-refusal "disableClusterPermissions still refuses the watcher" \
   "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions" \
   "${GFW[@]}" --set config.operator.disableClusterPermissions=true
@@ -2526,7 +2526,8 @@ union-node-bootstrap-cluster-write unpinned-write core nodes update
 # GPUXidCritical write, and its pod informer lists the pods on its node at cluster scope
 # (gpufaultwatcher/pkg/emit/condition.go and pkg/attrib/podlocator.go in unionai/cloud).
 # RBAC cannot pin the status patch to its own node. The render refuses singleNamespace
-# with restrictNodeWrites false, so the own-node admission policy holds the patch.
+# with unionNodeAgent.restrictNodeWrites false, so the own-node admission policy holds
+# the patch.
 union-node-agent-cluster-read read core nodes get
 union-node-agent-cluster-read read core pods list,watch
 union-node-agent-cluster-write unpinned-write core nodes/status patch

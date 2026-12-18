@@ -536,7 +536,7 @@ gets `create` on events through the Role `<namespace>-node-agent-node-events` in
 `singleNamespace` it gets no grant in `default`, and the event is only logged.
 
 Readiness updates its node to remove the startup taint. RBAC cannot hold that update
-to one node, so with `gpuFaultWatcher.restrictNodeWrites` (default true) the chart
+to one node, so with `unionNodeAgent.restrictNodeWrites` (default true) the chart
 installs the own-node admission policies for the agent (see
 [GPU fault handling](#gpu-fault-handling)). They need Kubernetes 1.30 and later and a
 cluster that serves ValidatingAdmissionPolicy. On an older cluster, or one without the
@@ -681,9 +681,8 @@ policies refuse an agent whose service account token names no node. Pod-bound to
 name it from Kubernetes 1.30 (ServiceAccountTokenPodNodeInfo). On a cluster with that
 feature turned off, the policies also refuse the readiness update that removes the
 startup taint, so new nodes keep that taint and get no work. There, set
-`gpuFaultWatcher.restrictNodeWrites: false`, which also leaves the policies out. The
-key holds readiness too, although its name is from the watcher. The policies render
-only when the cluster serves `admissionregistration.k8s.io/v1`
+`unionNodeAgent.restrictNodeWrites: false`, which also leaves the policies out. The
+policies render only when the cluster serves `admissionregistration.k8s.io/v1`
 ValidatingAdmissionPolicy, so an offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy` along with
 `--kube-version` to include them.
@@ -716,7 +715,7 @@ node event. Older releases ignore the variable, so the API server refuses the no
 event and `union_gpufaultwatcher_events_dropped_total` goes up. A critical fault still
 sets `GPUXidCritical`.
 
-In this mode the render fails with `gpuFaultWatcher.restrictNodeWrites: false`, and on a
+In this mode the render fails with `unionNodeAgent.restrictNodeWrites: false`, and on a
 cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
 because the admission policies hold the node status and event writes to the node of the
 watcher. An offline `helm template` needs

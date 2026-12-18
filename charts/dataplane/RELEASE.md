@@ -36,6 +36,13 @@
   start.
 - With the watcher, the readiness probe reads the watcher's `/readyz`, so a watcher
   whose pod informer never syncs keeps the pod not ready, also next to the broker.
+- On Kubernetes 1.30 and later, admission policies hold the node writes of readiness
+  and the watcher to their own node (`unionNodeAgent.restrictNodeWrites`, default
+  true). On a cluster whose service account tokens name no node
+  (ServiceAccountTokenPodNodeInfo off), set it false, or new nodes keep their startup
+  taint.
+- Readiness without the watcher records its node events through the Role
+  `<namespace>-node-agent-node-events` in `default`, not a cluster-wide grant.
 
 ### GPU fault detection and quarantine (opt-in)
 
@@ -46,13 +53,14 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   With the watcher alone, the agent runs only on NVIDIA GPU nodes. It reads Xid and
   SXid faults from the kernel log, sets the `GPUXidCritical` condition of the node and
   records warning events on the pods that use the faulting GPU. On Kubernetes 1.30 and later, admission policies hold its
-  writes to its own node (`gpuFaultWatcher.restrictNodeWrites`, default true).
+  writes to its own node (`unionNodeAgent.restrictNodeWrites`, default true).
 - `config.gpuQuarantine.enabled: true` turns on the quarantine controller in the
   operator. After a critical fault it taints and cordons the node until the
   `union.ai/gpu-quarantine-release` annotation releases it. `dryRun` is true by
   default, so the controller only reports. Quarantine needs `singleNamespace: false`,
   `commonServiceAccount.enabled: false`, an operator service account that no other
-  chart workload uses, and operator 2026.12.3 or later. Before you turn quarantine
+  chart workload uses, and operator 2026.12.3 or later. Its events on nodes are
+  granted by the Role `<namespace>-operator-node-events` in `default`. Before you turn quarantine
   off, release the quarantined nodes (README, "Turning quarantine off").
 - With `monitoring.serviceMonitors.enabled`, the watcher is scraped. With
   `monitoring.alerting.enabled`, four alerts are added: a recent critical fault, a
@@ -74,7 +82,7 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   node event. Older releases ignore the variable, so the API server refuses the node
   event and `union_gpufaultwatcher_events_dropped_total` goes up. A critical fault
   still sets `GPUXidCritical`.
-- With `singleNamespace`, the render fails with `gpuFaultWatcher.restrictNodeWrites:
+- With `singleNamespace`, the render fails with `unionNodeAgent.restrictNodeWrites:
   false` and on a cluster that does not serve ValidatingAdmissionPolicy, because the
   own-node admission policies hold the node status and event writes to the node of the
   watcher.

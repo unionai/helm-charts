@@ -2348,6 +2348,16 @@ unionNodeAgent:
   podAnnotations: {}
   # -- Annotations on the agent's ServiceAccount.
   serviceAccountAnnotations: {}
+  # -- On Kubernetes 1.30 and later, install ValidatingAdmissionPolicies that let each
+  # Union node agent write its own node and its status only, and record only events
+  # reported from that node. They hold the watcher and readiness. RBAC alone lets an
+  # agent token rewrite any node. An agent whose token names no node is
+  # refused, so set this false on a cluster with ServiceAccountTokenPodNodeInfo turned
+  # off: there readiness cannot remove its startup taint. Only a YAML boolean false
+  # turns the policies off: a missing or null value means true, and a string fails.
+  # With the watcher and singleNamespace the render fails when this is false, and on
+  # a cluster that does not serve the ValidatingAdmissionPolicy API.
+  restrictNodeWrites: true
   # -- Must cover every node a volume-using task pod can land on when the broker runs
   # here: task pods carry no matching selector of their own. Empty means every node.
   # Not used when gpuFaultWatcher is the only component.
@@ -2377,8 +2387,8 @@ unionNodeAgent:
 # writes the status of its node, so the render fails with
 # config.operator.disableClusterPermissions. With singleNamespace it gets only those
 # narrow grants and events in the release namespace, records no events on nodes, and
-# needs restrictNodeWrites and a cluster that serves ValidatingAdmissionPolicy. See
-# "GPU fault handling" in the chart README.
+# needs unionNodeAgent.restrictNodeWrites and a cluster that serves
+# ValidatingAdmissionPolicy. See "GPU fault handling" in the chart README.
 gpuFaultWatcher:
   # -- Port serving /metrics, /healthz and /readyz.
   metricsPort: 9096
@@ -2402,16 +2412,6 @@ gpuFaultWatcher:
     # once room frees up. A PriorityClass value cannot change, so changing this after
     # install fails the upgrade until the class is deleted.
     value: 1000000
-  # -- On Kubernetes 1.30 and later, install ValidatingAdmissionPolicies that let each
-  # Union node agent write its own node and its status only, and record only events
-  # reported from that node. They hold the watcher and the readiness component. RBAC
-  # alone lets an agent token rewrite any node. An agent whose token names no node is
-  # refused, so set this false on a cluster with ServiceAccountTokenPodNodeInfo turned
-  # off: there readiness cannot remove its startup taint. Only a YAML boolean false
-  # turns the policies off: a missing or null value means true, and a string fails.
-  # With the watcher and singleNamespace the render fails when this is false, and on
-  # a cluster that does not serve the ValidatingAdmissionPolicy API.
-  restrictNodeWrites: true
   # -- Additional pod annotations when the watcher is the only component of the agent.
   podAnnotations: {}
   # -- Used when the watcher is the only component of the agent. Requests are explicit

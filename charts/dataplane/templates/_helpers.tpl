@@ -497,9 +497,9 @@ These are cluster-scoped grants, so the render fails with disableClusterPermissi
 set in config.operator or in config.configOverrides.operator.
 In singleNamespace mode (low_privilege is the older name) the watcher gets only the
 narrow grants that nodeagent/serviceaccount.yaml declares. The render then also
-fails with restrictNodeWrites false, because the admission policies are what hold the
-node status and event writes to the node of the watcher. For the same reason it fails
-on a cluster that does not serve ValidatingAdmissionPolicy.
+fails with unionNodeAgent.restrictNodeWrites false, because the admission policies are
+what hold the node status and event writes to the node of the watcher. For the same
+reason it fails on a cluster that does not serve ValidatingAdmissionPolicy.
 The switches must be YAML booleans, since a quoted "false" is truthy. A missing
 unionNodeAgent map, as after helm upgrade --reuse-values from an older chart, reads as
 off.
@@ -509,8 +509,8 @@ off.
 {{- if include "gpu.clusterPermissionsDisabled" . -}}
 {{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
 {{- end -}}
-{{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.restrictNodeWrites" .)) -}}
-{{- fail "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace. In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node. Leave restrictNodeWrites true, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
+{{- if and (include "singleNamespace" .) (not (include "nodeAgent.restrictNodeWrites" .)) -}}
+{{- fail "unionNodeAgent.restrictNodeWrites: false is not allowed with singleNamespace. In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node. Leave restrictNodeWrites true, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
 {{- end -}}
 {{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.admissionPolicyAPI" .)) -}}
 {{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30 and later). In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node, and RBAC alone cannot do that. Use a cluster that serves the API, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false. An offline helm template needs --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
@@ -520,16 +520,16 @@ true
 {{- end -}}
 
 {{/*
-"true" unless gpuFaultWatcher.restrictNodeWrites is false. A missing value (as after
+"true" unless unionNodeAgent.restrictNodeWrites is false. A missing value (as after
 helm upgrade --reuse-values) or null means the default, true. Only a YAML boolean false
 turns the admission policies off. A quoted "false" is truthy, so a string fails.
 */}}
-{{- define "gpuFaultWatcher.restrictNodeWrites" -}}
-{{- $restrict := (.Values.gpuFaultWatcher | default dict).restrictNodeWrites -}}
+{{- define "nodeAgent.restrictNodeWrites" -}}
+{{- $restrict := (.Values.unionNodeAgent | default dict).restrictNodeWrites -}}
 {{- if kindIs "invalid" $restrict -}}
 true
 {{- else if not (kindIs "bool" $restrict) -}}
-{{- fail (printf "gpuFaultWatcher.restrictNodeWrites must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than guess whether to install the admission policies." (toString $restrict)) -}}
+{{- fail (printf "unionNodeAgent.restrictNodeWrites must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than guess whether to install the admission policies." (toString $restrict)) -}}
 {{- else if $restrict -}}
 true
 {{- end -}}
@@ -546,14 +546,14 @@ true
 
 {{/*
 "true" when the chart may install the own-node admission policies of the Union node
-agent: with restrictNodeWrites, on a cluster that serves the API. The policies render
-only when a component of the agent calls the API. Outside singleNamespace mode the
+agent: with unionNodeAgent.restrictNodeWrites, on a cluster that serves the API. The
+policies render only when a component of the agent calls the API. Outside singleNamespace mode the
 Kubernetes version must also be 1.30 or later. In singleNamespace mode the API alone
 decides, since a cluster that serves the v1 API runs 1.30 or later, and the watcher
 fails the render without it.
 */}}
 {{- define "gpuFaultWatcher.admissionPolicies" -}}
-{{- if and (include "gpuFaultWatcher.restrictNodeWrites" .) (include "gpuFaultWatcher.admissionPolicyAPI" .) -}}
+{{- if and (include "nodeAgent.restrictNodeWrites" .) (include "gpuFaultWatcher.admissionPolicyAPI" .) -}}
 {{- if or (include "singleNamespace" .) (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) -}}
 true
 {{- end -}}

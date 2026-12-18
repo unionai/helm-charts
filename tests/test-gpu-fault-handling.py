@@ -687,7 +687,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
 
     def test_admission_policies_hold_the_watcher_to_its_own_node_from_kubernetes_1_30(self):
         names = OWN_NODE_POLICIES
-        opted_out = {**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": False}}
+        opted_out = {"unionNodeAgent": {**AGENT, "restrictNodeWrites": False}}
         for docs in (
             render(WATCHER, "1.29.0"),
             render(WATCHER, "1.30.0", admission_policy_api=False),
@@ -746,6 +746,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
         # Readiness updates its node and records events on it, so it gets the policies
         # without the watcher.
         readiness = agent("readiness")
+        opted_out = agent("readiness")
+        opted_out["unionNodeAgent"]["restrictNodeWrites"] = False
         docs = render(readiness, "1.30.0")
         for name in OWN_NODE_POLICIES:
             with self.subTest(name=name):
@@ -758,7 +760,7 @@ class GpuFaultWatcherTest(unittest.TestCase):
                     [
                         {
                             "name": "node-agent-service-account",
-                            "expression": 'request.userInfo.username == '
+                            "expression": "request.userInfo.username == "
                             '"system:serviceaccount:union:union-node-agent"',
                         }
                     ],
@@ -772,13 +774,15 @@ class GpuFaultWatcherTest(unittest.TestCase):
         self.assertEqual(
             events["matchConstraints"]["resourceRules"][0]["operations"], ["CREATE", "UPDATE"]
         )
-        self.assertIn('variables.host in ["", variables.node]', events["validations"][0]["expression"])
+        self.assertIn(
+            'variables.host in ["", variables.node]', events["validations"][0]["expression"]
+        )
         # The policies are left out where they cannot render or are turned off, and the
         # render does not fail, also with singleNamespace.
         for label, values, kube_version, api in (
             ("no API", readiness, "1.30.0", False),
             ("Kubernetes 1.29", readiness, "1.29.0", True),
-            ("opted out", {**readiness, "gpuFaultWatcher": {"restrictNodeWrites": False}}, "1.30.0", True),
+            ("opted out", opted_out, "1.30.0", True),
             ("singleNamespace, no API", agent("readiness", singleNamespace=True), "1.30.0", False),
             ("broker alone", agent("broker"), "1.30.0", True),
         ):
@@ -804,8 +808,8 @@ class GpuFaultWatcherTest(unittest.TestCase):
             self.assertEqual(text.count("  restrictNodeWrites: true\n"), 1)
             defaults.write_text(text.replace("  restrictNodeWrites: true\n", ""))
             missing = render(WATCHER, "1.30.0", chart=chart)
-        null = render({**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": None}}, "1.30.0")
-        opted_out = render({**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": False}}, "1.30.0")
+        null = render({"unionNodeAgent": {**AGENT, "restrictNodeWrites": None}}, "1.30.0")
+        opted_out = render({"unionNodeAgent": {**AGENT, "restrictNodeWrites": False}}, "1.30.0")
         for name in names:
             with self.subTest(name=name):
                 for docs in (missing, null):
@@ -817,9 +821,9 @@ class GpuFaultWatcherTest(unittest.TestCase):
         # A quoted "false" is truthy, so it would keep the policies it means to remove.
         for value in ("false", "true"):
             with self.subTest(value=value):
-                values = {**WATCHER, "gpuFaultWatcher": {"restrictNodeWrites": value}}
+                values = {"unionNodeAgent": {**AGENT, "restrictNodeWrites": value}}
                 stderr = render(values, "1.30.0", success=False)
-                self.assertIn("gpuFaultWatcher.restrictNodeWrites must be a YAML boolean", stderr)
+                self.assertIn("unionNodeAgent.restrictNodeWrites must be a YAML boolean", stderr)
 
 
 class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
@@ -923,17 +927,13 @@ class GpuFaultWatcherSingleNamespaceTest(unittest.TestCase):
         )
 
     def test_restrict_node_writes_false_fails(self):
-        values = {
-            "singleNamespace": True,
-            **WATCHER,
-            "gpuFaultWatcher": {"restrictNodeWrites": False},
-        }
+        values = {"singleNamespace": True, "unionNodeAgent": {**AGENT, "restrictNodeWrites": False}}
         stderr = render(values, success=False)
         self.assertIn(
-            "gpuFaultWatcher.restrictNodeWrites: false is not allowed with singleNamespace", stderr
+            "unionNodeAgent.restrictNodeWrites: false is not allowed with singleNamespace", stderr
         )
         # A null means the default, true.
-        values["gpuFaultWatcher"]["restrictNodeWrites"] = None
+        values["unionNodeAgent"]["restrictNodeWrites"] = None
         self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
 
     def test_low_privilege_is_the_same_mode(self):
@@ -1419,7 +1419,8 @@ class NodeAgentTest(unittest.TestCase):
                 name = f"{namespace}-node-agent-node-events"
                 role, binding = default_namespace_events(docs, name)
                 self.assertEqual(
-                    role["rules"], [{"apiGroups": [""], "resources": ["events"], "verbs": ["create"]}]
+                    role["rules"],
+                    [{"apiGroups": [""], "resources": ["events"], "verbs": ["create"]}],
                 )
                 self.assertEqual(
                     binding["roleRef"],
@@ -1427,7 +1428,13 @@ class NodeAgentTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     binding["subjects"],
-                    [{"kind": "ServiceAccount", "name": "union-node-agent", "namespace": namespace}],
+                    [
+                        {
+                            "kind": "ServiceAccount",
+                            "name": "union-node-agent",
+                            "namespace": namespace,
+                        }
+                    ],
                 )
                 self.assertEqual(cluster_events_rules(docs, "union-node-agent"), set())
 
