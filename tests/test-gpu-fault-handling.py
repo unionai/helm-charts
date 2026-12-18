@@ -928,6 +928,56 @@ class GpuFaultWatcherTest(unittest.TestCase):
         role = find(docs, "ClusterRole", "union-gpufaultwatcher")
         self.assertEqual(rules_for(role, "events"), {"create", "patch"})
 
+    def test_policies_can_be_installed_before_the_agent(self):
+        preinstall = {"unionNodeAgent": {"preinstallAdmissionPolicies": True}}
+        kinds = ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+
+        def policies(docs):
+            return [d for d in docs if d["kind"] in kinds]
+
+        # Off by default: the agent off renders no policies.
+        self.assertEqual(policies(render({}, "1.30.0")), [])
+        # On with the agent off: both policies and bindings, named by namespace, so two
+        # releases in two namespaces do not collide.
+        names = {}
+        for namespace in ("team-a", "team-b"):
+            docs = render(preinstall, "1.30.0", namespace=namespace)
+            self.assertIsNone(find(docs, "DaemonSet", "union-node-agent"))
+            names[namespace] = {(d["kind"], d["metadata"]["name"]) for d in policies(docs)}
+            self.assertEqual(
+                names[namespace],
+                {
+                    (kind, f"{namespace}-node-agent-own-node-{name}")
+                    for kind in kinds
+                    for name in ("status", "events")
+                },
+            )
+        self.assertFalse(names["team-a"] & names["team-b"])
+        # The pre-installed node policy holds the agent as it does with the agent on.
+        status = find(
+            render(preinstall, "1.30.0"), "ValidatingAdmissionPolicy", OWN_NODE_POLICIES[0]
+        )["spec"]
+        self.assertTrue(node_write_allowed(status, "n1", "uid-1", "n1", "uid-1"))
+        self.assertFalse(node_write_allowed(status, "n1", "uid-1", "n1", "uid-2"))
+        # With the agent on the value changes nothing.
+        on = {**WATCHER, "unionNodeAgent": {**AGENT, "preinstallAdmissionPolicies": True}}
+        self.assertEqual(policies(render(on, "1.30.0")), policies(render(WATCHER, "1.30.0")))
+        # It has no effect with restrictNodeWrites false or where the API is not served,
+        # and the render does not fail.
+        opted_out = {
+            "unionNodeAgent": {"preinstallAdmissionPolicies": True, "restrictNodeWrites": False}
+        }
+        for label, docs in (
+            ("restrictNodeWrites false", render(opted_out, "1.30.0")),
+            ("no API", render(preinstall, "1.30.0", admission_policy_api=False)),
+            ("Kubernetes 1.29", render(preinstall, "1.29.0")),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(policies(docs), [])
+        # A quoted value is refused, as for restrictNodeWrites.
+        stderr = render({"unionNodeAgent": {"preinstallAdmissionPolicies": "true"}}, success=False)
+        self.assertIn("unionNodeAgent.preinstallAdmissionPolicies must be a YAML boolean", stderr)
+
     def test_node_policy_refuses_a_replacement_node_with_the_same_name(self):
         # Kubernetes does not check a pod-bound token's node claims against the Node, so
         # a token from a deleted node must not write a new node with its name.

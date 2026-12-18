@@ -536,6 +536,19 @@ true
 {{- end -}}
 
 {{/*
+"true" when unionNodeAgent.preinstallAdmissionPolicies is true. A missing or null value
+means false, and a string fails, as for restrictNodeWrites.
+*/}}
+{{- define "nodeAgent.preinstallAdmissionPolicies" -}}
+{{- $preinstall := (.Values.unionNodeAgent | default dict).preinstallAdmissionPolicies -}}
+{{- if and (not (kindIs "invalid" $preinstall)) (not (kindIs "bool" $preinstall)) -}}
+{{- fail (printf "unionNodeAgent.preinstallAdmissionPolicies must be a YAML boolean (true or false), not %q." (toString $preinstall)) -}}
+{{- else if $preinstall -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 "true" when the cluster serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy.
 */}}
 {{- define "gpuFaultWatcher.admissionPolicyAPI" -}}

@@ -565,8 +565,9 @@ gets `create` on events through the Role `<namespace>-node-agent-node-events` in
 Readiness updates its node to remove the startup taint. RBAC cannot hold that update
 to one node, so with `unionNodeAgent.restrictNodeWrites` (default true) the chart
 installs the own-node admission policies for the agent (see
-[GPU fault handling](#gpu-fault-handling), which also covers the few seconds after
-the first install before they hold). They need Kubernetes 1.30 and later and a
+[GPU fault handling](#gpu-fault-handling), and
+[Installing the admission policies before the agent](#installing-the-admission-policies-before-the-agent)
+for the few seconds after the first install before they hold). They need Kubernetes 1.30 and later and a
 cluster that serves ValidatingAdmissionPolicy. On an older cluster, or one without the
 API, they are left out and the update is not held to one node.
 
@@ -741,6 +742,31 @@ ValidatingAdmissionPolicy, so an offline `helm template` needs
 `--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy` along with
 `--kube-version` to include them.
 
+### Installing the admission policies before the agent
+
+Helm applies kinds it does not know, such as the admission policies, after the RBAC
+bindings and the DaemonSet, and each API server enforces a new policy about a second
+after it sees it. So in a one-step install, where the upgrade that turns readiness or
+the watcher on also creates the policies, the agent's node write grants are not held to
+its node for a few seconds. To install with no window:
+
+1. Upgrade with `unionNodeAgent.preinstallAdmissionPolicies: true` and the agent off.
+   The policies and their bindings render without the agent, and match only the
+   `union-node-agent` account, so they change nothing yet.
+2. Check that both policies and both bindings exist:
+   `kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings | grep <namespace>-node-agent-own-node`.
+3. Turn the agent on in a second upgrade.
+
+With the value true, the installer needs create, update and delete on
+`validatingadmissionpolicies` and `validatingadmissionpolicybindings`
+(`admissionregistration.k8s.io`). The value has no effect with
+`unionNodeAgent.restrictNodeWrites: false` or on a cluster that does not serve the
+API. Once the policies exist, upgrades keep them in place, and an uninstall removes
+them after the DaemonSet and the RBAC bindings. If an upgrade that turns the agent on
+fails or applies only in part (Helm without `--rollback-on-failure`, `--atomic` in
+Helm 3, or a partial GitOps sync), the grants can stay without the policies: check
+that the policies and their bindings exist before the agent runs.
+
 ### The watcher with singleNamespace
 
 With `singleNamespace` (the default), the watcher gets only the grants below, on the
@@ -775,17 +801,10 @@ In this mode the render fails with `unionNodeAgent.restrictNodeWrites: false`, a
 cluster that does not serve ValidatingAdmissionPolicy (Kubernetes 1.30 and later),
 because the admission policies hold the node status and event writes to the node of the
 watcher. An offline `helm template` needs
-`--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. On the
-first install, when you turn the watcher or readiness on, and on uninstall, Helm
-applies the policies and their bindings last and removes them first, since it applies
-kinds it does not know after the RBAC bindings and the DaemonSet. Each API server
-enforces a new policy about a second after it sees it, so for a few seconds the node
-write grants are not held to the node of the agent. A normal upgrade keeps the policies
-in place, so there is no gap. If a rollout fails or applies only in part (Helm without
-`--rollback-on-failure`, `--atomic` in Helm 3, or a partial GitOps sync), the grants
-can stay without the policies: check that the ValidatingAdmissionPolicies and their
-bindings exist before the agent runs. The privileged, host-PID DaemonSet is the same
-in both modes. GPU quarantine stays refused
+`--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy`. To turn
+the watcher on with no window before the policies apply, see "Installing the admission
+policies before the agent". The privileged, host-PID DaemonSet is the same in both
+modes. GPU quarantine stays refused
 with `singleNamespace`.
 
 The watcher keeps its place in the kernel log in `gpuFaultWatcher.config.stateDir`

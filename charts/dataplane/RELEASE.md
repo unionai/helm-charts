@@ -45,15 +45,15 @@
   whose pod informer never syncs keeps the pod not ready, also next to the broker.
 - On Kubernetes 1.30 and later, admission policies hold the writes of readiness and
   the watcher to their own node: node and node status updates by name and UID, and
-  events by node name (`unionNodeAgent.restrictNodeWrites`, default true). On a cluster whose service account tokens name no node
-  (ServiceAccountTokenPodNodeInfo off), set it false, or new nodes keep their startup
-  taint. Helm applies the policies after the RBAC bindings and the DaemonSet, since it
-  applies kinds it does not know last, and each API server enforces a new policy about
-  a second after it sees it. So in the upgrade that first turns on readiness or the
-  watcher, agent pods are not held to their node for a few seconds. If that upgrade
-  fails before the policies exist, the grants stay without them: use
-  `--rollback-on-failure` (`--atomic` in Helm 3), or check that the policies and their
-  bindings exist before the agent runs.
+  events by node name (`unionNodeAgent.restrictNodeWrites`, default true). On a
+  cluster whose service account tokens name no node (ServiceAccountTokenPodNodeInfo
+  off), set it false, or new nodes keep their startup taint.
+- The upgrade that turns readiness or the watcher on and creates the policies leaves
+  the agent's node writes unchecked for a few seconds. To avoid this, first upgrade
+  with `unionNodeAgent.preinstallAdmissionPolicies: true` (default false) and the
+  agent off, then turn the agent on. The installer then needs create, update and
+  delete on validatingadmissionpolicies and validatingadmissionpolicybindings. See
+  "Installing the admission policies before the agent" in the README.
 - Outside `singleNamespace`, readiness without the watcher records its node events
   through the Role `<namespace>-node-agent-node-events` in `default`, not a
   cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and

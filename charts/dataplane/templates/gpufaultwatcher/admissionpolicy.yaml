@@ -19,10 +19,12 @@ claims against the Node, so a token from a deleted node could otherwise write a 
 node with the same name. The events policy checks a node event by node name only: the
 watcher sets the node name as the event's UID, as the kubelet does.
 The policies are cluster-scoped and match the agent of one namespace, so their names
-carry the release namespace. An offline helm template needs
+carry the release namespace. With unionNodeAgent.preinstallAdmissionPolicies they render
+also with the agent off, so a later upgrade that turns it on has no window before they
+apply. An offline helm template needs
 --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
 */}}
-{{- if and (include "nodeAgent.usesAPI" .) (include "gpuFaultWatcher.admissionPolicies" .) }}
+{{- if and (or (include "nodeAgent.preinstallAdmissionPolicies" .) (include "nodeAgent.usesAPI" .)) (include "gpuFaultWatcher.admissionPolicies" .) }}
 {{- $serviceAccount := printf "system:serviceaccount:%s:union-node-agent" .Release.Namespace }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
