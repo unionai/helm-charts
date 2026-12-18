@@ -329,8 +329,9 @@ true
 {{- end -}}
 
 {{/*
-What the operator, its proxy, the leaseworker, propeller and clusterresourcesync read from their
-config files, as JSON {"templates": [[<where>, <template>], ...], "buckets": [[<where>, <bucket>], ...]}.
+What the operator, its proxy, the leaseworker, propeller, the pod webhook and clusterresourcesync
+read from their config files, as JSON {"templates": [[<where>, <template>], ...], "buckets": [...],
+"secretStores": [...]} (each entry [<where>, <value>]).
 It renders their ConfigMaps and reads each *.yaml file in them as its loader does, so every values
 path that reaches a file (namespace_mapping, leaseworker.config and raw_config, config.configOverrides,
 config.k8s, config.admin, config.core, ...) is covered, at any depth and in any key case, as the
@@ -343,15 +344,19 @@ loaders read keys.
 - buckets: the buckets task pods write. The container of each storage and fastRegistrationStorage
   block (storage.custom.container included), and the bucket of each URL in a key that ends in
   prefix (rawoutput-prefix, metadataBucketPrefix, ...), as radar.bucketName gives them.
+- secretStores: each k8sConfig.namespace (the proxy's smConfig, the webhook's
+  embeddedSecretManagerConfig), recorded as "" when it is unset or not a string.
 A ConfigMap or file that does not parse fails the render, as its loader would not start.
 Known limits: flytestdlib also reads each key from an environment variable named with dots
 (NAMESPACE_MAPPING.TEMPLATE), which podEnv or additionalPodEnvVars could set; and config that
 reaches a loader outside these ConfigMaps (flytepropeller.extraArgs, another
 flytepropeller.configPath, operator.additionalVolumes mounted in a config directory) is not read.
+Nor is the raw output path a v2 run takes from the control plane (the org's raw data settings), so
+Radar's bucket must also stay out of those.
 */}}
 {{- define "radar.loadedConfig" -}}
-{{- $found := dict "templates" list "buckets" list }}
-{{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" }}
+{{- $found := dict "templates" list "buckets" list "secretStores" list }}
+{{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" "webhook/configmap.yaml" }}
 {{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
 {{- $cm := fromYaml $doc }}
 {{- if and (trim $doc) (hasKey $cm "Error") }}
@@ -369,6 +374,7 @@ flytepropeller.configPath, operator.additionalVolumes mounted in a config direct
 {{- $in := include "radar.configIn" (list $parsed $where) | fromJson }}
 {{- with $in.templates }}{{ $_ := set $found "templates" (concat $found.templates .) }}{{ end }}
 {{- with $in.buckets }}{{ $_ := set $found "buckets" (concat $found.buckets .) }}{{ end }}
+{{- with $in.secretStores }}{{ $_ := set $found "secretStores" (concat $found.secretStores .) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -385,6 +391,7 @@ radar.loadedConfig's search of one parsed file. Takes (list <node> <path>).
 {{- $path := index . 1 }}
 {{- $t := list }}
 {{- $b := list }}
+{{- $s := list }}
 {{- $children := list }}
 {{- if kindIs "map" $node }}
 {{- range $k, $v := $node }}
@@ -397,9 +404,15 @@ radar.loadedConfig's search of one parsed file. Takes (list <node> <path>).
 {{- $b = append $b (list $p (include "radar.bucketName" $v)) }}
 {{- end }}
 {{- if kindIs "map" $v }}
+{{- if and (eq $lk "k8sconfig") (not (has "namespace" (keys $v | join "," | lower | splitList ","))) }}
+{{- $s = append $s (list (printf "%s.namespace (unset)" $p) "") }}
+{{- end }}
 {{- range $k2, $v2 := $v }}
 {{- if and (eq $lk "namespace_mapping") (eq (lower $k2) "template") }}
 {{- $t = append $t (list (printf "%s.%s" $p $k2) (ternary $v2 "" (kindIs "string" $v2))) }}
+{{- end }}
+{{- if and (eq $lk "k8sconfig") (eq (lower $k2) "namespace") }}
+{{- $s = append $s (list (printf "%s.%s" $p $k2) (ternary $v2 "" (kindIs "string" $v2))) }}
 {{- end }}
 {{- if and (has $lk (list "storage" "fastregistrationstorage")) (eq (lower $k2) "container") (kindIs "string" $v2) }}
 {{- $b = append $b (list (printf "%s.%s" $p $k2) (include "radar.bucketName" $v2)) }}
@@ -419,8 +432,9 @@ radar.loadedConfig's search of one parsed file. Takes (list <node> <path>).
 {{- $in := include "radar.configIn" $c | fromJson }}
 {{- with $in.templates }}{{ $t = concat $t . }}{{ end }}
 {{- with $in.buckets }}{{ $b = concat $b . }}{{ end }}
+{{- with $in.secretStores }}{{ $s = concat $s . }}{{ end }}
 {{- end }}
-{{- toJson (dict "templates" $t "buckets" $b) }}
+{{- toJson (dict "templates" $t "buckets" $b "secretStores" $s) }}
 {{- end -}}
 
 {{/*
@@ -428,6 +442,8 @@ A bucket or container name as the stores compare it: lower case, without a schem
 s3://b/x, gs://b/x and b give b. Azure: abfs[s]://c@account.dfs.core.windows.net/x and
 wasb[s]://c@account.blob.core.windows.net/x give c, and so does
 https://account.blob.core.windows.net/c/x (the container is the first path segment).
+Limit: other http(s) URLs (S3 path style https://s3.amazonaws.com/b/x, MinIO http://minio:9000/b/x)
+give the host, not the bucket. The chart's Flyte prefixes use s3:// or gs://.
 */}}
 {{- define "radar.bucketName" -}}
 {{- $s := lower (trim (toString .)) }}
@@ -459,8 +475,8 @@ for (unionai/cloud radar/README.md, Security).
        name any service account of its own namespace, and every pod there passes a policy that
        admits the namespace. In single-namespace mode (singleNamespace, or its older name low_privilege,
        true or unset) tasks run in the release namespace, so Radar stays off; so does a namespace template that
-       sends every task to the release namespace or to the proxy's secret store namespace, where
-       the console saves the agent's model key. */}}
+       sends every task to the release namespace or to a secret store namespace (the proxy's is
+       where the console saves the agent's model key). */}}
 {{- include "radar.keySpelling" . }}
 {{- if include "singleNamespace" . }}
 {{- fail (printf "radar: Radar needs tasks in namespaces of their own (singleNamespace: false; low_privilege is its older name). In single-namespace mode tasks run in %s beside Radar's signing, caller and model keys and the operator proxy, and a task could read them. Leave radar.enabled off" .Release.Namespace) }}
@@ -477,6 +493,14 @@ for (unionai/cloud radar/README.md, Security).
 {{- if not (include "dataplane.namespaceTemplate" .) }}
 {{- $templates = prepend $templates (list "the default template" "") }}
 {{- end }}
+{{- /* The namespaces tasks must never reach: the release namespace and each secret store
+       namespace (k8sConfig.namespace: the proxy's smConfig, where the console saves the agent's
+       model key, and the webhook's embeddedSecretManagerConfig). Empty or not a string is the
+       loader's default, flyte (DefaultSecretsNamespace, flyteplugins pluginmachinery/secret/config). */}}
+{{- $namespaces := list (list .Release.Namespace "the release namespace, beside Radar's keys and the operator proxy") }}
+{{- range $store := $loaded.secretStores | default list }}
+{{- $namespaces = append $namespaces (list (index $store 1 | toString | trim | default "flyte") (printf "a secret store namespace (%s)" (index $store 0))) }}
+{{- end }}
 {{- $placeholder := "\\{\\{[^}]*\\}\\}" }}
 {{- range $t := $templates }}
 {{- $source := index $t 0 }}
@@ -489,12 +513,13 @@ for (unionai/cloud radar/README.md, Security).
 {{- $literals = append $literals (regexQuoteMeta .) }}
 {{- end }}
 {{- $pattern := printf "^%s$" (join "[a-z0-9-]+" $literals) }}
-{{- range $ns := uniq (list $.Release.Namespace (include "proxy.secretsNamespace" $ | trim)) }}
+{{- range $n := $namespaces }}
+{{- $ns := index $n 0 }}
 {{- if regexMatch $pattern $ns }}
 {{- if regexMatch $placeholder $taskNamespace }}
-{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s %s puts a project's tasks in %s for some project or domain name, beside Radar's keys or the operator proxy's secret store. Use a template no project or domain can turn into %s (a fixed prefix such as tasks-{{ project }}-{{ domain }}), or leave radar.enabled off" $source $taskNamespace $ns $ns) }}
+{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s %s puts a project's tasks in %s for some project or domain name: %s. Use a template no project or domain can turn into %s (a fixed prefix such as tasks-{{ project }}-{{ domain }}), or leave radar.enabled off" $source $taskNamespace $ns (index $n 1) $ns) }}
 {{- end }}
-{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s puts every task in %s, beside Radar's keys or the operator proxy's secret store. Use a template per project and domain, or leave radar.enabled off" $source $ns) }}
+{{- fail (printf "radar: Radar needs tasks in namespaces of their own, but %s puts every task in %s: %s. Use a template per project and domain, or leave radar.enabled off" $source $ns (index $n 1)) }}
 {{- end }}
 {{- end }}
 {{- end }}

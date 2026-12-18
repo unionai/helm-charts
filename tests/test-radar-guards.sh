@@ -382,6 +382,33 @@ $crs|config.domain.namespace_mapping.template|ConfigMap union-clusterresourcesyn
 $crs|clusterresourcesync.config.namespace_mapping.template|ConfigMap union-clusterresourcesync-config
 $prop|config.core.namespace_config.namespace_mapping.Template|ConfigMap flyte-propeller-config, core.yaml: namespace_config.namespace_mapping.Template puts every task
 ROWS
+# Copilot fix8: every secret store namespace the loaded config sets (k8sConfig.namespace, any case,
+# any file) counts, not only proxy.secretManager.namespace. The default template can make
+# flytesnacks-development, so a store there fails; a store in the release namespace renders.
+while IFS='|' read -r set where; do
+  [ -z "$set" ] && continue
+  must_fail "puts a project's tasks in flytesnacks-development for some project or domain name: a secret store namespace ($where)" \
+    --set radar.enabled=true --set "$set=flytesnacks-development"
+  must_render --set radar.enabled=true --set "$set=union"
+done <<ROWS
+config.proxy.smConfig.k8sConfig.namespace|ConfigMap union-operator, config.yaml: proxy.smConfig.k8sConfig.namespace
+config.proxy.smConfig.K8sConfig.Namespace|ConfigMap union-operator, config.yaml: proxy.smConfig.K8sConfig.Namespace
+config.configOverrides.proxy.smConfig.k8sConfig.namespace|ConfigMap union-operator, config-overrides.yaml: proxy.smConfig.k8sConfig.namespace
+config.core.webhook.embeddedSecretManagerConfig.k8sConfig.namespace|ConfigMap leaseworker, webhook.yaml: webhook.embeddedSecretManagerConfig.k8sConfig.namespace
+ROWS
+# A store namespace that is unset or null is the loader's default, flyte.
+cat > "$tmp/sm-null.yaml" <<'YAML'
+namespace_mapping:
+  template: 'fl{{`{{ project }}`}}'
+config:
+  proxy:
+    smConfig:
+      k8sConfig:
+        namespace: null
+YAML
+must_fail "puts a project's tasks in flyte for some project or domain name: a secret store namespace (ConfigMap union-operator, config.yaml: proxy.smConfig.k8sConfig.namespace (unset))" \
+  --set radar.enabled=true -f "$tmp/sm-null.yaml"
+must_render --set radar.enabled=true --set namespace_mapping.template='fl{{`{{ project }}`}}'
 # Templates with placeholders: one a project can turn into the release namespace fails, a prefixed
 # one renders.
 cat > "$tmp/lw-raw.yaml" <<'YAML'
@@ -563,6 +590,24 @@ must_fail "needs app serving" -f "$tmp/agent.yaml" --set apps.enabled=false
 # Its NetworkPolicy admits the internal gateway of the serving path in use.
 must_contain "- gateway" -f "$tmp/agent.yaml"
 must_contain "- 3scale-kourier-gateway" -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
+# Copilot fix8: the agent's image goes through global.imageMirrors, as the runtime's does.
+must_render -f "$tmp/agent.yaml" --set 'global.imageMirrors.public\.ecr\.aws=mirror.example.com/ecr'
+expect service 'image: "mirror.example.com/ecr/p0i0a9q8/radar-agent:'
+expect runtimedeploy 'image: "mirror.example.com/ecr/unionai/unionoperator:'
+must_render -f "$tmp/agent.yaml"
+expect service 'image: "public.ecr.aws/p0i0a9q8/radar-agent:'
+# Review fix7 LOW 3: the agent renders no RBAC object: no Role, RoleBinding, ClusterRole or
+# ClusterRoleBinding names it or comes from its templates (open decision D, helm-charts #643).
+rbac_for_agent() {
+  awk '/^---/{if (doc ~ /kind: (Cluster)?Role(Binding)?\n/ && (doc ~ /radar-agent/ || doc ~ /# Source: [^\n]*radar\/agent/)) n++; doc=""; next}
+       {doc = doc $0 "\n"}
+       END {if (doc ~ /kind: (Cluster)?Role(Binding)?\n/ && (doc ~ /radar-agent/ || doc ~ /# Source: [^\n]*radar\/agent/)) n++; print n+0}' "$tmp/out"
+}
+for args in "-f $tmp/agent.yaml" "-f $tmp/agent.yaml --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true"; do
+  # shellcheck disable=SC2086
+  must_render $args
+  if [ "$(rbac_for_agent)" != 0 ]; then echo "FAIL: RBAC renders for the agent with $args"; failures=$((failures + 1)); fi
+done
 # On the vendored Knative path the Knative controllers have no rights in the release namespace, so
 # the agent's Service does not become ready yet (open decision, helm-charts #643). The installer is
 # told so, in NOTES and on the Service; on the knative-operator path and without the agent nothing.
