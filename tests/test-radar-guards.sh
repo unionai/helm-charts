@@ -392,10 +392,13 @@ while IFS='|' read -r set where; do
   must_render --set radar.enabled=true --set "$set=union"
 done <<ROWS
 config.proxy.smConfig.k8sConfig.namespace|ConfigMap union-operator, config.yaml: proxy.smConfig.k8sConfig.namespace
-config.proxy.smConfig.K8sConfig.Namespace|ConfigMap union-operator, config.yaml: proxy.smConfig.K8sConfig.Namespace
 config.configOverrides.proxy.smConfig.k8sConfig.namespace|ConfigMap union-operator, config-overrides.yaml: proxy.smConfig.k8sConfig.namespace
 config.core.webhook.embeddedSecretManagerConfig.k8sConfig.namespace|ConfigMap leaseworker, webhook.yaml: webhook.embeddedSecretManagerConfig.k8sConfig.namespace
 ROWS
+# Beside the default k8sConfig, another case of it is refused whatever it holds (review fix12): the
+# loader would keep one of the two at random.
+must_fail "proxy.smConfig.K8sConfig and proxy.smConfig.k8sConfig in ConfigMap union-operator, config.yaml differ only in case" \
+  --set radar.enabled=true --set config.proxy.smConfig.K8sConfig.Namespace=union
 # Copilot fix9: each section a loader reads (radar.loaderSections) counts with the loader's default
 # when the config leaves it without a string, however: the key null or missing, a parent null or
 # missing, in the values or in a rendered override file. Stores: template fl{{ project }} reaches
@@ -1090,6 +1093,34 @@ for path in $want; do
 done
 must_render -f "$tmp/secure.yaml" --set radar.enablePprof=false
 expect_not radarconfig "enablePprof"
+
+# Review fix12 MUST: two keys that differ only in case leave the winner to Go map order in the
+# loaders, and radar.config must not set a key the chart writes in the radar section itself. Each
+# row: helm args, then the text the render must fail with.
+dup_rows=(
+  "--set radar.config.StorageContainer=test-metadata-bucket|remove radar.config.StorageContainer"
+  "--set radar.config.SigningKeyPath=/dev/null|remove radar.config.SigningKeyPath"
+  "--set radar.config.storageContainer=x|remove radar.config.storageContainer"
+  "--set radar.config.Organization=other|remove radar.config.Organization"
+  "--set radar.config.cluster=other|remove radar.config.cluster"
+  "--set radar.config.ENABLEPPROF=true|remove radar.config.ENABLEPPROF"
+  "--set radar.config.detectors.x.a=1 --set radar.config.detectors.x.A=2|radar.detectors.x.A and radar.detectors.x.a in the radar ConfigMap's config.yaml"
+  "--set config.configOverrides.foo.Bar=1 --set config.configOverrides.foo.bar=2|foo.Bar and foo.bar in ConfigMap union-operator"
+)
+for row in "${dup_rows[@]}"; do
+  # shellcheck disable=SC2086
+  must_fail "${row#*|}" -f "$tmp/secure.yaml" ${row%%|*}
+done
+printf 'radar:\n  config:\n    '"'"'{{ "signingKeyPath" }}'"'"': /dev/null\n' >"$tmp/tplconfig.yaml"
+must_fail "remove radar.config.signingKeyPath" -f "$tmp/secure.yaml" -f "$tmp/tplconfig.yaml"
+must_fail "differ only in case" -f "$tmp/secure.yaml" --set-json 'radar.config.detectors.x=[{"a":1,"A":2}]'
+
+# Review fix12 SHOULD: additionalPodSpec cannot replace the containers or volumes of the pods whose
+# env and config files the guards check.
+for field in containers initContainers volumes; do
+  must_fail "additionalPodSpec.$field would replace" -f "$tmp/secure.yaml" --set-json "additionalPodSpec.$field=[]"
+  must_render --set radar.enabled=false --set-json "additionalPodSpec.$field=[]"
+done
 
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

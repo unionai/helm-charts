@@ -213,6 +213,55 @@ another file or key case also sets radar.
 {{- end -}}
 
 {{/*
+Fails the render when a config file Radar's guards read has two keys in one mapping that differ
+only in case, at any depth. The loaders (viper) fold keys to lower case and keep one of the two in
+Go map order, so which one wins is random. Takes (list <node> <file for the message> <key path>).
+*/}}
+{{- define "radar.caseDups" -}}
+{{- $node := index . 0 }}
+{{- $where := index . 1 }}
+{{- $path := index . 2 }}
+{{- if kindIs "map" $node }}
+{{- $seen := dict }}
+{{- range $k, $v := $node }}
+{{- $l := lower $k }}
+{{- if hasKey $seen $l }}
+{{- fail (printf "radar: %s%s and %s%s in %s differ only in case: the config loaders read keys in any case and keep one of the two at random. Keep one" $path (get $seen $l) $path $k $where) }}
+{{- end }}
+{{- $_ := set $seen $l $k }}
+{{- include "radar.caseDups" (list $v $where (printf "%s%s." $path $k)) }}
+{{- end }}
+{{- else if kindIs "slice" $node }}
+{{- range $i, $v := $node }}
+{{- include "radar.caseDups" (list $v $where (printf "%s[%d]." (trimSuffix "." $path) $i)) }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Fails the render when Radar's runtime config cannot be read one way: radar.config setting, in any
+case, a key the chart writes in the radar section itself (templates/radar/configmap.yaml), which
+would give the runtime that key twice (checked after the tpl the ConfigMap gives radar.config's
+keys); a key the chart reads in another case (radar.keySpelling); or any other two keys that differ
+only in case in the ConfigMap's files (radar.caseDups).
+*/}}
+{{- define "radar.runtimeConfigChecks" -}}
+{{- $cm := include (print .Template.BasePath "/radar/configmap.yaml") . | fromYaml }}
+{{- $user := tpl (toYaml (.Values.radar.config | default dict)) . | fromYaml }}
+{{- range $k, $_ := $user }}
+{{- range $own := list "organization" "cluster" "storageContainer" "signingKeyPath" "enablePprof" }}
+{{- if eq (lower $k) (lower $own) }}
+{{- fail (printf "radar: remove radar.config.%s: the chart writes radar.%s itself from the values (radar.*, orgName, the cluster name), which Radar's guards check" $k $own) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- include "radar.keySpelling" . }}
+{{- range $name, $data := ($cm.data | default dict) }}
+{{- include "radar.caseDups" (list (fromYaml (toString $data)) (printf "the radar ConfigMap's %s" $name) "") }}
+{{- end }}
+{{- end -}}
+
+{{/*
 radar.config.fix as the runtime reads it (radar.runtimeConfig), as YAML, so the dataproxy and the
 agent read the values the runtime reads.
 */}}
@@ -574,6 +623,7 @@ Radar's bucket must also stay out of those.
 {{- if hasKey $parsed "Error" }}
 {{- fail (printf "radar: ConfigMap %s, %s does not parse, so Radar's guards cannot check it: %s" $cm.metadata.name $key $parsed.Error) }}
 {{- end }}
+{{- include "radar.caseDups" (list $parsed (printf "ConfigMap %s, %s" $cm.metadata.name $key) "") }}
 {{- $files = append $files $parsed }}
 {{- $where := printf "ConfigMap %s, %s:" $cm.metadata.name $key }}
 {{- $in := include "radar.configIn" (list $parsed $where) | fromJson }}
@@ -726,7 +776,7 @@ for (unionai/cloud radar/README.md, Security).
        true or unset) tasks run in the release namespace, so Radar stays off; so does a namespace template that
        sends every task to the release namespace or to a secret store namespace (the proxy's is
        where the console saves the agent's model key). */}}
-{{- include "radar.keySpelling" . }}
+{{- include "radar.runtimeConfigChecks" . }}
 {{- /* The runtime's agent section turns the agent on and names its URL, so it comes only with
        radar.agent, whose guards (signing key, view-only app, app serving, model) then apply. */}}
 {{- if and (not .Values.radar.agent.enabled) (include "radar.parseBool" (list (dig "agent" "enabled" nil (include "radar.runtimeConfig" . | fromJson)) "radar.config.agent.enabled")) }}
@@ -841,6 +891,15 @@ for (unionai/cloud radar/README.md, Security).
 {{- range $field := list "hostNetwork" "hostPID" "hostIPC" }}
 {{- if eq (lower (toString (get ($.Values.additionalPodSpec | default dict) $field))) "true" }}
 {{- fail (printf "radar: additionalPodSpec.%s puts the operator proxy and the dataproxy, which hold Radar's keys, in the node's namespaces, outside the proxy NetworkPolicy. Remove it, or leave radar.enabled off" $field) }}
+{{- end }}
+{{- end }}
+{{- /* additionalPodSpec goes into the pod spec of the operator, its proxy, the dataproxy and the
+       config loaders whole: containers or initContainers would replace their containers, whose
+       env and envFrom the guards check, and volumes would replace the config volumes the guards
+       read. */}}
+{{- range $k, $_ := ($.Values.additionalPodSpec | default dict) }}
+{{- if has (lower $k) (list "containers" "initcontainers" "volumes") }}
+{{- fail (printf "radar: additionalPodSpec.%s would replace the %s of the operator proxy, the dataproxy and the config loaders, which Radar's guards check. Remove it, or leave radar.enabled off" $k $k) }}
 {{- end }}
 {{- end }}
 {{- if and .Values.radar.signing.acceptUnsignedUntil (not .Values.radar.storageContainer) }}
