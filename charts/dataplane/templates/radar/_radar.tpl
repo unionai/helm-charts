@@ -407,7 +407,10 @@ sets namespace_mapping.template, beside the files the guards read. Every config 
 so a name without a dot is never one; any name with a dot, in any case, counts. It reads the env
 of the rendered Deployments whose loaders the guards check (the operator, its proxy, the
 dataproxy, the leaseworkers, propeller, clusterresourcesync, the pod webhook) and the chart-wide
-variables Radar's runtime and agent get (radar.additionalEnv). envFrom is not read.
+variables Radar's runtime and agent get (radar.additionalEnv). envFrom there counts too, as the
+name "envFrom": the guards cannot see the names it brings. No chart value renders envFrom in these
+Deployments, but additionalPodSpec reaches the whole pod spec of most of them (its containers or
+initContainers would replace the chart's), so the rendered pods are read, not the values.
 */}}
 {{- define "radar.configEnv" -}}
 {{- $found := list }}
@@ -416,6 +419,9 @@ variables Radar's runtime and agent get (radar.additionalEnv). envFrom is not re
 {{- $obj := fromYaml $doc }}
 {{- $pod := dig "spec" "template" "spec" dict $obj }}
 {{- range $c := concat ($pod.containers | default list) ($pod.initContainers | default list) }}
+{{- if $c.envFrom }}
+{{- $found = append $found (list (printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name) "envFrom") }}
+{{- end }}
 {{- range $e := $c.env | default list }}
 {{- if contains "." (toString $e.name) }}
 {{- $found = append $found (list (printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name) $e.name) }}
@@ -659,8 +665,20 @@ for (unionai/cloud radar/README.md, Security).
        sends every task to the release namespace or to a secret store namespace (the proxy's is
        where the console saves the agent's model key). */}}
 {{- include "radar.keySpelling" . }}
+{{- /* Radar's sections of the proxy's config (proxy.radar, dataproxy.radar) come only from radar.*
+       values, which the guards check. Rendered with Radar off (radar.loadedLeaves), the
+       union-operator files hold none, so any there came from elsewhere (config.configOverrides,
+       config.proxy, ...) and could set what the guards do not see (proxy.radar.agent.url). */}}
+{{- range $section := list "proxy.radar" "dataproxy.radar" }}
+{{- if include "radar.loadedLeaves" (list $ "union-operator" $section) | fromJsonArray }}
+{{- fail (printf "radar: the union-operator config sets %s outside radar.* values (config.configOverrides or another config value, in some key case). Radar's settings for the operator proxy come only from radar.* values, which Radar's guards check: remove it" $section) }}
+{{- end }}
+{{- end }}
 {{- with include "radar.configEnv" . | fromJsonArray }}
 {{- $e := first . }}
+{{- if eq (index $e 1) "envFrom" }}
+{{- fail (printf "radar: %s takes environment variables from envFrom, whose names Radar's guards cannot check (flytestdlib reads a dotted name such as RADAR.FIX.ENABLED as a config key). Set them with env, or leave radar.enabled off" (index $e 0)) }}
+{{- end }}
 {{- fail (printf "radar: %s sets the environment variable %s, which the config loader reads as the config key %s, so it would bypass Radar's guards, which check the config files. Set it in the chart's config values instead (or leave radar.enabled off)" (index $e 0) (index $e 1) (lower (index $e 1))) }}
 {{- end }}
 {{- if include "singleNamespace" . }}

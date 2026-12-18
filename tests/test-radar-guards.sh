@@ -601,6 +601,25 @@ global|HTTPS_PROXY|render
 proxy|SOME_SETTING|render
 ROWS
 must_render --set radar.enabled=false --set 'additionalPodEnvVars.RADAR\.FIX\.ENABLED=true'
+# Review fix11 LOW 1: envFrom in those pods hides its names, so it fails too (additionalPodSpec
+# reaches the pod spec whole).
+must_fail "takes environment variables from envFrom, whose names Radar's guards cannot check" --set radar.enabled=true \
+  --set-json 'additionalPodSpec={"initContainers":[{"name":"x","image":"public.ecr.aws/x:1","envFrom":[{"configMapRef":{"name":"c"}}]}]}'
+must_render --set radar.enabled=false \
+  --set-json 'additionalPodSpec={"initContainers":[{"name":"x","image":"public.ecr.aws/x:1","envFrom":[{"configMapRef":{"name":"c"}}]}]}'
+# Review fix11 LOW 2: Radar's proxy sections come only from radar.* values; set elsewhere, in any
+# key case, the render fails.
+while IFS='|' read -r set section; do
+  [ -z "$set" ] && continue
+  must_fail "the union-operator config sets $section outside radar.\* values" --set radar.enabled=true --set "$set=http://x"
+done <<ROWS
+config.configOverrides.proxy.radar.agent.url|proxy.radar
+config.configOverrides.Proxy.Radar.Agent.URL|proxy.radar
+config.configOverrides.dataproxy.radar.agent.url|dataproxy.radar
+config.proxy.radar.agent.url|proxy.radar
+ROWS
+must_render --set radar.enabled=false --set config.configOverrides.proxy.radar.agent.url=http://x
+must_render -f "$tmp/agent.yaml"
 # Copilot fix6: Radar's bucket is never a bucket task pods write, in any spelling: the metadata
 # bucket (global.METADATA_BUCKET through tpl, or storage.custom.container), the fast-registration
 # bucket, or the metadata prefix's bucket. A bucket of its own renders.
