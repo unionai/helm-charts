@@ -10,7 +10,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: union-node-agent
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "nodeAgent.labels" . | nindent 4 }}
 data:
@@ -28,14 +28,15 @@ data:
     uvolBroker:
 {{- if include "nodeAgent.broker.enabled" . }}
       enabled: true
-      driverName: {{ .Values.uvolMountBroker.driverName }}
-      kubeletDir: {{ .Values.uvolMountBroker.kubeletDir }}
-      socketDir: {{ .Values.uvolMountBroker.socketDir }}
-      stateDir: {{ .Values.uvolMountBroker.stateDir }}
-      {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
-      nodeCacheDir: {{ required "uvolMountBroker.nodeCache.hostPath is required when nodeCache is enabled" .Values.uvolMountBroker.nodeCache.hostPath }}
+      {{- $broker := .Values.uvolMountBroker }}
+      driverName: {{ $broker.driverName | quote }}
+      kubeletDir: {{ $broker.kubeletDir | quote }}
+      socketDir: {{ $broker.socketDir | quote }}
+      stateDir: {{ $broker.stateDir | quote }}
+      {{- if ($broker.nodeCache | default dict).enabled }}
+      nodeCacheDir: {{ required "uvolMountBroker.nodeCache.hostPath is required when nodeCache is enabled" $broker.nodeCache.hostPath | quote }}
       {{- end }}
-      {{- $block := .Values.uvolMountBroker.block | default dict }}
+      {{- $block := $broker.block | default dict }}
       {{- $allow := $block.allow }}
       {{- if kindIs "invalid" $allow }}
       {{- $allow = ternary (list (dict "namespace" .Release.Namespace)) (list (dict "namespace" "*")) (not (empty (include "singleNamespace" .))) }}
@@ -45,9 +46,9 @@ data:
         {{- tpl (toYaml $allow) . | nindent 8 }}
       blockFreezeMax: {{ $block.freezeMax | default "60s" | quote }}
       {{- end }}
-      metricsScope: "{{ .Values.uvolMountBroker.metricsScope }}"
-      profilerPort: {{ .Values.uvolMountBroker.profilerPort }}
-      {{- with .Values.uvolMountBroker.config }}
+      metricsScope: {{ $broker.metricsScope | quote }}
+      profilerPort: {{ $broker.profilerPort | int }}
+      {{- with $broker.config }}
       {{- tpl (toYaml .) $ | nindent 6 }}
       {{- end }}
 {{- else }}

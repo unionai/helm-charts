@@ -446,13 +446,13 @@ infra and must have a deliberate class, so bring your own or let the chart make 
 
 {{- define "gpuFaultWatcher.selectorLabels" -}}
 app.kubernetes.io/name: gpufaultwatcher
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
 
 {{- define "gpuFaultWatcher.labels" -}}
 {{- include "gpuFaultWatcher.selectorLabels" . }}
-platform.union.ai/service-group: {{ .Release.Name }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+platform.union.ai/service-group: {{ .Release.Name | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
 {{/*
@@ -694,7 +694,6 @@ still make two of them the same.
 {{- end -}}
 {{- if .Values.prometheus.enabled -}}
 {{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
-{{- $accounts = append $accounts (dict "name" "kube-state-metrics" "sa" (include "prometheus.kubeStateMetricsServiceAccountName" .)) -}}
 {{- end -}}
 {{- /* Hooks run on a later install or upgrade with the grants already bound. */ -}}
 {{- if and .Values.imagePrewarm.enabled .Values.global.imageMirrors -}}
@@ -751,23 +750,37 @@ entry: label, enabled, chart name, values, helper.
 {{- $values := index $ctx.Values $sub | default dict -}}
 {{- $subcharts = append $subcharts (list $sub $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
+{{- $nginx := index .Values "ingress-nginx" | default dict -}}
+{{- $nginxWebhooks := ($nginx.controller | default dict).admissionWebhooks | default dict -}}
+{{- $subcharts = append $subcharts (list "the ingress-nginx admission Jobs" (and $nginx.enabled $nginxWebhooks.enabled ($nginxWebhooks.patch | default dict).enabled (not ($nginxWebhooks.certManager | default dict).enabled)) "ingress-nginx" $nginx "ingress-nginx.admissionWebhooks.patch.serviceAccountName") -}}
+{{- $subcharts = append $subcharts (list "the ingress-nginx default backend" (and $nginx.enabled ($nginx.defaultBackend | default dict).enabled) "ingress-nginx" $nginx "ingress-nginx.defaultBackend.serviceAccountName") -}}
 {{- $subcharts = append $subcharts (list "Fluent Bit" .Values.fluentbit.enabled "fluentbit" .Values.fluentbit "fluent-bit.serviceAccountName") -}}
 {{- if .Values.prometheus.enabled -}}
-{{- range $sub := list "alertmanager" "prometheus-pushgateway" "prometheus-node-exporter" -}}
+{{- range $sub := list "alertmanager" "kube-state-metrics" "prometheus-pushgateway" "prometheus-node-exporter" -}}
 {{- $values := index $ctx.Values.prometheus $sub | default dict -}}
 {{- $subcharts = append $subcharts (list (printf "prometheus.%s" $sub) $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
 {{- end -}}
 {{- $monitoring := .Values.monitoring | default dict -}}
+{{- $operator := $monitoring.prometheusOperator | default dict -}}
+{{- $webhooks := $operator.admissionWebhooks | default dict -}}
 {{- if $monitoring.enabled -}}
 {{- range $key, $helper := dict "prometheusOperator" "operator" "prometheus" "prometheus" "alertmanager" "alertmanager" "thanosRuler" "thanosRuler" -}}
 {{- $subcharts = append $subcharts (list (printf "monitoring.%s" $key) (index $monitoring $key | default dict).enabled "monitoring" $monitoring (printf "kube-prometheus-stack.%s.serviceAccountName" $helper)) -}}
 {{- end -}}
-{{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" -}}
+{{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" "windowsMonitoring" "prometheus-windows-exporter" -}}
 {{- $subcharts = append $subcharts (list (printf "monitoring.%s" $sub) (index $monitoring $key | default dict).enabled $sub (index $monitoring $sub | default dict) (printf "%s.serviceAccountName" $sub)) -}}
 {{- end -}}
 {{- $grafana := $monitoring.grafana | default dict -}}
 {{- $subcharts = append $subcharts (list "the monitoring.grafana test pod" (and $grafana.enabled ($grafana.testFramework | default dict).enabled) "grafana" $grafana "grafana.serviceAccountNameTest") -}}
+{{- $subcharts = append $subcharts (list "the monitoring admission webhook Deployment" (and $operator.enabled ($webhooks.deployment | default dict).enabled) "monitoring" $monitoring "kube-prometheus-stack.operator.admissionWebhooks.serviceAccountName") -}}
+{{- $crds := $monitoring.crds | default dict -}}
+{{- $subcharts = append $subcharts (list "the monitoring CRD upgrade Job" (and $crds.enabled ($crds.upgradeJob | default dict).enabled) "crds" $crds "kube-prometheus-stack.crd.upgradeJob.serviceAccountName") -}}
+{{- /* The Grafana image renderer runs as default unless it names an account. */ -}}
+{{- $renderer := $grafana.imageRenderer | default dict -}}
+{{- if and $grafana.enabled $renderer.enabled (eq (tpl (default .Release.Namespace $grafana.namespaceOverride) $ctx) .Release.Namespace) -}}
+{{- $accounts = append $accounts (dict "name" "the monitoring.grafana image renderer" "sa" ($renderer.serviceAccountName | default "default")) -}}
+{{- end -}}
 {{- end -}}
 {{- range $subcharts -}}
 {{- $chart := dict "Values" (index . 3) "Release" $ctx.Release "Chart" (dict "Name" (index . 2)) -}}
@@ -776,8 +789,6 @@ entry: label, enabled, chart name, values, helper.
 {{- end -}}
 {{- end -}}
 {{- /* The Prometheus Operator's admission hook Jobs run as <fullname>-admission. */ -}}
-{{- $operator := $monitoring.prometheusOperator | default dict -}}
-{{- $webhooks := $operator.admissionWebhooks | default dict -}}
 {{- if and $monitoring.enabled $operator.enabled $webhooks.enabled ($webhooks.patch | default dict).enabled (not ($webhooks.certManager | default dict).enabled) (eq (tpl (default .Release.Namespace $monitoring.namespaceOverride) $ctx) .Release.Namespace) -}}
 {{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "monitoring") -}}
 {{- $accounts = append $accounts (dict "name" "the monitoring admission hook" "sa" (printf "%s-admission" (include "kube-prometheus-stack.fullname" $stack))) -}}
@@ -2175,7 +2186,7 @@ binds it, and the quarantine guard compares it with the operator's account.
 
 {{/*
 The kube-state-metrics subchart's full name and the account it runs as, for
-templates/prometheus/rbac.yaml and the quarantine guard.
+templates/prometheus/rbac.yaml.
 */}}
 {{- define "prometheus.kubeStateMetricsName" -}}
 {{- $ksm := index .Values.prometheus "kube-state-metrics" | default dict -}}

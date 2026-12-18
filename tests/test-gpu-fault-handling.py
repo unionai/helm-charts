@@ -675,6 +675,34 @@ class GpuFaultWatcherTest(unittest.TestCase):
         standalone = render({"uvolMountBroker": {"enabled": True, "nodeCache": None}})
         self.assertIsNotNone(find(standalone, "DaemonSet", "union-uvol-broker"))
 
+    def test_watcher_alone_needs_a_required_node_selector_term(self):
+        required = "requiredDuringSchedulingIgnoredDuringExecution"
+        for affinity in (
+            {"nodeAffinity": None},
+            {"nodeAffinity": {required: None}},
+            {"nodeAffinity": {required: {"nodeSelectorTerms": []}}},
+            {"nodeAffinity": {required: {"nodeSelectorTerms": None}}},
+        ):
+            with self.subTest(affinity=affinity):
+                stderr = render(
+                    {**WATCHER, "gpuFaultWatcher": {"affinity": affinity}}, success=False
+                )
+                self.assertIn("gpuFaultWatcher.affinity needs at least one term", stderr)
+        term = {"matchExpressions": [{"key": "gpu", "operator": "Exists"}]}
+        custom = {"nodeAffinity": {required: {"nodeSelectorTerms": [term]}}}
+        docs = render({**WATCHER, "gpuFaultWatcher": {"affinity": custom}})
+        pod = find(docs, "DaemonSet", "union-node-agent")["spec"]["template"]["spec"]
+        self.assertEqual(pod["affinity"]["nodeAffinity"][required]["nodeSelectorTerms"], [term])
+        # Next to another component the watcher affinity is not read, and empty
+        # tolerations and resources are allowed with the watcher alone.
+        everything = agent("readiness", "gpuFaultWatcher")
+        for values in (
+            {**everything, "gpuFaultWatcher": {"affinity": {"nodeAffinity": None}}},
+            {**WATCHER, "gpuFaultWatcher": {"tolerations": [], "resources": {}}},
+        ):
+            with self.subTest(values=values):
+                self.assertIsNotNone(find(render(values), "DaemonSet", "union-node-agent"))
+
     def test_single_namespace_renders_no_watcher_objects(self):
         docs = render({"singleNamespace": True})
         self.assertEqual(watcher_docs(docs), [])
@@ -1473,6 +1501,43 @@ class NodeAgentTest(unittest.TestCase):
         self.assertTrue(config["uvolBroker"]["enabled"])
         self.assertEqual(config["uvolBroker"]["driverName"], "volumes.union.ai")
 
+    def test_interpolated_values_stay_strings(self):
+        # A namespace or setting such as "on" or "yes" reads as a boolean when it is a
+        # bare YAML scalar, so the templates quote what they interpolate.
+        values = agent("readiness", "broker", "gpuFaultWatcher", **ALERTING)
+        values["uvolMountBroker"]["metricsScope"] = "yes"
+        values["unionNodeAgent"]["maxUnavailable"] = "25%"
+        docs = render(values, namespace="on")
+        config = yaml.safe_load(find(docs, "ConfigMap", "union-node-agent")["data"]["agent.yaml"])
+        self.assertEqual(config["uvolBroker"]["metricsScope"], "yes")
+        self.assertEqual(config["uvolBroker"]["profilerPort"], 10254)
+        agent_docs = [d for d in docs if "node-agent" in d["metadata"]["name"]]
+        self.assertTrue(agent_docs)
+        for doc in agent_docs:
+            metadata = doc["metadata"]
+            self.assertIn(metadata.get("namespace", "on"), ("on", "default"), metadata["name"])
+            if "labels" in metadata:
+                self.assertEqual(metadata["labels"]["app.kubernetes.io/instance"], "gpu-test")
+        for subject in find(docs, "ClusterRoleBinding", "on-gpufaultwatcher")["subjects"]:
+            self.assertEqual(subject["namespace"], "on")
+        daemonset = find(docs, "DaemonSet", "union-node-agent")
+        self.assertEqual(
+            daemonset["spec"]["updateStrategy"]["rollingUpdate"]["maxUnavailable"], "25%"
+        )
+        self.assertEqual(
+            {
+                r["labels"]["namespace"]
+                for r in gpu_alerts(docs).values()
+                if "namespace" in r["labels"]
+            },
+            {"on"},
+        )
+        standalone = render({"uvolMountBroker": {"enabled": True, "metricsScope": "yes"}})
+        config = yaml.safe_load(
+            find(standalone, "ConfigMap", "union-uvol-broker")["data"]["broker.yaml"]
+        )
+        self.assertEqual(config["uvolBroker"]["metricsScope"], "yes")
+
     def test_readiness_reads_the_observer_config_and_grants(self):
         values = agent(
             "readiness",
@@ -1603,23 +1668,35 @@ class NodeAgentTest(unittest.TestCase):
                         render(readiness(mountPath=mount_path), success=False),
                     )
         # A parent mount is fine unless it is read-only or Bidirectional.
-        token = "/var/run/secrets/kubernetes.io/serviceaccount"
-        for mount, expected in (
-            ({"mountPath": "/var/run", "readOnly": True}, "is read-only and holds"),
-            (
-                {"mountPath": "/var/run", "mountPropagation": "Bidirectional"},
-                "is Bidirectional and holds",
-            ),
+        for parent, token in (
+            ("/var/run", "/var/run/secrets/kubernetes.io/serviceaccount"),
+            ("/run", "/run/secrets/kubernetes.io/serviceaccount"),
         ):
-            with self.subTest(mount=mount):
-                self.assertIn(
-                    f"the union-node-agent mount extra (/var/run) {expected} the service "
-                    f"account token path {token}",
-                    render(readiness(**mount), success=False),
-                )
-        for mount_path in ("/var/run", "/var", "/var/run/extra"):
+            for mount, expected in (
+                ({"readOnly": True}, "is read-only and holds"),
+                ({"mountPropagation": "Bidirectional"}, "is Bidirectional and holds"),
+            ):
+                with self.subTest(parent=parent, mount=mount):
+                    self.assertIn(
+                        f"the union-node-agent mount extra ({parent}) {expected} the service "
+                        f"account token path {token}",
+                        render(readiness(mountPath=parent, **mount), success=False),
+                    )
+        for mount_path in ("/var/run", "/run", "/var", "/var/run/extra"):
             with self.subTest(mount_path=mount_path):
                 self.assertIsNotNone(agent_pod(render(readiness(mountPath=mount_path))))
+        # readOnly must be a YAML boolean: a quoted "false" is truthy, so it would read as
+        # read-only and hide the Bidirectional error.
+        for value in ("false", "true"):
+            with self.subTest(readOnly=value):
+                stderr = render(
+                    readiness(mountPath="/run", readOnly=value, mountPropagation="Bidirectional"),
+                    success=False,
+                )
+                self.assertIn(
+                    "readOnly of the union-node-agent mount extra must be a YAML boolean", stderr
+                )
+        token = "/var/run/secrets/kubernetes.io/serviceaccount"
         # The watcher alone calls the API too.
         state = f"{token}/gpu-state"
         values = {**WATCHER, "gpuFaultWatcher": {"config": {"stateDir": state}}}
@@ -1705,6 +1782,10 @@ class GpuQuarantineTest(unittest.TestCase):
         )
         enforcing = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": True, "dryRun": False}}}
         self.assertFalse(operator_config(render(enforcing))["gpuQuarantine"]["dryRun"])
+        # helm upgrade --reuse-values from an older chart leaves dryRun out, and the
+        # operator's own default is not dry run, so the chart default is filled in.
+        missing = {**QUARANTINE, "config": {"gpuQuarantine": {"enabled": True, "dryRun": None}}}
+        self.assertTrue(operator_config(render(missing))["gpuQuarantine"]["dryRun"])
 
     def test_enabled_grants_node_patches_and_the_lease(self):
         docs = render(QUARANTINE)
@@ -2034,11 +2115,74 @@ class GpuQuarantineTest(unittest.TestCase):
                 },
                 "monitoring.grafana",
             ),
-            # Accounts the chart names itself: kube-state-metrics and a hook.
             (
                 {"operator": {"serviceAccount": {"name": "gpu-test-kube-state-metrics"}}},
-                "kube-state-metrics",
+                "prometheus.kube-state-metrics",
             ),
+            # Subchart pods and hooks with accounts of their own.
+            (
+                {
+                    "ingress-nginx": {
+                        "enabled": True,
+                        "controller": {
+                            "admissionWebhooks": {"enabled": True, "patch": {"enabled": True}}
+                        },
+                    },
+                    "operator": {"serviceAccount": {"name": "dataplane-nginx-admission"}},
+                },
+                "the ingress-nginx admission Jobs",
+            ),
+            (
+                {
+                    "ingress-nginx": {"enabled": True, "defaultBackend": {"enabled": True}},
+                    "operator": {"serviceAccount": {"name": "dataplane-nginx-backend"}},
+                },
+                "the ingress-nginx default backend",
+            ),
+            (
+                {
+                    "monitoring": {
+                        "enabled": True,
+                        "prometheusOperator": {
+                            "admissionWebhooks": {"deployment": {"enabled": True}}
+                        },
+                    },
+                    "operator": {"serviceAccount": {"name": "monitoring-operator-webhook"}},
+                },
+                "the monitoring admission webhook Deployment",
+            ),
+            (
+                {
+                    "monitoring": {
+                        "enabled": True,
+                        "crds": {"enabled": True, "upgradeJob": {"enabled": True}},
+                    },
+                    "operator": {"serviceAccount": {"name": "gpu-test-crds-upgrade"}},
+                },
+                "the monitoring CRD upgrade Job",
+            ),
+            (
+                {
+                    "monitoring": {"enabled": True, "windowsMonitoring": {"enabled": True}},
+                    "operator": {
+                        "serviceAccount": {"name": "gpu-test-prometheus-windows-exporter"}
+                    },
+                },
+                "monitoring.prometheus-windows-exporter",
+            ),
+            (
+                {
+                    "monitoring": {
+                        "enabled": True,
+                        "grafana": {
+                            "imageRenderer": {"enabled": True, "serviceAccountName": "renderer"}
+                        },
+                    },
+                    "operator": {"serviceAccount": {"name": "renderer"}},
+                },
+                "the monitoring.grafana image renderer",
+            ),
+            # A hook account that the chart names itself.
             (
                 {"operator": {"serviceAccount": {"name": "flyte-webhook-cleanup"}}},
                 "the webhook cleanup hook",
@@ -2051,6 +2195,32 @@ class GpuQuarantineTest(unittest.TestCase):
         self.assertIsNotNone(
             render({**QUARANTINE, "proxy": {"serviceAccount": {"name": "proxy-own"}}})
         )
+        # Workloads that do not render do not count.
+        for extra in (
+            {
+                "prometheus": {"kube-state-metrics": {"enabled": False}},
+                "operator": {"serviceAccount": {"name": "gpu-test-kube-state-metrics"}},
+            },
+            {
+                "ingress-nginx": {
+                    "enabled": True,
+                    "controller": {
+                        "admissionWebhooks": {
+                            "enabled": True,
+                            "patch": {"enabled": True},
+                            "certManager": {"enabled": True},
+                        }
+                    },
+                },
+                "operator": {"serviceAccount": {"name": "dataplane-nginx-admission"}},
+            },
+            {
+                "monitoring": {"enabled": True, "crds": {"enabled": True}},
+                "operator": {"serviceAccount": {"name": "gpu-test-crds-upgrade"}},
+            },
+        ):
+            with self.subTest(extra=extra):
+                self.assertIsNotNone(render({**QUARANTINE, **extra}))
 
     def test_section_in_config_overrides_fails(self):
         # The operator also reads config.configOverrides, where the section would skip
@@ -2295,6 +2465,12 @@ class GpuMonitoringTest(unittest.TestCase):
         def titles(board):
             return {p["title"] for p in board["panels"]}
 
+        def exprs(panels):
+            for panel in panels:
+                yield from (t.get("expr", "") for t in panel.get("targets", []))
+                yield from exprs(panel.get("panels", []))
+
+        agent_query = 'daemonset="union-node-agent"'
         for values in (WATCHER, {**WATCHER, **QUARANTINE}):
             with self.subTest(values=values):
                 self.assertTrue(agent_titles <= titles(dashboard(render(values))))
@@ -2304,26 +2480,42 @@ class GpuMonitoringTest(unittest.TestCase):
             ("quarantine and the broker", {**agent("broker"), **QUARANTINE}),
         ):
             with self.subTest(case=label):
-                shown = titles(dashboard(render(values)))
+                board = dashboard(render(values))
+                shown = titles(board)
                 self.assertFalse(agent_titles & shown)
                 self.assertIn("Quarantined GPU nodes", shown)
                 self.assertIn("Critical GPU faults in the time range", shown)
+                self.assertFalse([e for e in exprs(board["panels"]) if agent_query in e])
         # A collapsed row keeps its panels in its own list, and a target may have no
-        # expr.
+        # expr. The agent panels go from the row, and the others stay.
         with tempfile.TemporaryDirectory() as directory:
             chart = Path(directory) / "dataplane"
             shutil.copytree(CHART, chart)
             path = chart / "files/dashboards/union-dataplane-gpu-faults.json"
             board = json.loads(path.read_text())
+            other = "Quarantined GPU nodes"
+            moved = agent_titles | {other}
             row = next(p for p in board["panels"] if p["type"] == "row")
             row["collapsed"] = True
-            row["panels"] = [p for p in board["panels"] if p["title"] in agent_titles]
+            row["panels"] = [p for p in board["panels"] if p["title"] in moved]
             row["targets"] = [{"refId": "A"}]
-            board["panels"] = [p for p in board["panels"] if p["title"] not in agent_titles]
+            board["panels"] = [p for p in board["panels"] if p["title"] not in moved]
             path.write_text(json.dumps(board))
             shown = dashboard(render(QUARANTINE, chart=chart))
         row = next(p for p in shown["panels"] if p["type"] == "row")
-        self.assertEqual(row["panels"], [])
+        self.assertEqual([p["title"] for p in row["panels"]], [other])
+        self.assertFalse([e for e in exprs(shown["panels"]) if agent_query in e])
+
+    def test_dashboard_with_the_watcher_is_the_source_file(self):
+        docs = render({**WATCHER, **QUARANTINE})
+        data = next(
+            d["data"]["union-dataplane-gpu-faults.json"]
+            for d in docs
+            if d["kind"] == "ConfigMap" and "union-dataplane-gpu-faults.json" in d.get("data", {})
+        )
+        source = (CHART / "files/dashboards/union-dataplane-gpu-faults.json").read_text()
+        # The |- block scalar drops the file's final newline.
+        self.assertEqual(data, source.replace("__NAMESPACE__", "union").rstrip("\n"))
 
 
 class GpuNodesApiTest(unittest.TestCase):
@@ -2340,6 +2532,14 @@ class GpuNodesApiTest(unittest.TestCase):
         self.assertIsNone(find(docs, "ClusterRole", "union-proxy-cluster-read"))
         pods = find(docs, "ClusterRole", "union-proxy-work-ns-cluster-read")
         self.assertTrue({"list", "watch"} <= rules_for(pods, "pods"))
+
+    def test_proxy_node_rule_is_on_when_the_flag_is_missing(self):
+        # helm upgrade --reuse-values from an older chart leaves the flag out.
+        for gpu_nodes in (None, {"enabled": None}):
+            with self.subTest(gpu_nodes=gpu_nodes):
+                docs = render({"singleNamespace": False, "proxy": {"gpuNodes": gpu_nodes}})
+                role = find(docs, "ClusterRole", "union-proxy-cluster-read")
+                self.assertEqual(rules_for(role, "nodes"), {"list", "watch"})
 
     def test_proxy_node_rule_flag_must_be_a_boolean(self):
         values = {"singleNamespace": False, "proxy": {"gpuNodes": {"enabled": "false"}}}
@@ -2588,8 +2788,9 @@ PROMTOOL_CASES = [
             ),
         ],
     ),
-    # A CPU-only pool keeps adding nodes while one GPU watcher stays down. The CPU nodes
-    # run no watcher, so they give no grace and the alert fires.
+    # A CPU-only pool keeps adding nodes while one GPU watcher stays down. The new CPU
+    # nodes count as grace, but the watcher on the older GPU node is not ready, so the
+    # alert fires.
     (
         [
             {
@@ -2597,6 +2798,7 @@ PROMTOOL_CASES = [
                 "values": "0x10 1x80",
             },
             {"series": 'kube_node_created{node="gpu"}', "values": f"{-DAY}x90"},
+            *watcher_pod("gpu", "1x90", "1x10 0x80"),
             *(
                 {
                     "series": f'kube_node_created{{node="cpu-{m}"}}',
@@ -2612,6 +2814,69 @@ PROMTOOL_CASES = [
                 "UnionDPGPUFaultWatcherUnavailable",
                 [fired(daemonset="union-node-agent")],
             ),
+        ],
+    ),
+    # A fleet that adds a node every 5 minutes, whose agent pod shows up 6 minutes after
+    # the node and is ready a minute later. The newest node has no pod yet, but it
+    # still counts as grace, so nothing fires.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
+                "values": "0x10 1x80",
+            },
+            {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
+            *(
+                series
+                for m in range(10, 90, 5)
+                for series in (
+                    {
+                        "series": f'kube_node_created{{node="new-{m}"}}',
+                        "values": f"_x{m} {m * 60}x{90 - m}",
+                    },
+                    *watcher_pod(
+                        f"new-{m}",
+                        f"_x{m + 6} 1x{max(84 - m, 0)}",
+                        f"_x{m + 6} 0 1x{max(83 - m, 0)}",
+                    ),
+                )
+            ),
+        ],
+        [
+            ("45m", "UnionDPGPUFaultWatcherUnavailable", []),
+            ("85m", "UnionDPGPUFaultWatcherUnavailable", []),
+        ],
+    ),
+    # Agent pods that kube-state-metrics reports before any Ready series: such a pod is
+    # not ready, so its new node counts as grace. On the old node, one series reports
+    # Ready false and another Ready true, so that agent is ready.
+    (
+        [
+            {
+                "series": 'kube_daemonset_status_number_unavailable{namespace="union", daemonset="union-node-agent"}',
+                "values": "0x10 1x80",
+            },
+            {"series": 'kube_node_created{node="old"}', "values": f"{-DAY}x90"},
+            *watcher_pod("old", "1x90", "0x90"),
+            {
+                "series": 'kube_pod_status_ready{namespace="union", pod="union-node-agent-old", condition="true", instance="ksm-b"}',
+                "values": "1x90",
+            },
+            *(
+                series
+                for m in range(11, 90, 8)
+                for series in (
+                    {
+                        "series": f'kube_node_created{{node="new-{m}"}}',
+                        "values": f"_x{m} {m * 60}x{90 - m}",
+                    },
+                    *watcher_pod(f"new-{m}", f"_x{m} 1x{90 - m}", f"_x{m + 7} 1x{max(83 - m, 0)}"),
+                )
+            ),
+        ],
+        [
+            ("45m", "UnionDPGPUFaultWatcherUnavailable", []),
+            ("85m", "UnionDPGPUFaultWatcherUnavailable", []),
         ],
     ),
     # Two watchers unavailable but only one node new in the last 10 minutes, so one is

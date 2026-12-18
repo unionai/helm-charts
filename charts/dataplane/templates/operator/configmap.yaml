@@ -30,8 +30,14 @@ data:
       {{- tpl (toYaml .) $ | nindent 6 }}
   {{- end }}
   {{- if include "gpuQuarantine.enabled" . }}
+    {{- /* The operator's own default is not dry run, so a dryRun missing after helm
+    upgrade --reuse-values from an older chart takes the chart default here. */}}
+    {{- $quarantine := deepCopy .Values.config.gpuQuarantine }}
+    {{- if kindIs "invalid" $quarantine.dryRun }}
+    {{- $_ := set $quarantine "dryRun" true }}
+    {{- end }}
     gpuQuarantine:
-      {{- toYaml .Values.config.gpuQuarantine | nindent 6 }}
+      {{- toYaml $quarantine | nindent 6 }}
   {{- end }}
     operator:
       enableTunnelService: {{ .Values.operator.enableTunnelService }}

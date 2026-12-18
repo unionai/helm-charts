@@ -124,7 +124,7 @@ spec:
           labels:
             severity: warning
             # The expression keeps no namespace, and an AlertmanagerConfig routes on it.
-            namespace: {{ .Release.Namespace }}
+            namespace: {{ .Release.Namespace | quote }}
           annotations:
             summary: "Critical GPU fault {{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }} on node {{ "{{" }} $labels.node {{ "}}" }}"
             description: >-
@@ -155,7 +155,7 @@ spec:
           for: 1h
           labels:
             severity: warning
-            namespace: {{ .Release.Namespace }}
+            namespace: {{ .Release.Namespace | quote }}
           annotations:
             summary: "GPU fault on node {{ "{{" }} $labels.node {{ "}}" }} unresolved for 1h"
             description: >-
@@ -178,10 +178,13 @@ spec:
         # pods. With the watcher alone the agent runs on GPU nodes only. Next to another
         # component it runs on every node, so CPU nodes count too. A new node counts as
         # unavailable until its agent is ready, so this fires only when, for 30m, there
-        # were more unavailable agents than nodes created in the last 10m whose agent is
-        # not ready yet. Only a node with an agent pod scheduled to it counts, and not a
-        # new node whose agent is already ready. A fleet that keeps adding nodes then does
-        # not page, and at least one agent was missing for 30m on a node at least 10m old.
+        # were more unavailable agents than nodes created in the last 10m without a ready
+        # agent, or an agent pod on a node at least 10m old was not ready. A new node
+        # counts there before its agent pod exists. A pod is ready only when some series
+        # reports Ready true for it, so a pod that kube-state-metrics does not report as
+        # ready yet is not ready. A fleet that keeps adding nodes then does not page. The
+        # second check keeps new nodes that run no agent, such as a CPU pool next to the
+        # watcher alone, from hiding a down agent on an older node.
         # It also fires when kube-state-metrics reports no agent DaemonSet at all, as after
         # the DaemonSet was deleted; one with no node to run on still reports 0 unavailable.
         - alert: UnionDPGPUFaultWatcherUnavailable
@@ -194,14 +197,28 @@ spec:
               (
                 count(
                   max by (node) (kube_node_created) > time() - 600
-                  and on(node)
+                  unless on(node)
                   max by (node) (
                     kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent"}
                     and on(namespace, pod)
-                    (kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"} == 0)
+                    (kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"} == 1)
                   )
                 )
                 or vector(0)
+              )
+              or
+              max by (namespace, daemonset) (
+                kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}
+              ) > 0
+              and on()
+              count(
+                max by (node) (
+                  kube_pod_info{namespace="{{ .Release.Namespace }}", node!="", created_by_kind="DaemonSet", created_by_name="union-node-agent"}
+                  unless on(namespace, pod)
+                  (kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"} == 1)
+                )
+                unless on(node)
+                (max by (node) (kube_node_created) > time() - 600)
               )
             )
             or

@@ -27,9 +27,10 @@ true
 helm upgrade --reuse-values keeps the values of the release, so a setting that a newer
 chart added is missing there, and a null removes a default the same way. Each setting
 below breaks the render or the pod's safety when it is missing, so it fails here,
-before any template reads it. The scalars may also not be empty. The watcher alone
-takes the gpuFaultWatcher settings, and any other shape the unionNodeAgent ones: an
-unset watcher affinity would put the privileged watcher on every node. The priority
+before any template reads it. The scalars may also not be empty. Tolerations and
+resources may be empty. The watcher alone takes the gpuFaultWatcher settings, and any
+other shape the unionNodeAgent ones: a watcher affinity with no required node selector
+term would put the privileged watcher on every node. The priority
 value counts only when the chart creates the class. Settings that the templates read
 with a default are left out.
 */}}
@@ -59,6 +60,12 @@ with a default are left out.
 {{- end -}}
 {{- if or (kindIs "invalid" $value) (and (has $path $scalars) (eq (toString $value) "")) -}}
 {{- fail (printf "%s is unset%s, and the Union node agent needs it. helm upgrade --reuse-values keeps the values of the release, which may not have this setting: upgrade with --reset-then-reuse-values, or set it." $path (ternary " or empty" "" (has $path $scalars))) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $shape "gpuFaultWatcher" -}}
+{{- $affinity := .Values.gpuFaultWatcher.affinity -}}
+{{- if not (and (kindIs "map" $affinity) (dig "nodeAffinity" "requiredDuringSchedulingIgnoredDuringExecution" "nodeSelectorTerms" list $affinity)) -}}
+{{- fail "gpuFaultWatcher.affinity needs at least one term in nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms: without one the privileged watcher would run on every node." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -242,13 +249,13 @@ The render checks, run once from the DaemonSet:
 
 {{- define "nodeAgent.selectorLabels" -}}
 app.kubernetes.io/name: union-node-agent
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
 
 {{- define "nodeAgent.labels" -}}
 {{- include "nodeAgent.selectorLabels" . }}
-platform.union.ai/service-group: {{ .Release.Name }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+platform.union.ai/service-group: {{ .Release.Name | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
 {{- /* The agent's priority class when another component runs next to the watcher, or no watcher runs. */}}

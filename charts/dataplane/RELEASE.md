@@ -7,7 +7,8 @@
 - With `singleNamespace: false`, an upgrade gives the proxy `list` and `watch` on
   nodes across the cluster (ClusterRole `<namespace>-proxy-cluster-read`), for the
   GPU view of the console. This grant is on by default (`proxy.gpuNodes.enabled:
-  true`), also when the GPU fault watcher and quarantine are off.
+  true`), also when the GPU fault watcher and quarantine are off, and when the key is
+  missing after `helm upgrade --reuse-values`.
 - The grant goes to the service account of the proxy. With
   `commonServiceAccount.enabled` (the default), that is the shared account, so every
   workload that runs on it also gets the grant.
@@ -59,7 +60,8 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 - `config.gpuQuarantine.enabled: true` turns on the quarantine controller in the
   operator. After a critical fault it taints and cordons the node until the
   `union.ai/gpu-quarantine-release` annotation releases it. `dryRun` is true by
-  default, so the controller only reports. Quarantine needs `singleNamespace: false`,
+  default, also when it is missing after `helm upgrade --reuse-values`, so the
+  controller only reports. Quarantine needs `singleNamespace: false`,
   `commonServiceAccount.enabled: false`, an operator service account that no other
   chart workload uses, and operator 2026.12.3 or later. Its events on nodes are
   granted by the Role `<namespace>-operator-node-events` in `default`. Before you turn quarantine

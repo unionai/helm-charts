@@ -78,6 +78,7 @@ broker, else readiness.
 {{- end }}
 {{- $paths := dict }}
 {{- range $mounts }}
+{{- $_ := include "nodeAgent.bool" (dict "value" .readOnly "key" (printf "readOnly of the union-node-agent mount %s" .name)) }}
 {{- $path := .mountPath | clean }}
 {{- if hasKey $paths $path }}
 {{- fail (printf "the union-node-agent mounts %s and %s both use %s. Kubernetes refuses a container with two mounts at one path: give them different paths." (get $paths $path) .name $path) }}
@@ -121,7 +122,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: union-node-agent
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "nodeAgent.labels" . | nindent 4 }}
     {{- include "dataplane.componentLabel" $component | nindent 4 }}
@@ -133,9 +134,9 @@ spec:
     type: RollingUpdate
     rollingUpdate:
       {{- if $watcherOnly }}
-      maxUnavailable: {{ .Values.gpuFaultWatcher.maxUnavailable }}
+      maxUnavailable: {{ .Values.gpuFaultWatcher.maxUnavailable | toJson }}
       {{- else }}
-      maxUnavailable: {{ .Values.unionNodeAgent.maxUnavailable }}
+      maxUnavailable: {{ .Values.unionNodeAgent.maxUnavailable | toJson }}
       {{- end }}
   template:
     metadata:
@@ -171,9 +172,9 @@ spec:
       {{- end }}
       {{- if $watcherOnly }}
       # The watcher's non-preempting class: on a full node it waits rather than evicting a task.
-      priorityClassName: {{ include "gpuFaultWatcher.priorityClassName" . }}
+      priorityClassName: {{ include "gpuFaultWatcher.priorityClassName" . | quote }}
       {{- else }}
-      priorityClassName: {{ include "nodeAgent.priorityClassName" . }}
+      priorityClassName: {{ include "nodeAgent.priorityClassName" . | quote }}
       {{- end }}
       {{- with .Values.operator.imagePullSecrets }}
       imagePullSecrets:
@@ -213,7 +214,7 @@ spec:
       containers:
         - name: union-node-agent
           image: "{{ tpl .Values.image.union.repository . }}:{{ .Values.image.union.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.image.union.pullPolicy }}
+          imagePullPolicy: {{ .Values.image.union.pullPolicy | quote }}
           terminationMessagePolicy: FallbackToLogsOnError
           args:
             - nodeagent
@@ -239,12 +240,12 @@ spec:
           ports:
             {{- if $broker }}
             - name: metrics
-              containerPort: {{ .Values.uvolMountBroker.profilerPort }}
+              containerPort: {{ .Values.uvolMountBroker.profilerPort | int }}
               protocol: TCP
             {{- end }}
             {{- if $watcher }}
             - name: gpu-metrics
-              containerPort: {{ .Values.gpuFaultWatcher.metricsPort }}
+              containerPort: {{ .Values.gpuFaultWatcher.metricsPort | int }}
               protocol: TCP
             {{- end }}
           {{- end }}
@@ -271,7 +272,7 @@ spec:
               path: /healthz
               port: gpu-metrics
             periodSeconds: 10
-            failureThreshold: {{ .Values.gpuFaultWatcher.startupFailureThreshold }}
+            failureThreshold: {{ .Values.gpuFaultWatcher.startupFailureThreshold | int }}
           livenessProbe:
             httpGet:
               path: /healthz
