@@ -2,19 +2,20 @@
 
 ## Unreleased
 
-### Proxy node read with `singleNamespace: false`
+### Proxy node and pod reads for the GPUs tab
 
-- With `singleNamespace: false`, an upgrade gives the proxy `list` and `watch` on
-  nodes across the cluster (ClusterRole `<namespace>-proxy-cluster-read`), for the
-  GPU view of the console. This grant is on by default (`proxy.gpuNodes.enabled:
-  true`), also when the GPU fault watcher and quarantine are off, and when the key is
-  missing after `helm upgrade --reuse-values`.
-- The grant goes to the service account of the proxy. With
-  `commonServiceAccount.enabled` (the default), that is the shared account, so every
-  workload that runs on it also gets the grant.
-- To keep the proxy off nodes, set `proxy.gpuNodes.enabled: false`. The GPU view of
-  the console then shows no node data. With `singleNamespace` the proxy gets no node
-  grant.
+- An upgrade gives the proxy `list` and `watch` on nodes across the cluster, and with
+  `singleNamespace` also on pods, in the ClusterRole `<namespace>-proxy-cluster-read`,
+  for the console's GPUs tab. With `singleNamespace: false` the proxy already reads
+  pods in every namespace. The grant is on by default (`proxy.gpuNodes.enabled: true`),
+  also when the GPU fault watcher and quarantine are off, and when the key is missing
+  after `helm upgrade --reuse-values`.
+- With `commonServiceAccount.enabled` (the default) the grant goes to the shared
+  account, which already has these reads from other roles at default values. With
+  `commonServiceAccount.enabled: false` it is a new cluster-wide read for
+  `proxy-system`.
+- To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
+  data unless the proxy's account has these reads from another role.
 
 ### Union node agent (opt-in)
 
@@ -66,11 +67,15 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   chart workload uses, and operator 2026.12.3 or later. Its events on nodes are
   granted by the Role `<namespace>-operator-node-events` in `default`. Before you turn quarantine
   off, release the quarantined nodes (README, "Turning quarantine off").
-- With `monitoring.serviceMonitors.enabled`, the watcher is scraped. With
+- With `monitoring.serviceMonitors.enabled`, the PodMonitor `union-gpufaultwatcher`
+  scrapes each agent pod. The embedded Prometheus gets a `gpufaultwatcher` job and keeps
+  the kube-state-metrics series the alerts read. Its ConfigMap template adds these to
+  `prometheus.extraScrapeConfigs`, so `helm upgrade --reuse-values` keeps them. With
   `monitoring.alerting.enabled`, four alerts are added: a recent critical fault, a
-  fault unresolved for 1h, a node held in quarantine for 1h and nodes without a
-  ready node agent for 30m. With `monitoring.dashboards.enabled`, a GPU faults dashboard
-  is added.
+  fault unresolved for 1h, a node held in quarantine for 1h and an agent pod not ready
+  for 30m. With `monitoring.dashboards.enabled`, a GPU faults dashboard is added.
+- Turn on the watcher and quarantine in one release per cluster only, in the same
+  release (README, "GPU fault handling").
 
 ### GPU fault watcher with singleNamespace
 
@@ -83,9 +88,9 @@ All of these are off by default. See "GPU fault handling" in the chart README.
   `default`, where node events go, and the own-node events admission policy refuses
   events about a node. The DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a
   Union release with unionai/cloud#21288 logs a fault that no pod held in place of a
-  node event. Older releases ignore the variable, so the API server refuses the node
-  event and `union_gpufaultwatcher_events_dropped_total` goes up. A critical fault
-  still sets `GPUXidCritical`.
+  node event. An older image ignores the variable: the API server refuses each node
+  event, the watcher logs the refusal, and `union_gpufaultwatcher_events_dropped_total`
+  goes up. A critical fault still sets `GPUXidCritical`.
 - With `singleNamespace`, the render fails with `unionNodeAgent.restrictNodeWrites:
   false` and on a cluster that does not serve ValidatingAdmissionPolicy, because the
   own-node admission policies hold the node status and event writes to the node of the
