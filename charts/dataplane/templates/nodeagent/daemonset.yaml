@@ -20,7 +20,8 @@ places it, on GPU nodes only.
 Host mounts: no mount may sit inside the broker's Bidirectional kubelet mount. A
 nested mount propagates back to the host and is copied onto every earlier copy on each
 container start. The render fails when one would. With a component that calls the API, no mount
-may overlap the service account token path either.
+may be at or below the service account token path, and no read-only or Bidirectional
+mount may hold it.
 */}}
 {{- include "nodeAgent.validate" . }}
 {{- if include "nodeAgent.enabled" . }}
@@ -85,14 +86,23 @@ broker, else readiness.
 {{- end }}
 {{- /*
 Kubernetes adds the service account token mount when the pod uses the API, but not to a
-container that already mounts its path. A mount above or below the path also changes
-what the agent reads there, so no mount may overlap it.
+container that already mounts its path or a path below it. A parent mount is fine
+unless it is read-only, where the runtime cannot make the mount point, or
+Bidirectional, which propagates the token mount to the host. /var/run links to /run in
+most images, so both paths count.
 */}}
-{{- $token := "/var/run/secrets/kubernetes.io/serviceaccount" }}
 {{- if $usesAPI }}
+{{- range $token := list "/var/run/secrets/kubernetes.io/serviceaccount" "/run/secrets/kubernetes.io/serviceaccount" }}
 {{- range $mounts }}
-{{- if or (include "dataplane.pathWithin" (dict "path" .mountPath "dir" $token)) (include "dataplane.pathWithin" (dict "path" $token "dir" .mountPath)) }}
-{{- fail (printf "the union-node-agent mount %s (%s) overlaps the service account token path %s. Kubernetes does not add the token to a container that mounts that path, and a mount above or below it hides or splits the token, so the agent cannot call the API. Give %s a path that is not at, above or below %s." .name .mountPath $token .name $token) }}
+{{- if include "dataplane.pathWithin" (dict "path" .mountPath "dir" $token) }}
+{{- fail (printf "the union-node-agent mount %s (%s) is at or below the service account token path %s. Kubernetes does not add the token to a container that mounts that path, so the agent cannot call the API. Give %s a path outside %s." .name .mountPath $token .name $token) }}
+{{- else if include "dataplane.pathWithin" (dict "path" $token "dir" .mountPath) }}
+{{- if .readOnly }}
+{{- fail (printf "the union-node-agent mount %s (%s) is read-only and holds the service account token path %s. The container runtime cannot make the token mount point in a read-only mount. Make %s writable or give it a path that does not hold %s." .name .mountPath $token .name $token) }}
+{{- else if eq (.mountPropagation | default "") "Bidirectional" }}
+{{- fail (printf "the union-node-agent mount %s (%s) is Bidirectional and holds the service account token path %s. The token mount would propagate to the host. Give %s a path that does not hold %s." .name .mountPath $token .name $token) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

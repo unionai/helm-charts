@@ -1,4 +1,27 @@
 {{- /*
+The panels of .panels that do not read the union-node-agent DaemonSet, as JSON
+{"panels": [...]}. A collapsed row keeps its panels in its own list, so rows are
+filtered too.
+*/}}
+{{- define "gpuFaults.panelsWithoutAgent" -}}
+{{- $kept := list -}}
+{{- range $panel := . -}}
+{{- $agent := false -}}
+{{- range $panel.targets -}}
+{{- if contains "daemonset=\"union-node-agent\"" (.expr | default "") -}}
+{{- $agent = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $agent -}}
+{{- if $panel.panels -}}
+{{- $_ := set $panel "panels" (include "gpuFaults.panelsWithoutAgent" $panel.panels | fromJson).panels -}}
+{{- end -}}
+{{- $kept = append $kept $panel -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (dict "panels" $kept) -}}
+{{- end -}}
+{{- /*
 GPU fault handling dashboard, shipped as its own ConfigMap only when the watcher or
 the quarantine is enabled, since its panels read their metrics. Without the watcher,
 the panels that read the union-node-agent DaemonSet are left out: the agent can run
@@ -10,19 +33,7 @@ readiness or the broker, and its pods would show as ready fault watchers.
 {{- $board := .Files.Get "files/dashboards/union-dataplane-gpu-faults.json" | replace "__NAMESPACE__" .Release.Namespace }}
 {{- if not (include "gpuFaultWatcher.enabled" .) }}
 {{- $parsed := fromJson $board }}
-{{- $panels := list }}
-{{- range $panel := $parsed.panels }}
-{{- $agent := false }}
-{{- range $panel.targets }}
-{{- if contains "daemonset=\"union-node-agent\"" .expr }}
-{{- $agent = true }}
-{{- end }}
-{{- end }}
-{{- if not $agent }}
-{{- $panels = append $panels $panel }}
-{{- end }}
-{{- end }}
-{{- $_ := set $parsed "panels" $panels }}
+{{- $_ := set $parsed "panels" (include "gpuFaults.panelsWithoutAgent" $parsed.panels | fromJson).panels }}
 {{- $board = toPrettyJson $parsed }}
 {{- end }}
 apiVersion: v1

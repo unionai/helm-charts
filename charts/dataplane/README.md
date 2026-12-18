@@ -579,10 +579,13 @@ containerd could not start containers. So:
   mount, for example a `uvolMountBroker.socketDir` or a `gpuFaultWatcher.config.stateDir`
   inside the kubelet directory.
 - With readiness or the watcher, the agent calls the API, so the render also fails if
-  any mount of the agent is at, above or below the service account token path
-  `/var/run/secrets/kubernetes.io/serviceaccount`. Kubernetes does not add the token to
-  a container that mounts that path. This includes a `kubeletDir` that holds the path
-  and the mounts in `nodeobserver.additionalVolumeMounts`.
+  a mount of the agent is at or below the service account token path
+  `/var/run/secrets/kubernetes.io/serviceaccount` (or `/run/secrets/...`, since
+  `/var/run` links to `/run` in most images). Kubernetes does not add the token to a
+  container that mounts that path. A mount that holds the path fails only when it is
+  read-only, where the token mount point cannot be made, or Bidirectional, such as a
+  `kubeletDir` that holds the path. This includes the mounts in
+  `nodeobserver.additionalVolumeMounts`.
 - The standalone `union-uvol-broker` fails the same way when `uvolMountBroker.kubeletDir`
   holds one of its other mounts, `/etc/union` and `/dev/fuse` included.
 
