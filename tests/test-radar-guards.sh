@@ -1215,5 +1215,34 @@ must_fail "list the ingress controller in radar.proxyNetworkPolicy.from" --set r
 must_render --set radar.enabled=true --set ingress.enabled=true --set ingress-nginx.enabled=true \
   --set ingress-nginx.namespaceOverride=union
 
+# Review fix15 SHOULD: S3-compatible storage off AWS (an endpoint that is not amazonaws.com, or
+# type minio) has no bucket deny the chart knows of, so writes need radar.storageDenyConfigured.
+unknown_cloud="the chart cannot tell the cloud of the storage"
+s3_rows=(
+  "--set provider=aws --set storage.provider=compat --set storage.endpoint=https://minio.example:9000|$unknown_cloud"
+  "--set storage.provider=compat --set storage.endpoint=https://acct.r2.cloudflarestorage.com|$unknown_cloud"
+  "--set provider=aws --set storage.provider=custom --set storage.custom.type=minio|$unknown_cloud"
+  "--set storage.provider=custom --set storage.custom.type=s3 --set storage.custom.connection.endpoint=http://ceph.example|$unknown_cloud"
+  "--set storage.provider=compat --set storage.endpoint=https://s3.us-east-1.amazonaws.com|"
+  "--set storage.provider=aws|"
+  "--set provider=aws --set storage.provider=aws|"
+)
+for row in "${s3_rows[@]}"; do
+  # shellcheck disable=SC2086
+  if [ -n "${row#*|}" ]; then
+    must_fail "${row#*|}" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true ${row%%|*}
+    must_render -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set radar.storageDenyConfigured=true ${row%%|*}
+  else
+    must_render -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true ${row%%|*}
+  fi
+done
+# Review fix15 LOW: radar.auth.appId, as the pods get it, is not one of the operator's apps.
+printf 'radar:\n  auth:\n    appId: '"'"'{{ tpl .Values.secrets.admin.clientId . }}'"'"'\n' >"$tmp/opapp.yaml"
+must_fail "but it is the operator's app (secrets.admin.clientId)" -f "$tmp/secure.yaml" -f "$tmp/opapp.yaml" --set radar.config.fix.enabled=true
+must_fail "the reads of radar.agent need radar.auth.appId to be Radar's own app" -f "$tmp/agent.yaml" -f "$tmp/opapp.yaml"
+must_fail "but it is the operator's app (config.union.auth.clientId)" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true \
+  --set config.union.auth.clientId=other-op --set radar.auth.appId=other-op
+must_render -f "$tmp/secure.yaml" -f "$tmp/opapp.yaml"
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

@@ -65,6 +65,25 @@ give it, so the guards check the app the pods use.
 {{- end -}}
 
 {{/*
+Fails the render when radar.auth.appId, as the pods get it (radar.appId), is one of the operator's
+apps: secrets.admin.clientId (the operator's, and Prometheus's remote write) or
+config.union.auth.clientId (the leaseworker's and the operator's union config), each after tpl.
+Takes (list <root> <what needs Radar's own app, for the message>).
+*/}}
+{{- define "radar.appIdNotOperator" -}}
+{{- $root := index . 0 }}
+{{- $app := include "radar.appId" $root }}
+{{- $what := index . 1 }}
+{{- range $path := list "secrets.admin.clientId" "config.union.auth.clientId" }}
+{{- $v := $root.Values }}
+{{- range $p := splitList "." $path }}{{ if kindIs "map" $v }}{{ $v = get $v $p }}{{ end }}{{ end }}
+{{- if and $app (not (kindIs "map" $v)) (eq $app (tpl (toString ($v | default "")) $root | trim)) }}
+{{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but it is the operator's app (%s): create the Radar app (provisionctl) and set its id" $what $path) }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
 config.union.connection after the tpl the runtime's config.yaml gives it (templates/radar/configmap.yaml),
 as YAML: radar.keySpelling and the agent's RADAR_AGENT_FLYTE_ENDPOINT read it here.
 */}}
@@ -140,9 +159,10 @@ agent:
 The cloud signals of the cluster, as JSON {provider, storage, prefix}, each "", aws, gcp, azure or
 unknown. provider is the provider value after tpl. storage is the storage the Radar runtime and the
 loaders load, read from the rendered storage config (the radar ConfigMap's storage.yaml, the same
-text: tpl of the storage helper), keys in any case as the loader reads them: type s3 or minio, or
-stow of kind s3, is aws; stow azure is azure; stow google is gcp; anything else, or a stow kind
-that cannot be read, is unknown. prefix is the scheme of the rendered metadata prefix: s3 aws;
+text: tpl of the storage helper), keys in any case as the loader reads them: type s3, or stow of
+kind s3, without an endpoint or with an amazonaws.com one, is aws; stow azure is azure; stow
+google is gcp; anything else (minio, S3 elsewhere, local, a stow kind that cannot be read) is
+unknown. prefix is the scheme of the rendered metadata prefix: s3 aws;
 abfs, abfss, azblob, wasb, wasbs azure; gs gcp; another scheme unknown.
 */}}
 {{- define "radar.cloudSignals" -}}
@@ -153,14 +173,27 @@ abfs, abfss, azblob, wasb, wasbs azure; gs gcp; another scheme unknown.
 {{- range $k, $v := $file }}{{ if and (eq (lower $k) "storage") (kindIs "map" $v) }}{{ $st = $v }}{{ end }}{{ end -}}
 {{- $type := "" -}}
 {{- $stow := dict -}}
+{{- $connection := dict -}}
 {{- range $k, $v := $st -}}
 {{- if eq (lower $k) "type" }}{{ $type = lower (toString $v) | trim }}{{ end -}}
 {{- if and (eq (lower $k) "stow") (kindIs "map" $v) }}{{ $stow = $v }}{{ end -}}
+{{- if and (eq (lower $k) "connection") (kindIs "map" $v) }}{{ $connection = $v }}{{ end -}}
 {{- end -}}
 {{- $kind := "" -}}
-{{- range $k, $v := $stow }}{{ if eq (lower $k) "kind" }}{{ $kind = lower (toString $v) | trim }}{{ end }}{{ end -}}
+{{- $stowConfig := dict -}}
+{{- range $k, $v := $stow -}}
+{{- if eq (lower $k) "kind" }}{{ $kind = lower (toString $v) | trim }}{{ end -}}
+{{- if and (eq (lower $k) "config") (kindIs "map" $v) }}{{ $stowConfig = $v }}{{ end -}}
+{{- end -}}
+{{- /* The S3 endpoint: the stow config's for stow, the connection's for type s3. S3 is AWS only
+       without one or with an AWS one; S3-compatible storage elsewhere (MinIO, Ceph, R2, OCI) has no
+       deny of Radar's bucket the chart knows of, so it is unknown. */ -}}
+{{- $endpoint := "" -}}
+{{- range $k, $v := (ternary $stowConfig $connection (eq $type "stow")) }}{{ if eq (lower $k) "endpoint" }}{{ $endpoint = $v | default "" | toString | trim }}{{ end }}{{ end -}}
+{{- $host := regexReplaceAll ":[0-9]+$" (regexReplaceAll "[/?#].*$" (regexReplaceAll "^[A-Za-z][A-Za-z0-9+.-]*://" $endpoint "") "") "" | lower -}}
+{{- $awsEndpoint := or (not $host) (regexMatch "(^|\\.)amazonaws\\.com(\\.cn)?$" $host) -}}
 {{- $storage := "unknown" -}}
-{{- if or (has $type (list "s3" "minio")) (and (eq $type "stow") (eq $kind "s3")) }}{{ $storage = "aws" -}}
+{{- if and (or (eq $type "s3") (and (eq $type "stow") (eq $kind "s3"))) $awsEndpoint }}{{ $storage = "aws" -}}
 {{- else if and (eq $type "stow") (eq $kind "azure") }}{{ $storage = "azure" -}}
 {{- else if and (eq $type "stow") (eq $kind "google") }}{{ $storage = "gcp" }}{{ end -}}
 {{- $scheme := lower (regexFind "^[A-Za-z0-9+.-]+://" (include "storage.metadata-prefix" .)) | trimSuffix "://" -}}
@@ -1034,6 +1067,7 @@ for (unionai/cloud radar/README.md, Security).
 {{- if not (include "radar.appId" .) }}
 {{- fail "radar: fixes and jobs need radar.auth.appId (the cluster's Radar app), not the operator's app" }}
 {{- end }}
+{{- include "radar.appIdNotOperator" (list . "fixes and jobs") }}
 {{- if not .Values.radar.signing.secretName }}
 {{- fail "radar: fixes and jobs need radar.signing.secretName, so a task pod cannot forge approvals" }}
 {{- end }}
@@ -1071,6 +1105,7 @@ for (unionai/cloud radar/README.md, Security).
 {{- if not (include "radar.appId" .) }}
 {{- fail "radar.agent needs radar.auth.appId, the cluster's view-only Radar app; it never reads with the operator's app" }}
 {{- end }}
+{{- include "radar.appIdNotOperator" (list . "the reads of radar.agent") }}
 {{- include "radar.agent.modelGuards" . }}
 {{- if not (include "apps.enabled" .) }}
 {{- fail "radar.agent runs as a Knative service and needs app serving: set apps.enabled" }}
