@@ -1286,7 +1286,7 @@ appid_rows=(
   "--set config.configOverrides.clusterData.appId=other-op|(ConfigMap union-operator, config-overrides.yaml: clusterData.appId)"
   "--set config.union.auth.clientId=other-op|(config.union.auth.clientId)"
   "--set-json operator.podEnv=[{\"name\":\"EXTRA_CLIENT_ID\",\"value\":\"other-op\"}]|variable EXTRA_CLIENT_ID)"
-  "--set-json operator.podEnv=[{\"name\":\"EXTRA_CLIENT_ID\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"s\",\"key\":\"k\"}}}]|takes its client id from valueFrom"
+  "--set-json operator.podEnv=[{\"name\":\"EXTRA_CLIENT_ID\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"s\",\"key\":\"k\"}}}]|takes its client id from valueFrom, which the chart cannot compare: set it with value, so the chart can compare it with radar.auth.appId"
 )
 for row in "${appid_rows[@]}"; do
   # shellcheck disable=SC2086
@@ -1296,7 +1296,10 @@ for row in "${appid_rows[@]}"; do
     --set radar.auth.appId=other-op ${row%%|*}
 done
 must_fail "(secrets.admin.clientId)" "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.auth.appId=test-auth-client-id
-# Another app id there is fine.
+# Another app id there is fine, and so are the cloud workload identities, from valueFrom too.
+for name in AZURE_CLIENT_ID azure_client_id DEFAULT_IDENTITY_CLIENT_ID; do
+  must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set-json "operator.podEnv=[{\"name\":\"$name\",\"valueFrom\":{\"configMapKeyRef\":{\"name\":\"c\",\"key\":\"k\"}}}]"
+done
 must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set config.configOverrides.union.auth.clientId=another-app
 
 # The same review's audit: the operator proxy reads and writes Radar's storageContainer through the

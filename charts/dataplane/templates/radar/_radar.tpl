@@ -74,7 +74,7 @@ for the message> <radar.operatorAppIds parsed>).
 {{- $what := index . 1 }}
 {{- range $id := index . 2 }}
 {{- if eq (len $id) 1 }}
-{{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but %s takes its client id from valueFrom, which the chart cannot compare: set it with value" $what (index $id 0)) }}
+{{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but %s takes its client id from valueFrom, which the chart cannot compare: set it with value, so the chart can compare it with radar.auth.appId" $what (index $id 0)) }}
 {{- else if and $app (eq $app (index $id 1)) }}
 {{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but it is the operator's app (%s): create the Radar app (provisionctl) and set its id" $what (index $id 0)) }}
 {{- end }}
@@ -91,7 +91,9 @@ the one a loader keeps, so the compare fails closed. Takes (list <root> <radar.p
   webhook), from radar.loadedConfig, so config.configOverrides (config-overrides.yaml) and every
   other values path that reaches a file count;
 - each variable of radar.podEnv whose name holds CLIENT_ID or APP_ID (any case, _ ignored), as
-  [<where>] when it comes from valueFrom.
+  [<where>] when it comes from valueFrom. Cloud workload identities are not OAuth apps and are left
+  out: AZURE_CLIENT_ID and DEFAULT_IDENTITY_CLIENT_ID (azure-sdk-for-go azidentity v1.15.0
+  azidentity.go:31, managed_identity_client.go:25; aws-sdk-go-v2 config v1.33.26 reads none).
 */}}
 {{- define "radar.operatorAppIds" -}}
 {{- $root := index . 0 }}
@@ -106,7 +108,7 @@ the one a loader keeps, so the compare fails closed. Takes (list <root> <radar.p
 {{- $e := index $p 1 }}
 {{- if kindIs "map" $e }}
 {{- $n := upper (replace "_" "" (toString $e.name)) }}
-{{- if or (contains "CLIENTID" $n) (contains "APPID" $n) }}
+{{- if and (or (contains "CLIENTID" $n) (contains "APPID" $n)) (not (has $n (list "AZURECLIENTID" "DEFAULTIDENTITYCLIENTID"))) }}
 {{- $where := printf "%s, variable %s" (index $p 0) $e.name }}
 {{- if hasKey $e "valueFrom" }}{{ $ids = append $ids (list $where) }}
 {{- else }}{{ $ids = append $ids (list $where (trim (toString ($e.value | default "")))) }}{{ end }}
