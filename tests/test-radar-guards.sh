@@ -1244,5 +1244,37 @@ must_fail "but it is the operator's app (config.union.auth.clientId)" -f "$tmp/s
   --set config.union.auth.clientId=other-op --set radar.auth.appId=other-op
 must_render -f "$tmp/secure.yaml" -f "$tmp/opapp.yaml"
 
+# Review fix16 SHOULD: an AWS SDK variable that sends S3 elsewhere (aws-sdk-go-v2 config, in any
+# case, in any env the Radar runtime or the loader pods get) makes the storage's cloud unknown.
+# Each row: helm args, then the variable the message names.
+radar_secure=("$SCRIPT_DIR/values/dataplane.radar-secure.yaml")
+read -r -a secure_vals <<<"$(head -n 10 "${radar_secure[0]}" | grep "^# helm-values:" | sed 's/^# helm-values://' | tr ',' '\n' | xargs -I{} echo --values "$chart/{}" | tr '\n' ' ')"
+endpoint_rows=(
+  "--set additionalPodEnvVars.AWS_ENDPOINT_URL_S3=http://minio:9000|AWS_ENDPOINT_URL_S3"
+  "--set additionalPodEnvVars.AWS_ENDPOINT_URL=http://minio:9000|AWS_ENDPOINT_URL"
+  "--set additionalPodEnvVars.AWS_ENDPOINT_URL_STS=http://sts.example|AWS_ENDPOINT_URL_STS"
+  "--set additionalPodEnvVars.aws_endpoint_url_s3=http://minio:9000|aws_endpoint_url_s3"
+  "--set additionalPodEnvVars.AWS_CONFIG_FILE=/etc/aws/config|AWS_CONFIG_FILE"
+  "--set additionalPodEnvVars.AWS_SHARED_CREDENTIALS_FILE=/etc/aws/credentials|AWS_SHARED_CREDENTIALS_FILE"
+  "--set additionalPodEnvVars.AWS_PROFILE=minio|AWS_PROFILE"
+  "--set additionalPodEnvVars.AWS_DEFAULT_PROFILE=minio|AWS_DEFAULT_PROFILE"
+  "--set-json proxy.podEnv=[{\"name\":\"AWS_ENDPOINT_URL_S3\",\"value\":\"http://minio:9000\"}]|container operator-proxy: AWS_ENDPOINT_URL_S3"
+  "--set-json operator.podEnv=[{\"name\":\"AWS_PROFILE\",\"value\":\"x\"}]|container operator: AWS_PROFILE"
+)
+for row in "${endpoint_rows[@]}"; do
+  # shellcheck disable=SC2086
+  must_fail "${row#*|} can send S3 to another endpoint" "${secure_vals[@]}" -f "${radar_secure[0]}" \
+    --set radar.config.fix.enabled=true ${row%%|*}
+  # shellcheck disable=SC2086
+  must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.config.fix.enabled=true \
+    --set radar.storageDenyConfigured=true ${row%%|*}
+done
+must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.config.fix.enabled=true
+# Without writes the variable does not matter to the guard.
+must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.config.fix.enabled=false --set additionalPodEnvVars.AWS_ENDPOINT_URL_S3=http://minio:9000
+# Review fix16 LOW: a fully qualified AWS endpoint (one trailing dot) is AWS.
+must_render -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set storage.provider=compat \
+  --set storage.endpoint=https://s3.amazonaws.com.
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

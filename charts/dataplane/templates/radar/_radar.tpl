@@ -190,7 +190,7 @@ abfs, abfss, azblob, wasb, wasbs azure; gs gcp; another scheme unknown.
        deny of Radar's bucket the chart knows of, so it is unknown. */ -}}
 {{- $endpoint := "" -}}
 {{- range $k, $v := (ternary $stowConfig $connection (eq $type "stow")) }}{{ if eq (lower $k) "endpoint" }}{{ $endpoint = $v | default "" | toString | trim }}{{ end }}{{ end -}}
-{{- $host := regexReplaceAll ":[0-9]+$" (regexReplaceAll "[/?#].*$" (regexReplaceAll "^[A-Za-z][A-Za-z0-9+.-]*://" $endpoint "") "") "" | lower -}}
+{{- $host := regexReplaceAll ":[0-9]+$" (regexReplaceAll "[/?#].*$" (regexReplaceAll "^[A-Za-z][A-Za-z0-9+.-]*://" $endpoint "") "") "" | lower | trimSuffix "." -}}
 {{- $awsEndpoint := or (not $host) (regexMatch "(^|\\.)amazonaws\\.com(\\.cn)?$" $host) -}}
 {{- $storage := "unknown" -}}
 {{- if and (or (eq $type "s3") (and (eq $type "stow") (eq $kind "s3"))) $awsEndpoint }}{{ $storage = "aws" -}}
@@ -227,7 +227,8 @@ cloud than the storage's gcp or azure.
 {{/*
 The cloud the write guard checks the bucket deny for: gcp or azure when any signal says so, or
 "unknown" when one cannot be told (fail closed: only AWS has the deny without
-radar.storageDenyConfigured). "" for AWS.
+radar.storageDenyConfigured). "" for AWS. The guard checks radar.endpointEnv beside it: an
+AWS endpoint variable in the pods' env makes S3 go elsewhere.
 */}}
 {{- define "radar.denyCloud" -}}
 {{- $s := include "radar.cloudSignals" . | fromJson -}}
@@ -629,33 +630,66 @@ unless the entry is the one the chart sets.
 */}}
 {{- define "radar.configEnv" -}}
 {{- $found := list }}
-{{- range $file := list "operator/deployment.yaml" "operator/deployment-proxy.yaml" "dataproxy/deployment.yaml" "leaseworker/deployment.yaml" "inline-leaseworker/deployment.yaml" "propeller/deployment.yaml" "clusterresourcesync/deployment.yaml" "webhook/deployment.yaml" }}
-{{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
-{{- $obj := fromYaml $doc }}
-{{- $pod := dig "spec" "template" "spec" dict $obj }}
-{{- range $c := concat ($pod.containers | default list) ($pod.initContainers | default list) }}
-{{- if $c.envFrom }}
-{{- $found = append $found (list (printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name) "envFrom") }}
-{{- end }}
-{{- $where := printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name }}
-{{- range $e := $c.env | default list }}
-{{- if contains "." (toString $e.name) }}
+{{- range $p := include "radar.podEnv" . | fromJsonArray }}
+{{- $where := index $p 0 }}
+{{- $e := index $p 1 }}
+{{- if not (kindIs "map" $e) }}
+{{- $found = append $found (list $where "envFrom") }}
+{{- else if contains "." (toString $e.name) }}
 {{- $found = append $found (list $where $e.name) }}
 {{- else if not (include "radar.directEnvAllowed" (list $ $e)) }}
 {{- $found = append $found (list $where $e.name "direct") }}
 {{- end }}
 {{- end }}
+{{- toJson $found }}
+{{- end -}}
+
+{{/*
+Every env entry of the pods whose config the guards check, as JSON [[<where>, <entry>], ...]: each
+container and init container of the rendered Deployments of the operator, its proxy, the
+dataproxy, the leaseworkers, propeller, clusterresourcesync and the pod webhook, and the
+chart-wide variables Radar's runtime and agent get (radar.additionalEnv; their other variables
+are the chart's own). envFrom counts as the entry "envFrom", whose names cannot be read.
+*/}}
+{{- define "radar.podEnv" -}}
+{{- $found := list }}
+{{- range $file := list "operator/deployment.yaml" "operator/deployment-proxy.yaml" "dataproxy/deployment.yaml" "leaseworker/deployment.yaml" "inline-leaseworker/deployment.yaml" "propeller/deployment.yaml" "clusterresourcesync/deployment.yaml" "webhook/deployment.yaml" }}
+{{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
+{{- $obj := fromYaml $doc }}
+{{- $pod := dig "spec" "template" "spec" dict $obj }}
+{{- range $c := concat ($pod.containers | default list) ($pod.initContainers | default list) }}
+{{- $where := printf "%s %s, container %s" $obj.kind (dig "metadata" "name" "" $obj) $c.name }}
+{{- if $c.envFrom }}{{ $found = append $found (list $where "envFrom") }}{{ end }}
+{{- range $e := $c.env | default list }}{{ $found = append $found (list $where $e) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- range $e := include "radar.additionalEnv" $ | fromYamlArray }}
-{{- if contains "." (toString $e.name) }}
-{{- $found = append $found (list "Radar's runtime and agent (additionalPodEnvVars)" $e.name) }}
-{{- else if not (include "radar.directEnvAllowed" (list $ $e)) }}
-{{- $found = append $found (list "Radar's runtime and agent (additionalPodEnvVars)" $e.name "direct") }}
-{{- end }}
+{{- $found = append $found (list "Radar's runtime and agent (additionalPodEnvVars)" $e) }}
 {{- end }}
 {{- toJson $found }}
+{{- end -}}
+
+{{/*
+The first env variable of radar.podEnv that sends the AWS SDK (aws-sdk-go-v2 config, which stow's
+S3 client uses: flyteorg/stow s3/config.go) to another S3 endpoint, or to a shared config file
+that may name one, as "<where>: <name>", any key case. In aws-sdk-go-v2/config v1.33.26
+env_config.go: AWS_ENDPOINT_URL (:76, read at :417), AWS_ENDPOINT_URL_<SERVICE> such as
+AWS_ENDPOINT_URL_S3 (:706), AWS_CONFIG_FILE (:43), AWS_SHARED_CREDENTIALS_FILE (:41), AWS_PROFILE
+(:38) and AWS_DEFAULT_PROFILE (:39), which pick a profile of a shared config file.
+*/}}
+{{- define "radar.endpointEnv" -}}
+{{- $hit := "" }}
+{{- range $p := include "radar.podEnv" . | fromJsonArray }}
+{{- $e := index $p 1 }}
+{{- if and (not $hit) (kindIs "map" $e) }}
+{{- $n := upper (toString $e.name) }}
+{{- if or (regexMatch "^AWS_ENDPOINT_URL(_.+)?$" $n) (has $n (list "AWS_CONFIG_FILE" "AWS_SHARED_CREDENTIALS_FILE" "AWS_PROFILE" "AWS_DEFAULT_PROFILE")) }}
+{{- $hit = printf "%s: %s" (index $p 0) $e.name }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $hit -}}
 {{- end -}}
 
 {{/*
@@ -1059,8 +1093,13 @@ for (unionai/cloud radar/README.md, Security).
        so writes stay off unless the values say the deny in radar/README.md (Radar's bucket,
        step 4) is in place. */}}
 {{- $cloud := include "radar.denyCloud" . }}
+{{- with include "radar.endpointEnv" . }}
+{{- if not $.Values.radar.storageDenyConfigured }}
+{{- fail (printf "radar: fixes and jobs need radar.storageDenyConfigured here: %s can send S3 to another endpoint or shared config file (aws-sdk-go-v2), so the chart cannot tell the cloud of Radar's bucket, and only AWS has Radar's bucket deny for other identities. Remove the variable, or set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured" .) }}
+{{- end }}
+{{- end }}
 {{- if and (eq $cloud "unknown") (not .Values.radar.storageDenyConfigured) }}
-{{- fail "radar: fixes and jobs need radar.storageDenyConfigured here: the chart cannot tell the cloud of the storage (provider, the rendered storage config and the metadata prefix), and only AWS has Radar's bucket deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" }}
+{{- fail "radar: fixes and jobs need radar.storageDenyConfigured here: the chart cannot tell the cloud of the storage (provider, the rendered storage config, the metadata prefix and the AWS endpoint variables in the pods' env), and only AWS has Radar's bucket deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" }}
 {{- else if and $cloud (not .Values.radar.storageDenyConfigured) }}
 {{- fail (printf "radar: fixes and jobs are not available on %s yet: Radar's bucket has no deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" $cloud) }}
 {{- end }}
