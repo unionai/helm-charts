@@ -56,6 +56,22 @@ platform.union.ai/service-group: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{/*
+radar.auth.appId after the tpl that the runtime's clientId and the agent's RADAR_AGENT_FLYTE_CLIENT_ID
+give it, so the guards check the app the pods use.
+*/}}
+{{- define "radar.appId" -}}
+{{- tpl (.Values.radar.auth.appId | default "" | toString) . | trim -}}
+{{- end -}}
+
+{{/*
+config.union.connection after the tpl the runtime's config.yaml gives it (templates/radar/configmap.yaml),
+as YAML: radar.keySpelling and the agent's RADAR_AGENT_FLYTE_ENDPOINT read it here.
+*/}}
+{{- define "radar.connection" -}}
+{{- tpl (toYaml (dig "union" "connection" dict (.Values.config | default dict))) . -}}
+{{- end -}}
+
 {{- define "radar.org" -}}
 {{- tpl .Values.orgName . -}}
 {{- end -}}
@@ -121,45 +137,70 @@ agent:
 {{- end -}}
 
 {{/*
-The cluster's cloud: what Radar prices issues for (radar.config.detectors.cost.cloud) and what the
-write guard checks (radar.guards). provider, else the cloud of the cluster's storage: gcp for GCS,
-custom stow storage of kind azure or google as the union-operator
-chart reads it (operator/deploy/helm/templates/_helpers.tpl, radar.cloud), and a metadata prefix
-on Azure Blob storage (abfs, abfss, azblob, wasb, wasbs) or GCS (gs). Empty when none says, which
-the Radar runtime takes as the usage price table's own cloud (AWS).
+The cloud signals of the cluster, as JSON {provider, storage, prefix}, each "", aws, gcp, azure or
+unknown. provider is the provider value after tpl. storage is the storage the Radar runtime and the
+loaders load, read from the rendered storage config (the radar ConfigMap's storage.yaml, the same
+text: tpl of the storage helper), keys in any case as the loader reads them: type s3 or minio, or
+stow of kind s3, is aws; stow azure is azure; stow google is gcp; anything else, or a stow kind
+that cannot be read, is unknown. prefix is the scheme of the rendered metadata prefix: s3 aws;
+abfs, abfss, azblob, wasb, wasbs azure; gs gcp; another scheme unknown.
 */}}
-{{- define "radar.cloud" -}}
-{{- $provider := lower (tpl (.Values.provider | default "" | toString) .) -}}
-{{- $storage := tpl (.Values.storage.provider | default "" | toString) . -}}
-{{- /* The stow keys in any case: the storage config's loader matches keys case-insensitively, so
-       Kind: azure is Azure storage too. */ -}}
+{{- define "radar.cloudSignals" -}}
+{{- $provider := lower (tpl (.Values.provider | default "" | toString) .) | trim -}}
+{{- if and $provider (not (has $provider (list "aws" "gcp" "azure"))) }}{{ $provider = "unknown" }}{{ end -}}
+{{- $file := tpl (include "storage" .) . | fromYaml -}}
+{{- $st := dict -}}
+{{- range $k, $v := $file }}{{ if and (eq (lower $k) "storage") (kindIs "map" $v) }}{{ $st = $v }}{{ end }}{{ end -}}
+{{- $type := "" -}}
 {{- $stow := dict -}}
-{{- range $k, $v := (.Values.storage.custom | default dict) -}}
+{{- range $k, $v := $st -}}
+{{- if eq (lower $k) "type" }}{{ $type = lower (toString $v) | trim }}{{ end -}}
 {{- if and (eq (lower $k) "stow") (kindIs "map" $v) }}{{ $stow = $v }}{{ end -}}
 {{- end -}}
-{{- $stowKind := "" -}}
-{{- range $k, $v := $stow -}}
-{{- if eq (lower $k) "kind" }}{{ $stowKind = lower (tpl (toString $v) $) }}{{ end -}}
+{{- $kind := "" -}}
+{{- range $k, $v := $stow }}{{ if eq (lower $k) "kind" }}{{ $kind = lower (toString $v) | trim }}{{ end }}{{ end -}}
+{{- $storage := "unknown" -}}
+{{- if or (has $type (list "s3" "minio")) (and (eq $type "stow") (eq $kind "s3")) }}{{ $storage = "aws" -}}
+{{- else if and (eq $type "stow") (eq $kind "azure") }}{{ $storage = "azure" -}}
+{{- else if and (eq $type "stow") (eq $kind "google") }}{{ $storage = "gcp" }}{{ end -}}
+{{- $scheme := lower (regexFind "^[A-Za-z0-9+.-]+://" (include "storage.metadata-prefix" .)) | trimSuffix "://" -}}
+{{- $prefix := "" -}}
+{{- if eq $scheme "s3" }}{{ $prefix = "aws" -}}
+{{- else if has $scheme (list "abfs" "abfss" "azblob" "wasb" "wasbs") }}{{ $prefix = "azure" -}}
+{{- else if eq $scheme "gs" }}{{ $prefix = "gcp" -}}
+{{- else if $scheme }}{{ $prefix = "unknown" }}{{ end -}}
+{{- dict "provider" $provider "storage" $storage "prefix" $prefix | toJson -}}
 {{- end -}}
-{{- $scheme := lower (regexFind "^[A-Za-z0-9+.-]+://" (tpl (.Values.storage.metadataPrefix | default "" | toString) .)) | trimSuffix "://" -}}
+
+{{/*
+The cluster's cloud, what Radar prices issues for (radar.config.detectors.cost.cloud): provider,
+else gcp or azure from the storage or the metadata prefix (radar.cloudSignals). Empty when none says
+(the Radar runtime then takes the price table's own cloud, AWS). Fails when provider names another
+cloud than the storage's gcp or azure.
+*/}}
+{{- define "radar.cloud" -}}
+{{- $s := include "radar.cloudSignals" . | fromJson -}}
 {{- $fromStorage := "" -}}
-{{- if has $storage (list "gcs" "gcp") -}}
-{{- $fromStorage = "gcp" -}}
-{{- else if and (eq $storage "custom") (eq $stowKind "azure") -}}
-{{- $fromStorage = "azure" -}}
-{{- else if and (eq $storage "custom") (eq $stowKind "google") -}}
-{{- $fromStorage = "gcp" -}}
-{{- else if has $scheme (list "abfs" "abfss" "azblob" "wasb" "wasbs") -}}
-{{- $fromStorage = "azure" -}}
-{{- else if eq $scheme "gs" -}}
-{{- $fromStorage = "gcp" -}}
-{{- end -}}
+{{- range $c := list $s.storage $s.prefix }}{{ if and (not $fromStorage) (has $c (list "gcp" "azure")) }}{{ $fromStorage = $c }}{{ end }}{{ end -}}
+{{- $provider := ternary "" $s.provider (eq $s.provider "unknown") -}}
 {{- /* provider wins over the storage settings, so a provider that names another cloud than the
        storage would price issues for the wrong cloud and skip the write guard on GCP and Azure. */ -}}
 {{- if and $provider $fromStorage (ne $provider $fromStorage) -}}
 {{- fail (printf "radar: provider is %s but the storage settings name %s: Radar prices issues and checks the bucket deny for one cloud. Correct provider or the storage settings" $provider $fromStorage) -}}
 {{- end -}}
 {{- $provider | default $fromStorage -}}
+{{- end -}}
+
+{{/*
+The cloud the write guard checks the bucket deny for: gcp or azure when any signal says so, or
+"unknown" when one cannot be told (fail closed: only AWS has the deny without
+radar.storageDenyConfigured). "" for AWS.
+*/}}
+{{- define "radar.denyCloud" -}}
+{{- $s := include "radar.cloudSignals" . | fromJson -}}
+{{- $cloud := include "radar.cloud" . -}}
+{{- if has $cloud (list "gcp" "azure") }}{{ $cloud -}}
+{{- else if has "unknown" (list $s.provider $s.storage $s.prefix) }}unknown{{ end -}}
 {{- end -}}
 
 {{/*
@@ -336,7 +377,7 @@ loads it (radar.runtimeConfig), so a key that a template writes is checked too. 
 are not here: radar.loadedConfig reads them from the rendered config files, in any case.
 */}}
 {{- define "radar.keySpelling" -}}
-{{- $roots := dict "radar.config" (include "radar.runtimeConfig" . | fromJson) "config.union.connection" (dig "union" "connection" dict (.Values.config | default dict)) }}
+{{- $roots := dict "radar.config" (include "radar.runtimeConfig" . | fromJson) "config.union.connection" (include "radar.connection" . | fromYaml) }}
 {{- $rows := list
       (list "radar.config" "" (list "fix" "jobs" "agent" "retention" "detectors"))
       (list "radar.config" "agent" (list "enabled" "url" "dailyDiagnoses" "timeout"))
@@ -929,9 +970,11 @@ for (unionai/cloud radar/README.md, Security).
        release namespace; any other, or the chart's under another name or namespace, is listed in
        radar.proxyNetworkPolicy.from. */}}
 {{- $nginx := index .Values "ingress-nginx" | default dict }}
-{{- $nginxNamespace := tpl (toString ($nginx.namespaceOverride | default "")) . }}
-{{- $nginxName := tpl (toString ($nginx.nameOverride | default "")) . }}
-{{- $nginxAdmitted := and $nginx.enabled (has $nginxNamespace (list "" .Release.Namespace)) (has $nginxName (list "" "ingress-nginx")) }}
+{{- /* As ingress-nginx's own helpers make them (ingress-nginx.name, ingress-nginx.namespace), with
+       no tpl. */}}
+{{- $nginxNamespace := toString ($nginx.namespaceOverride | default .Release.Namespace) | trunc 63 | trimSuffix "-" }}
+{{- $nginxName := toString ($nginx.nameOverride | default "ingress-nginx") | trunc 63 | trimSuffix "-" }}
+{{- $nginxAdmitted := and $nginx.enabled (eq $nginxNamespace .Release.Namespace) (eq $nginxName "ingress-nginx") }}
 {{- if and (include "radar.proxyNetworkPolicy.rendered" .) .Values.ingress.enabled (not $nginxAdmitted) (not .Values.radar.proxyNetworkPolicy.from) }}
 {{- fail "radar: the proxy NetworkPolicy admits named pods only, and ingress.enabled routes to the operator proxy: list the ingress controller in radar.proxyNetworkPolicy.from (e.g. its namespace), or turn on the chart's ingress-nginx without ingress-nginx.nameOverride or ingress-nginx.namespaceOverride" }}
 {{- end }}
@@ -982,11 +1025,13 @@ for (unionai/cloud radar/README.md, Security).
        job pods. Elsewhere a later broad grant to a task identity would reach Radar's objects,
        so writes stay off unless the values say the deny in radar/README.md (Radar's bucket,
        step 4) is in place. */}}
-{{- $cloud := include "radar.cloud" . }}
-{{- if and (has $cloud (list "gcp" "azure")) (not .Values.radar.storageDenyConfigured) }}
+{{- $cloud := include "radar.denyCloud" . }}
+{{- if and (eq $cloud "unknown") (not .Values.radar.storageDenyConfigured) }}
+{{- fail "radar: fixes and jobs need radar.storageDenyConfigured here: the chart cannot tell the cloud of the storage (provider, the rendered storage config and the metadata prefix), and only AWS has Radar's bucket deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" }}
+{{- else if and $cloud (not .Values.radar.storageDenyConfigured) }}
 {{- fail (printf "radar: fixes and jobs are not available on %s yet: Radar's bucket has no deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" $cloud) }}
 {{- end }}
-{{- if not .Values.radar.auth.appId }}
+{{- if not (include "radar.appId" .) }}
 {{- fail "radar: fixes and jobs need radar.auth.appId (the cluster's Radar app), not the operator's app" }}
 {{- end }}
 {{- if not .Values.radar.signing.secretName }}
@@ -1023,7 +1068,7 @@ for (unionai/cloud radar/README.md, Security).
 {{- if not .Values.radar.signing.secretName }}
 {{- fail "radar.agent needs radar.signing.secretName: the operator proxy checks the agent's tokens with that key" }}
 {{- end }}
-{{- if not .Values.radar.auth.appId }}
+{{- if not (include "radar.appId" .) }}
 {{- fail "radar.agent needs radar.auth.appId, the cluster's view-only Radar app; it never reads with the operator's app" }}
 {{- end }}
 {{- include "radar.agent.modelGuards" . }}

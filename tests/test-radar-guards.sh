@@ -1175,5 +1175,45 @@ printf 'config:\n  configOverrides:\n    proxy:\n      smConfig:\n        enable
 must_render -f "$tmp/agent-base.yaml" --set radar.agent.model.provider=anthropic -f "$tmp/sm.yaml"
 expect proxyconfig "modelFromSecret: true"
 
+# Copilot on 0cd102e5: the write guard's cloud comes from the rendered storage config (after the
+# tpl the storage helper gives the custom block), keys in any case, and fails closed when the cloud
+# cannot be told. Each row: a storage block, then the text the render with fixes on must fail with.
+cloud_rows=(
+  "custom: {type: stow, stow: {'{{ \"kind\" }}': azure, config: {account: acct}}}|not available on azure yet"
+  "custom: {type: stow, stow: {'{{ \"kind\" }}': google, config: {project_id: p}}}|not available on gcp yet"
+  "custom: {type: stow, stow: {Kind: '{{ \"Azure\" }}', config: {account: acct}}}|not available on azure yet"
+  "custom: {type: stow, '{{ \"Stow\" }}': {kind: google}}|not available on gcp yet"
+  "custom: {type: stow, stow: {kind: swift}}|the chart cannot tell the cloud of the storage"
+  "custom: {type: stow, stow: {config: {}}}|the chart cannot tell the cloud of the storage"
+  "custom: {type: local}|the chart cannot tell the cloud of the storage"
+)
+for row in "${cloud_rows[@]}"; do
+  printf 'storage:\n  provider: custom\n  %s\n' "${row%%|*}" >"$tmp/cloud.yaml"
+  must_fail "${row#*|}" -f "$tmp/secure.yaml" -f "$tmp/cloud.yaml" --set radar.config.fix.enabled=true
+  must_render -f "$tmp/secure.yaml" -f "$tmp/cloud.yaml" --set radar.config.fix.enabled=true --set radar.storageDenyConfigured=true
+done
+must_fail "the chart cannot tell the cloud" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set provider=metal
+must_fail "the chart cannot tell the cloud" -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true \
+  --set storage.metadataPrefix=swift://bucket
+printf 'storage:\n  provider: custom\n  custom: {type: stow, stow: {'"'"'{{ "kind" }}'"'"': azure, config: {account: acct}}}\n' >"$tmp/cloud.yaml"
+must_render -f "$tmp/secure.yaml" -f "$tmp/cloud.yaml"
+expect radarconfig "cloud: azure"
+
+# The audit after Copilot on 0cd102e5: the guards read values as the rendered files have them.
+printf 'radar:\n  auth:\n    appId: '"'"'{{ "" }}'"'"'\n' >"$tmp/appid.yaml"
+must_fail "fixes and jobs need radar.auth.appId" -f "$tmp/secure.yaml" -f "$tmp/appid.yaml" --set radar.config.fix.enabled=true
+must_fail "radar.agent needs radar.auth.appId" -f "$tmp/agent.yaml" -f "$tmp/appid.yaml"
+printf 'config:\n  union:\n    connection:\n      '"'"'{{ "Host" }}'"'"': dns:///other.example\n' >"$tmp/conn.yaml"
+must_fail "write config.union.connection.Host as config.union.connection.host" -f "$tmp/secure.yaml" -f "$tmp/conn.yaml"
+printf 'config:\n  union:\n    connection:\n      host: '"'"'{{ "dns:///cp.example" }}'"'"'\n' >"$tmp/conn.yaml"
+must_render -f "$tmp/agent.yaml" -f "$tmp/conn.yaml"
+expect service 'value: "dns:///cp.example"'
+# ingress-nginx's helpers use nameOverride and namespaceOverride without tpl.
+printf 'ingress-nginx:\n  nameOverride: '"'"'{{ "" }}'"'"'\n' >"$tmp/nginx.yaml"
+must_fail "list the ingress controller in radar.proxyNetworkPolicy.from" --set radar.enabled=true --set ingress.enabled=true \
+  --set ingress-nginx.enabled=true -f "$tmp/nginx.yaml"
+must_render --set radar.enabled=true --set ingress.enabled=true --set ingress-nginx.enabled=true \
+  --set ingress-nginx.namespaceOverride=union
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"
