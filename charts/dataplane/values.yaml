@@ -30,6 +30,11 @@ global:
   # use the config.union.auth / config.union.connection toggles — not a host
   # override (see examples/values.authless.yaml).
   CONTROLPLANE_HOST: ""         # Bare CP hostname (no scheme, no port)
+  # Port the control plane is served on, when not 443. Applied to every gRPC
+  # endpoint (dns:///<host>:<port>) and https URL the dataplane dials; DNS names
+  # built from the host (*.apps.<host>, <cluster>.dp.<host>, cloudHostName) stay
+  # bare. Empty or 443 leaves the port off.
+  CONTROLPLANE_PORT: ""
   UNION_CONTROL_PLANE_HOST: ""  # DEPRECATED legacy alias for CONTROLPLANE_HOST (still honored)
 
   # --- Identity ---
@@ -490,7 +495,8 @@ config:
         enabled: false
     connection:
       # -- Root-tenant (control plane) gRPC dial URL. Defaults to the derived CP
-      # -- endpoint (dns:///<host>; grpc/https default the port to 443).
+      # -- endpoint (dns:///<host>[:<global.CONTROLPLANE_PORT>]; grpc/https default
+      # -- the port to 443).
       # -- To override, set this same key — it is authoritative (Helm deep-merge
       # -- replaces this leaf before template rendering).
       rootTenantURLPattern: '{{ include "dataplane.cp.endpoint" . }}'
@@ -776,7 +782,9 @@ config:
     clusterData:
       # -- The client id used to authenticate to the control plane.  This will be provided by Union.
       appId: "{{ tpl .Values.secrets.admin.clientId . }}"
-      # -- The hose name for control plane access. This will be provided by Union.
+      # -- The host name for control plane access. This will be provided by Union.
+      # -- Bare hostname (never global.CONTROLPLANE_PORT): the operator builds the
+      # -- <cluster>.dp.<cloudHostName> DNS name from it.
       cloudHostName: "{{ include \"dataplane.cp.host\" . }}"
       # -- The prefix for constructing object storage URLs.
       metadataBucketPrefix: '{{ include "storage.metadata-prefix" . }}'
@@ -2355,6 +2363,7 @@ ingress:
     # controller.
     enabled: true
     # -- (Optional) Host override for serving ingress rule. Defaults to *.apps.<dataplane.cp.host>.
+    # -- An Ingress host has no port, so global.CONTROLPLANE_PORT never applies here.
     hostOverride: '*.apps.{{ include "dataplane.cp.host" . }}'
     # -- Ingress class name
     class: "dataplane"
@@ -3637,17 +3646,17 @@ gateway:
 
   # -- Union auth integration for the kourier gateway. The gateway Envoy calls the
   # control plane to authenticate app requests (/me) and authorize them. All
-  # three URLs default off the control-plane host (global.CONTROLPLANE_HOST) when
-  # left empty, so apps get SSO out of the box — an app subdomain of the CP host
-  # shares its auth cookies. Override only to point app auth at a different
-  # tenant URL.
+  # three URLs default off the control-plane host (global.CONTROLPLANE_HOST, plus
+  # global.CONTROLPLANE_PORT when set) when left empty, so apps get SSO out of
+  # the box — an app subdomain of the CP host shares its auth cookies. Override
+  # only to point app auth at a different tenant URL.
   auth:
     enable: true
-    # -- App auth (identity) endpoint. Empty -> https://<CONTROLPLANE_HOST>/me
+    # -- App auth (identity) endpoint. Empty -> https://<CONTROLPLANE_HOST>[:<CONTROLPLANE_PORT>]/me
     tenantAuthURL: ""
-    # -- App sign-in redirect target. Empty -> https://<CONTROLPLANE_HOST>/login
+    # -- App sign-in redirect target. Empty -> https://<CONTROLPLANE_HOST>[:<CONTROLPLANE_PORT>]/login
     tenantAuthSignInURL: ""
-    # -- Tenant control-plane base URL. Empty -> https://<CONTROLPLANE_HOST>
+    # -- Tenant control-plane base URL. Empty -> https://<CONTROLPLANE_HOST>[:<CONTROLPLANE_PORT>]
     tenantControlPlaneURL: ""
     # -- Org override for auth. Empty -> orgName (global.ORG_NAME).
     organization: ""

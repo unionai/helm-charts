@@ -71,17 +71,17 @@ data:
        client_secret_file, and it is the app id the operator reports in its heartbeat, which
        the control plane matches to identify the cluster. Do not derive it from org/cluster
        names; clusters registered with other app ids would send a client_id that doesn't
-       match its secret. token_url resolves through dataplane.cp.host so it honors
-       global.CONTROLPLANE_HOST and the legacy global. */ -}}
+       match its secret. token_url resolves through dataplane.cp.url so it honors
+       global.CONTROLPLANE_HOST/PORT and the legacy globals. */ -}}
 {{- $clientId := tpl $.Values.secrets.admin.clientId $ }}
 {{- if not $clientId }}
 {{- fail "zero_trust metrics remote_write requires secrets.admin.clientId (default global.AUTH_CLIENT_ID) to be set; it is the oauth2 client_id paired with union-secret-auth's app_secret" }}
 {{- end }}
 {{- $remoteWrites = append $remoteWrites (dict
-      "url" (printf "https://%s/metrics/remote_write" (include "dataplane.cp.host" $))
+      "url" (printf "%s/metrics/remote_write" (include "dataplane.cp.url" $))
       "oauth2" (dict
         "client_id" $clientId
-        "token_url" (printf "https://%s/auth/token" (include "dataplane.cp.host" $))
+        "token_url" (printf "%s/auth/token" (include "dataplane.cp.url" $))
         "client_secret_file" "/etc/prometheus/secrets/app_secret"
         "scopes" (list "all"))) }}
 {{- end }}
