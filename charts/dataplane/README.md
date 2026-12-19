@@ -159,6 +159,13 @@ For intra-cluster topologies (CP + DP in the same cluster), layer
 DP→CP routing global (`CONTROLPLANE_HOST`) to dial the control plane's
 cluster-local ingress Service.
 
+If the control plane is served on a port other than 443 (for example behind a
+reverse proxy on `:8443`), set `global.CONTROLPLANE_PORT` as well. The port is
+added to every gRPC endpoint (`dns:///<host>:<port>`) and https URL the
+dataplane dials. DNS names built from the host — the `*.apps.<host>` serving
+ingress, the `<cluster>.dp.<host>` gateway domain and
+`config.operator.clusterData.cloudHostName` — stay bare. Leave it empty for 443.
+
 ### 4. Install the chart
 
 ```bash
@@ -195,7 +202,7 @@ via Prometheus `remote_write`, authenticated with the
 dataplane's OAuth2 client credentials. With the default configuration **there is
 nothing to configure** — the endpoint, `client_id`
 (`<ORG_NAME>-<CLUSTER_NAME>-operator`) and `token_url`
-(`https://<CONTROLPLANE_HOST>/auth/token`) are derived from your existing
+(`https://<CONTROLPLANE_HOST>[:<CONTROLPLANE_PORT>]/auth/token`) are derived from your existing
 `global` values, and the OAuth2 client_secret is read from the
 `union-secret-auth` Secret (key `app_secret`).
 

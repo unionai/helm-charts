@@ -10,15 +10,27 @@ helpers so the host, port, and TLS settings stay in sync across the chart.
 Single control-plane host interface:
   CONTROLPLANE_HOST           bare CP hostname (no scheme, no port). The one host
                               global; everything derives from it.
+  CONTROLPLANE_PORT           optional CP port. Empty (or 443) keeps the port off
+                              every URL, so grpc (dns resolver) and Connect
+                              (https) default to 443 as before.
   DEPRECATED fallbacks (still honored for backward compatibility; migrate to
   CONTROLPLANE_HOST): top-level .Values.host and global.UNION_CONTROL_PLANE_HOST.
   One of the three must be set or render fails.
 
-The gRPC endpoint is always `dns:///<host>` — the port is omitted, so grpc
-(dns resolver) and Connect (https) both default to 443. There is no separate
-endpoint or queue-endpoint global. Authless / direct-service routing is
-configured explicitly via `config.union.connection` + the auth toggles (see
-examples/values.authless.yaml), not via a host override.
+Which helper to use:
+  dataplane.cp.host       bare hostname. For DNS names built from the CP host:
+                          the *.apps.<host> serving ingress, the
+                          <cluster>.dp.<host> gateway listener domain, and
+                          clusterData.cloudHostName (the operator builds
+                          <cluster>.dp.<cloudHostName> from it).
+  dataplane.cp.authority  <host> or <host>:<port>. For anything that dials the CP.
+  dataplane.cp.endpoint   dns:///<authority> — every gRPC client.
+  dataplane.cp.url        https://<authority> — every https URL and the CORS
+                          origin of the CP UI.
+
+There is no separate endpoint or queue-endpoint global. Authless /
+direct-service routing is configured explicitly via `config.union.connection` +
+the auth toggles (see examples/values.authless.yaml), not via a host override.
 */}}
 
 {{- define "dataplane.cp.host" -}}
@@ -28,8 +40,24 @@ examples/values.authless.yaml), not via a host override.
 {{- required "A control plane host is required: set global.CONTROLPLANE_HOST (the deprecated .Values.host and global.UNION_CONTROL_PLANE_HOST are still honored)" (coalesce $cp $host $legacy) -}}
 {{- end -}}
 
+{{- /* The CP port as a string, empty when unset or 443 (the scheme default, which
+       a browser also leaves out of the CORS Origin). */ -}}
+{{- define "dataplane.cp.port" -}}
+{{- $port := tpl (toString (default "" .Values.global.CONTROLPLANE_PORT)) . -}}
+{{- if ne $port "443" -}}{{- $port -}}{{- end -}}
+{{- end -}}
+
+{{- define "dataplane.cp.authority" -}}
+{{- include "dataplane.cp.host" . -}}
+{{- with include "dataplane.cp.port" . -}}:{{ . }}{{- end -}}
+{{- end -}}
+
 {{- define "dataplane.cp.endpoint" -}}
-{{- printf "dns:///%s" (include "dataplane.cp.host" .) -}}
+{{- printf "dns:///%s" (include "dataplane.cp.authority" .) -}}
+{{- end -}}
+
+{{- define "dataplane.cp.url" -}}
+{{- printf "https://%s" (include "dataplane.cp.authority" .) -}}
 {{- end -}}
 
 {{/*

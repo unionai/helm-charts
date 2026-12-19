@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Control plane on a non-443 port
+
+New `global.CONTROLPLANE_PORT` for a control plane served on a port other than
+443 (for example behind a reverse proxy on `:8443`). The port is added to every
+gRPC endpoint the dataplane dials (`dns:///<host>:<port>`: admin, authorizer,
+catalog cache, `union.connection`, clusterresourcesync, `rootTenantURLPattern`)
+and to every https URL (Prometheus `remote_write` and `token_url`, the gateway
+and Kourier auth URLs, the gateway CORS origin). DNS names built from the host
+stay bare: the `*.apps.<host>` serving ingress, the `<cluster>.dp.<host>`
+gateway domain and `clusterData.cloudHostName`. Empty (the default) or `443`
+leaves the port off, so existing installs render the same.
+
 ### Virtual-hosted requests for S3-compatible stores
 
 `storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.

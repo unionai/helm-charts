@@ -69,9 +69,10 @@ app.kubernetes.io/version: "1.23.0"
 {{/*
 Tenant hostname and organization helpers used in the gateway path.
 
-host is consumed unconditionally by the bootstrap configmap (listener
-domain and CORS allow_origin), so it is required whenever zero_trust is
-enabled.
+host is consumed unconditionally by the bootstrap configmap (the
+<cluster>.dp.<host> listener domain), so it is required whenever zero_trust
+is enabled. It is the bare hostname: global.CONTROLPLANE_PORT never applies to
+a DNS name. URLs that dial the CP (auth env, CORS origin) use dataplane.cp.url.
 
 organization is consumed only by the Envoy auth fallback path
 (gateway.auth.enable=true with no gateway.auth.organization override),
