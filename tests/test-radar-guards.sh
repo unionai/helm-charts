@@ -1276,5 +1276,48 @@ must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.config.fix.e
 must_render -f "$tmp/secure.yaml" --set radar.config.fix.enabled=true --set storage.provider=compat \
   --set storage.endpoint=https://s3.amazonaws.com.
 
+# Copilot on 708f3f21: radar.auth.appId is compared with every client id the operator's pods can
+# use, from the rendered loader config files (config.configOverrides and other paths, any key case),
+# the values and the pods' env. Each row: helm args, then the source the message names.
+appid_rows=(
+  "--set config.configOverrides.union.auth.clientId=other-op|(ConfigMap union-operator, config-overrides.yaml: union.auth.clientId)"
+  "--set config.configOverrides.UNION.Auth.ClientID=other-op|(ConfigMap union-operator, config-overrides.yaml: UNION.Auth.ClientID)"
+  "--set config.configOverrides.admin.client_id=other-op|(ConfigMap union-operator, config-overrides.yaml: admin.client_id)"
+  "--set config.configOverrides.clusterData.appId=other-op|(ConfigMap union-operator, config-overrides.yaml: clusterData.appId)"
+  "--set config.union.auth.clientId=other-op|(config.union.auth.clientId)"
+  "--set-json operator.podEnv=[{\"name\":\"EXTRA_CLIENT_ID\",\"value\":\"other-op\"}]|variable EXTRA_CLIENT_ID)"
+  "--set-json operator.podEnv=[{\"name\":\"EXTRA_CLIENT_ID\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"s\",\"key\":\"k\"}}}]|takes its client id from valueFrom"
+)
+for row in "${appid_rows[@]}"; do
+  # shellcheck disable=SC2086
+  must_fail "${row#*|}" "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.auth.appId=other-op ${row%%|*}
+  # shellcheck disable=SC2086
+  must_fail "the reads of radar.agent need radar.auth.appId to be Radar's own app" -f "$tmp/agent.yaml" \
+    --set radar.auth.appId=other-op ${row%%|*}
+done
+must_fail "(secrets.admin.clientId)" "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.auth.appId=test-auth-client-id
+# Another app id there is fine.
+must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set config.configOverrides.union.auth.clientId=another-app
+
+# The same review's audit: the operator proxy reads and writes Radar's storageContainer through the
+# operator's storage, so a storage section in config.configOverrides (any key case) that moves it
+# off Radar's cloud makes the cloud unknown. Each row: helm args, then "fail" or "render".
+override_storage_rows=(
+  "--set config.configOverrides.storage.stow.config.endpoint=http://minio:9000|fail"
+  "--set config.configOverrides.Storage.type=stow --set config.configOverrides.Storage.stow.kind=s3 --set config.configOverrides.Storage.stow.config.endpoint=http://minio:9000|fail"
+  "--set config.configOverrides.storage.type=minio|fail"
+  "--set config.configOverrides.storage.type=s3|render"
+  "--set config.configOverrides.storage.limits.maxDownloadMBs=10|render"
+)
+for row in "${override_storage_rows[@]}"; do
+  # shellcheck disable=SC2086
+  if [ "${row#*|}" = fail ]; then
+    must_fail "$unknown_cloud" "${secure_vals[@]}" -f "${radar_secure[0]}" ${row%%|*}
+    must_render "${secure_vals[@]}" -f "${radar_secure[0]}" --set radar.storageDenyConfigured=true ${row%%|*}
+  else
+    must_render "${secure_vals[@]}" -f "${radar_secure[0]}" ${row%%|*}
+  fi
+done
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"

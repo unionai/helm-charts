@@ -65,22 +65,79 @@ give it, so the guards check the app the pods use.
 {{- end -}}
 
 {{/*
-Fails the render when radar.auth.appId, as the pods get it (radar.appId), is one of the operator's
-apps: secrets.admin.clientId (the operator's, and Prometheus's remote write) or
-config.union.auth.clientId (the leaseworker's and the operator's union config), each after tpl.
-Takes (list <root> <what needs Radar's own app, for the message>).
+Fails the render when radar.auth.appId, as the pods get it (radar.appId), is one of the client ids
+the operator's pods can use (radar.operatorAppIds). Takes (list <root> <what needs Radar's own app,
+for the message> <radar.operatorAppIds parsed>).
 */}}
 {{- define "radar.appIdNotOperator" -}}
-{{- $root := index . 0 }}
-{{- $app := include "radar.appId" $root }}
+{{- $app := include "radar.appId" (index . 0) }}
 {{- $what := index . 1 }}
+{{- range $id := index . 2 }}
+{{- if eq (len $id) 1 }}
+{{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but %s takes its client id from valueFrom, which the chart cannot compare: set it with value" $what (index $id 0)) }}
+{{- else if and $app (eq $app (index $id 1)) }}
+{{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but it is the operator's app (%s): create the Radar app (provisionctl) and set its id" $what (index $id 0)) }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Every client id the operator's pods can use, as JSON [[<where>, <id>], ...]; all of them, not only
+the one a loader keeps, so the compare fails closed. Takes (list <root> <radar.podEnv parsed>
+<radar.loadedConfig parsed>):
+- secrets.admin.clientId and config.union.auth.clientId after tpl;
+- each clientId or appId leaf (any key case, - and _ ignored, at any depth) in every *.yaml file
+  of the ConfigMaps the loaders read (operator, clusterresourcesync, leaseworker, propeller, pod
+  webhook), from radar.loadedConfig, so config.configOverrides (config-overrides.yaml) and every
+  other values path that reaches a file count;
+- each variable of radar.podEnv whose name holds CLIENT_ID or APP_ID (any case, _ ignored), as
+  [<where>] when it comes from valueFrom.
+*/}}
+{{- define "radar.operatorAppIds" -}}
+{{- $root := index . 0 }}
+{{- $ids := list }}
 {{- range $path := list "secrets.admin.clientId" "config.union.auth.clientId" }}
 {{- $v := $root.Values }}
-{{- range $p := splitList "." $path }}{{ if kindIs "map" $v }}{{ $v = get $v $p }}{{ end }}{{ end }}
-{{- if and $app (not (kindIs "map" $v)) (eq $app (tpl (toString ($v | default "")) $root | trim)) }}
-{{- fail (printf "radar: %s need radar.auth.appId to be Radar's own app, but it is the operator's app (%s): create the Radar app (provisionctl) and set its id" $what $path) }}
+{{- range $p := splitList "." $path }}{{ if kindIs "map" $v }}{{ $v = get $v $p }}{{ else }}{{ $v = "" }}{{ end }}{{ end }}
+{{- if and $v (not (kindIs "map" $v)) }}{{ $ids = append $ids (list $path (tpl (toString $v) $root | trim)) }}{{ end }}
+{{- end }}
+{{- $ids = concat $ids ((index . 2).ids | default list) }}
+{{- range $p := index . 1 }}
+{{- $e := index $p 1 }}
+{{- if kindIs "map" $e }}
+{{- $n := upper (replace "_" "" (toString $e.name)) }}
+{{- if or (contains "CLIENTID" $n) (contains "APPID" $n) }}
+{{- $where := printf "%s, variable %s" (index $p 0) $e.name }}
+{{- if hasKey $e "valueFrom" }}{{ $ids = append $ids (list $where) }}
+{{- else }}{{ $ids = append $ids (list $where (trim (toString ($e.value | default "")))) }}{{ end }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- toJson $ids }}
+{{- end -}}
+
+{{/*
+radar.operatorAppIds' search of one parsed file. Takes (list <node> <path>).
+*/}}
+{{- define "radar.idLeaves" -}}
+{{- $node := index . 0 }}
+{{- $path := index . 1 }}
+{{- $out := list }}
+{{- if kindIs "map" $node }}
+{{- range $k, $v := $node }}
+{{- $p := ternary (printf "%s %s" $path $k) (printf "%s.%s" $path $k) (hasSuffix ":" $path) }}
+{{- if or (kindIs "map" $v) (kindIs "slice" $v) }}
+{{- $out = concat $out (include "radar.idLeaves" (list $v $p) | fromJsonArray | default list) }}
+{{- else if and (has (lower (replace "_" "" (replace "-" "" $k))) (list "clientid" "appid")) (not (kindIs "invalid" $v)) }}
+{{- $out = append $out (list $p (trim (toString $v))) }}
+{{- end }}
+{{- end }}
+{{- else if kindIs "slice" $node }}
+{{- range $i, $v := $node }}
+{{- $out = concat $out (include "radar.idLeaves" (list $v (printf "%s[%d]" $path $i)) | fromJsonArray | default list) }}
+{{- end }}
+{{- end }}
+{{- toJson $out }}
 {{- end -}}
 
 {{/*
@@ -171,6 +228,21 @@ abfs, abfss, azblob, wasb, wasbs azure; gs gcp; another scheme unknown.
 {{- $file := tpl (include "storage" .) . | fromYaml -}}
 {{- $st := dict -}}
 {{- range $k, $v := $file }}{{ if and (eq (lower $k) "storage") (kindIs "map" $v) }}{{ $st = $v }}{{ end }}{{ end -}}
+{{- $storage := include "radar.storageCloud" $st -}}
+{{- $scheme := lower (regexFind "^[A-Za-z0-9+.-]+://" (include "storage.metadata-prefix" .)) | trimSuffix "://" -}}
+{{- $prefix := "" -}}
+{{- if eq $scheme "s3" }}{{ $prefix = "aws" -}}
+{{- else if has $scheme (list "abfs" "abfss" "azblob" "wasb" "wasbs") }}{{ $prefix = "azure" -}}
+{{- else if eq $scheme "gs" }}{{ $prefix = "gcp" -}}
+{{- else if $scheme }}{{ $prefix = "unknown" }}{{ end -}}
+{{- dict "provider" $provider "storage" $storage "prefix" $prefix | toJson -}}
+{{- end -}}
+
+{{/*
+radar.cloudSignals' cloud of one storage section (a map, keys in any case): aws, azure, gcp or unknown.
+*/}}
+{{- define "radar.storageCloud" -}}
+{{- $st := . -}}
 {{- $type := "" -}}
 {{- $stow := dict -}}
 {{- $connection := dict -}}
@@ -196,13 +268,7 @@ abfs, abfss, azblob, wasb, wasbs azure; gs gcp; another scheme unknown.
 {{- if and (or (eq $type "s3") (and (eq $type "stow") (eq $kind "s3"))) $awsEndpoint }}{{ $storage = "aws" -}}
 {{- else if and (eq $type "stow") (eq $kind "azure") }}{{ $storage = "azure" -}}
 {{- else if and (eq $type "stow") (eq $kind "google") }}{{ $storage = "gcp" }}{{ end -}}
-{{- $scheme := lower (regexFind "^[A-Za-z0-9+.-]+://" (include "storage.metadata-prefix" .)) | trimSuffix "://" -}}
-{{- $prefix := "" -}}
-{{- if eq $scheme "s3" }}{{ $prefix = "aws" -}}
-{{- else if has $scheme (list "abfs" "abfss" "azblob" "wasb" "wasbs") }}{{ $prefix = "azure" -}}
-{{- else if eq $scheme "gs" }}{{ $prefix = "gcp" -}}
-{{- else if $scheme }}{{ $prefix = "unknown" }}{{ end -}}
-{{- dict "provider" $provider "storage" $storage "prefix" $prefix | toJson -}}
+{{- $storage -}}
 {{- end -}}
 
 {{/*
@@ -229,12 +295,25 @@ The cloud the write guard checks the bucket deny for: gcp or azure when any sign
 "unknown" when one cannot be told (fail closed: only AWS has the deny without
 radar.storageDenyConfigured). "" for AWS. The guard checks radar.endpointEnv beside it: an
 AWS endpoint variable in the pods' env makes S3 go elsewhere.
+The operator and its proxy (which reads and writes Radar's storageContainer) load every file of
+union-operator, so a storage section another file sets (config.configOverrides, any key case)
+counts too, read alone: when its cloud is not the storage's, the cloud is unknown. A section
+without type, stow or connection keys does not move the storage.
+Takes (list <root> <radar.loadedConfig parsed>).
 */}}
 {{- define "radar.denyCloud" -}}
-{{- $s := include "radar.cloudSignals" . | fromJson -}}
-{{- $cloud := include "radar.cloud" . -}}
+{{- $root := index . 0 -}}
+{{- $s := include "radar.cloudSignals" $root | fromJson -}}
+{{- $cloud := include "radar.cloud" $root -}}
+{{- $moved := false -}}
+{{- range $st := (index . 1).storages | default list -}}
+{{- $v := index $st 1 -}}
+{{- $moves := not (kindIs "map" $v) -}}
+{{- if kindIs "map" $v }}{{ range $k, $_ := $v }}{{ if has (lower $k) (list "type" "stow" "connection") }}{{ $moves = true }}{{ end }}{{ end }}{{ end -}}
+{{- if and $moves (ne (include "radar.storageCloud" (ternary $v dict (kindIs "map" $v))) $s.storage) }}{{ $moved = true }}{{ end -}}
+{{- end -}}
 {{- if has $cloud (list "gcp" "azure") }}{{ $cloud -}}
-{{- else if has "unknown" (list $s.provider $s.storage $s.prefix) }}unknown{{ end -}}
+{{- else if or $moved (has "unknown" (list $s.provider $s.storage $s.prefix)) }}unknown{{ end -}}
 {{- end -}}
 
 {{/*
@@ -772,7 +851,7 @@ Nor is the raw output path a v2 run takes from the control plane (the org's raw 
 Radar's bucket must also stay out of those.
 */}}
 {{- define "radar.loadedConfig" -}}
-{{- $found := dict "templates" list "buckets" list "secretStores" list }}
+{{- $found := dict "templates" list "buckets" list "secretStores" list "ids" list "storages" list }}
 {{- $filesBy := dict }}
 {{- range $file := list "operator/configmap.yaml" "clusterresourcesync/configmap.yaml" "leaseworker/configmap.yaml" "propeller/configmap.yaml" "webhook/configmap.yaml" }}
 {{- range $doc := regexSplit "(?m)^---\\s*$" (include (print $.Template.BasePath "/" $file) $) -1 }}
@@ -793,6 +872,10 @@ Radar's bucket must also stay out of those.
 {{- $files = append $files $parsed }}
 {{- $where := printf "ConfigMap %s, %s:" $cm.metadata.name $key }}
 {{- $in := include "radar.configIn" (list $parsed $where) | fromJson }}
+{{- $_ := set $found "ids" (concat $found.ids (include "radar.idLeaves" (list $parsed $where) | fromJsonArray | default list)) }}
+{{- if eq $cm.metadata.name "union-operator" }}
+{{- range $k, $v := $parsed }}{{ if eq (lower $k) "storage" }}{{ $_ := set $found "storages" (append $found.storages (list (printf "%s %s" $where $k) $v)) }}{{ end }}{{ end }}
+{{- end }}
 {{- with $in.templates }}{{ $_ := set $found "templates" (concat $found.templates .) }}{{ end }}
 {{- with $in.buckets }}{{ $_ := set $found "buckets" (concat $found.buckets .) }}{{ end }}
 {{- with $in.secretStores }}{{ $_ := set $found "secretStores" (concat $found.secretStores .) }}{{ end }}
@@ -1091,26 +1174,31 @@ for (unionai/cloud radar/README.md, Security).
 {{- if and (not .Values.radar.callerAuth.secretName) (not (include "radar.proxyNetworkPolicy.rendered" .)) }}
 {{- fail "radar: Radar needs radar.callerAuth.secretName or radar.proxyNetworkPolicy.enabled, so a pod that reaches the operator proxy cannot read every project's issues" }}
 {{- end }}
+{{- /* Both app checks below compare with the same ids, so they are read once. */}}
+{{- $opIds := list }}
+{{- if or (include "radar.writes" .) .Values.radar.agent.enabled }}
+{{- $opIds = include "radar.operatorAppIds" (list . $podEnv $loaded) | fromJsonArray }}
+{{- end }}
 {{- if include "radar.writes" . }}
 {{- /* Only AWS has a deny on Radar's bucket for every other identity and a role of its own for
        job pods. Elsewhere a later broad grant to a task identity would reach Radar's objects,
        so writes stay off unless the values say the deny in radar/README.md (Radar's bucket,
        step 4) is in place. */}}
-{{- $cloud := include "radar.denyCloud" . }}
+{{- $cloud := include "radar.denyCloud" (list . $loaded) }}
 {{- with include "radar.endpointEnv" $podEnv }}
 {{- if not $.Values.radar.storageDenyConfigured }}
 {{- fail (printf "radar: fixes and jobs need radar.storageDenyConfigured here: %s can send S3 to another endpoint or shared config file (aws-sdk-go-v2), so the chart cannot tell the cloud of Radar's bucket, and only AWS has Radar's bucket deny for other identities. Remove the variable, or set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured" .) }}
 {{- end }}
 {{- end }}
 {{- if and (eq $cloud "unknown") (not .Values.radar.storageDenyConfigured) }}
-{{- fail "radar: fixes and jobs need radar.storageDenyConfigured here: the chart cannot tell the cloud of the storage (provider, the rendered storage config, the metadata prefix and the AWS endpoint variables in the pods' env), and only AWS has Radar's bucket deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" }}
+{{- fail "radar: fixes and jobs need radar.storageDenyConfigured here: the chart cannot tell the cloud of the storage (provider, the rendered storage config, a storage section in the operator's config files such as config.configOverrides, the metadata prefix, the AWS endpoint variables in the pods' env), and only AWS has Radar's bucket deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" }}
 {{- else if and $cloud (not .Values.radar.storageDenyConfigured) }}
 {{- fail (printf "radar: fixes and jobs are not available on %s yet: Radar's bucket has no deny for other identities. Set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured, or leave them off" $cloud) }}
 {{- end }}
 {{- if not (include "radar.appId" .) }}
 {{- fail "radar: fixes and jobs need radar.auth.appId (the cluster's Radar app), not the operator's app" }}
 {{- end }}
-{{- include "radar.appIdNotOperator" (list . "fixes and jobs") }}
+{{- include "radar.appIdNotOperator" (list . "fixes and jobs" $opIds) }}
 {{- if not .Values.radar.signing.secretName }}
 {{- fail "radar: fixes and jobs need radar.signing.secretName, so a task pod cannot forge approvals" }}
 {{- end }}
@@ -1148,7 +1236,7 @@ for (unionai/cloud radar/README.md, Security).
 {{- if not (include "radar.appId" .) }}
 {{- fail "radar.agent needs radar.auth.appId, the cluster's view-only Radar app; it never reads with the operator's app" }}
 {{- end }}
-{{- include "radar.appIdNotOperator" (list . "the reads of radar.agent") }}
+{{- include "radar.appIdNotOperator" (list . "the reads of radar.agent" $opIds) }}
 {{- include "radar.agent.modelGuards" . }}
 {{- if not (include "apps.enabled" .) }}
 {{- fail "radar.agent runs as a Knative service and needs app serving: set apps.enabled" }}
