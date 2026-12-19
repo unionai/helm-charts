@@ -626,18 +626,19 @@ name "envFrom": the guards cannot see the names it brings. No chart value render
 Deployments, but additionalPodSpec reaches the whole pod spec of most of them (its containers or
 initContainers would replace the chart's), so the rendered pods are read, not the values.
 Variables the services read directly (radar.directEnv) count too, as [<where>, <name>, "direct"],
-unless the entry is the one the chart sets.
+unless the entry is the one the chart sets. Called with (list $ <radar.podEnv parsed>).
 */}}
 {{- define "radar.configEnv" -}}
+{{- $ctx := index . 0 }}
 {{- $found := list }}
-{{- range $p := include "radar.podEnv" . | fromJsonArray }}
+{{- range $p := index . 1 }}
 {{- $where := index $p 0 }}
 {{- $e := index $p 1 }}
 {{- if not (kindIs "map" $e) }}
 {{- $found = append $found (list $where "envFrom") }}
 {{- else if contains "." (toString $e.name) }}
 {{- $found = append $found (list $where $e.name) }}
-{{- else if not (include "radar.directEnvAllowed" (list $ $e)) }}
+{{- else if not (include "radar.directEnvAllowed" (list $ctx $e)) }}
 {{- $found = append $found (list $where $e.name "direct") }}
 {{- end }}
 {{- end }}
@@ -676,11 +677,12 @@ S3 client uses: flyteorg/stow s3/config.go) to another S3 endpoint, or to a shar
 that may name one, as "<where>: <name>", any key case. In aws-sdk-go-v2/config v1.33.26
 env_config.go: AWS_ENDPOINT_URL (:76, read at :417), AWS_ENDPOINT_URL_<SERVICE> such as
 AWS_ENDPOINT_URL_S3 (:706), AWS_CONFIG_FILE (:43), AWS_SHARED_CREDENTIALS_FILE (:41), AWS_PROFILE
-(:38) and AWS_DEFAULT_PROFILE (:39), which pick a profile of a shared config file.
+(:38) and AWS_DEFAULT_PROFILE (:39), which pick a profile of a shared config file. Called with
+radar.podEnv parsed.
 */}}
 {{- define "radar.endpointEnv" -}}
 {{- $hit := "" }}
-{{- range $p := include "radar.podEnv" . | fromJsonArray }}
+{{- range $p := . }}
 {{- $e := index $p 1 }}
 {{- if and (not $hit) (kindIs "map" $e) }}
 {{- $n := upper (toString $e.name) }}
@@ -955,7 +957,9 @@ for (unionai/cloud radar/README.md, Security).
 {{- fail (printf "radar: the union-operator config sets %s outside radar.* values (config.configOverrides or another config value, in some key case). Radar's settings for the operator proxy come only from radar.* values, which Radar's guards check: remove it" $section) }}
 {{- end }}
 {{- end }}
-{{- with include "radar.configEnv" . | fromJsonArray }}
+{{- /* radar.podEnv renders the loader Deployments, so it is read once for both checks. */}}
+{{- $podEnv := include "radar.podEnv" . | fromJsonArray }}
+{{- with include "radar.configEnv" (list . $podEnv) | fromJsonArray }}
 {{- $e := first . }}
 {{- if eq (len $e) 3 }}
 {{- $from := (get (include "radar.directEnv" $ | fromJson) (upper (index $e 1))).from }}
@@ -1093,7 +1097,7 @@ for (unionai/cloud radar/README.md, Security).
        so writes stay off unless the values say the deny in radar/README.md (Radar's bucket,
        step 4) is in place. */}}
 {{- $cloud := include "radar.denyCloud" . }}
-{{- with include "radar.endpointEnv" . }}
+{{- with include "radar.endpointEnv" $podEnv }}
 {{- if not $.Values.radar.storageDenyConfigured }}
 {{- fail (printf "radar: fixes and jobs need radar.storageDenyConfigured here: %s can send S3 to another endpoint or shared config file (aws-sdk-go-v2), so the chart cannot tell the cloud of Radar's bucket, and only AWS has Radar's bucket deny for other identities. Remove the variable, or set the deny in radar/README.md (Radar's bucket) and radar.storageDenyConfigured" .) }}
 {{- end }}
