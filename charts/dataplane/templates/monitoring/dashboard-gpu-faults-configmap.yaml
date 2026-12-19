@@ -1,0 +1,64 @@
+{{- /*
+The panels of .panels whose queries read none of the .drop strings, as JSON
+{"panels": [...]}. A collapsed row keeps its panels in its own list, so rows are
+filtered too.
+*/}}
+{{- define "gpuFaults.panelsWithout" -}}
+{{- $drop := .drop -}}
+{{- $kept := list -}}
+{{- range $panel := .panels -}}
+{{- $reads := false -}}
+{{- range $panel.targets -}}
+{{- $expr := .expr | default "" -}}
+{{- range $drop -}}
+{{- if contains . $expr -}}
+{{- $reads = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $reads -}}
+{{- if $panel.panels -}}
+{{- $_ := set $panel "panels" (include "gpuFaults.panelsWithout" (dict "panels" $panel.panels "drop" $drop) | fromJson).panels -}}
+{{- end -}}
+{{- $kept = append $kept $panel -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (dict "panels" $kept) -}}
+{{- end -}}
+{{- /*
+GPU fault handling dashboard, shipped as its own ConfigMap only when the watcher or
+the quarantine is enabled, since its panels read their metrics. Panels that would stay
+empty are left out: without the watcher the node agent panels, whose pods could run
+readiness or the broker and show as ready fault watchers, and the fault table; without
+quarantine the quarantine panels.
+*/ -}}
+{{- $watcher := include "gpuFaultWatcher.enabled" . }}
+{{- $quarantine := include "gpuQuarantine.enabled" . }}
+{{- if and .Values.monitoring.dashboards.enabled (or $watcher $quarantine) }}
+{{- $label := .Values.monitoring.dashboards.label | default "grafana_dashboard" }}
+{{- $labelValue := .Values.monitoring.dashboards.labelValue | default "1" }}
+{{- $board := .Files.Get "files/dashboards/union-dataplane-gpu-faults.json" | replace "__NAMESPACE__" .Release.Namespace }}
+{{- $drop := list }}
+{{- if not $watcher }}
+{{- $drop = concat $drop (list "daemonset=\"union-node-agent\"" "union_gpufaultwatcher_") }}
+{{- end }}
+{{- if not $quarantine }}
+{{- $drop = append $drop "union_gpuquarantine_" }}
+{{- end }}
+{{- if $drop }}
+{{- $parsed := fromJson $board }}
+{{- $_ := set $parsed "panels" (include "gpuFaults.panelsWithout" (dict "panels" $parsed.panels "drop" $drop) | fromJson).panels }}
+{{- $board = toPrettyJson $parsed }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboard-union-dataplane-gpu-faults
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{ $label }}: {{ $labelValue | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+data:
+  union-dataplane-gpu-faults.json: |-
+{{ $board | indent 4 }}
+{{- end }}

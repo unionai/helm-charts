@@ -444,6 +444,549 @@ infra and must have a deliberate class, so bring your own or let the chart make 
 {{- end -}}
 {{- end -}}
 
+{{- define "gpuFaultWatcher.selectorLabels" -}}
+app.kubernetes.io/name: gpufaultwatcher
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+{{- end -}}
+
+{{- define "gpuFaultWatcher.labels" -}}
+{{- include "gpuFaultWatcher.selectorLabels" . }}
+platform.union.ai/service-group: {{ .Release.Name | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+{{- end -}}
+
+{{/*
+"true" when the operator runs without its cluster permissions: from
+config.operator.disableClusterPermissions or, when that is unset or false, from
+config.configOverrides.operator.disableClusterPermissions. The overrides are read after
+templating, as the operator ConfigMap renders them, so a templated key counts too. A
+string is templated and read as the operator reads a boolean.
+*/}}
+{{- define "operator.clusterPermissionsDisabled" -}}
+{{- $rendered := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
+{{- $overrides := dig "operator" dict $rendered | default dict -}}
+{{- $value := dig "disableClusterPermissions" false $overrides -}}
+{{- if .Values.config.operator.disableClusterPermissions -}}
+{{- $value = .Values.config.operator.disableClusterPermissions -}}
+{{- end -}}
+{{- include "dataplane.parseBool" (dict "value" $value "ctx" . "key" "config.operator.disableClusterPermissions") -}}
+{{- end -}}
+
+{{/*
+"true" when either config.operator.disableClusterPermissions or
+config.configOverrides.operator.disableClusterPermissions (read after templating) is
+true. The GPU guards use it instead of operator.clusterPermissionsDisabled, whose
+precedence lets a false explicit value hide a true override the operator still reads.
+An empty or null operator override reads as no override, as in that helper.
+*/}}
+{{- define "gpu.clusterPermissionsDisabled" -}}
+{{- $rendered := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
+{{- $overrides := dig "operator" dict $rendered | default dict -}}
+{{- $override := dig "disableClusterPermissions" false $overrides -}}
+{{- $fromOverrides := include "dataplane.parseBool" (dict "value" $override "ctx" . "key" "config.configOverrides.operator.disableClusterPermissions") -}}
+{{- $explicit := include "dataplane.parseBool" (dict "value" .Values.config.operator.disableClusterPermissions "ctx" . "key" "config.operator.disableClusterPermissions") -}}
+{{- if or $fromOverrides $explicit -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the GPU fault watcher runs: as the gpuFaultWatcher component of the Union
+node agent (unionNodeAgent.enabled and unionNodeAgent.components.gpuFaultWatcher.enabled).
+The watcher runs privileged in the host PID namespace, reads the pods on its node and
+writes the status of its node.
+These are cluster-scoped grants, so the render fails with disableClusterPermissions,
+set in config.operator or in config.configOverrides.operator.
+In singleNamespace mode (low_privilege is the older name) the watcher gets only the
+narrow grants that nodeagent/serviceaccount.yaml declares. The render then also
+fails with unionNodeAgent.restrictNodeWrites false, because the admission policies are
+what hold the node status and event writes to the node of the watcher. For the same
+reason it fails on a cluster that does not serve ValidatingAdmissionPolicy.
+The switches must be YAML booleans, since a quoted "false" is truthy. A missing
+unionNodeAgent map, as after helm upgrade --reuse-values from an older chart, reads as
+off.
+*/}}
+{{- define "gpuFaultWatcher.enabled" -}}
+{{- if include "nodeAgent.componentEnabled" (dict "ctx" . "name" "gpuFaultWatcher") -}}
+{{- if include "gpu.clusterPermissionsDisabled" . -}}
+{{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions: the watcher is a privileged, host-PID DaemonSet that reads the pods on its node and writes the status of its node. Leave disableClusterPermissions false in config.operator and config.configOverrides.operator, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
+{{- end -}}
+{{- if and (include "singleNamespace" .) (not (include "nodeAgent.restrictNodeWrites" .)) -}}
+{{- fail "unionNodeAgent.restrictNodeWrites: false is not allowed with singleNamespace. In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node. Leave restrictNodeWrites true, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false" -}}
+{{- end -}}
+{{- if and (include "singleNamespace" .) (not (include "gpuFaultWatcher.admissionPolicyAPI" .)) -}}
+{{- fail "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30 and later). In singleNamespace mode the watcher can write node status and pod events only under the admission policies that hold it to its own node, and RBAC alone cannot do that. Use a cluster that serves the API, set singleNamespace to false, or leave unionNodeAgent.components.gpuFaultWatcher.enabled false. An offline helm template needs --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" unless unionNodeAgent.restrictNodeWrites is false. A missing value (as after
+helm upgrade --reuse-values) or null means the default, true. Only a YAML boolean false
+turns the admission policies off. A quoted "false" is truthy, so a string fails.
+*/}}
+{{- define "nodeAgent.restrictNodeWrites" -}}
+{{- $restrict := (.Values.unionNodeAgent | default dict).restrictNodeWrites -}}
+{{- if kindIs "invalid" $restrict -}}
+true
+{{- else if not (kindIs "bool" $restrict) -}}
+{{- fail (printf "unionNodeAgent.restrictNodeWrites must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than guess whether to install the admission policies." (toString $restrict)) -}}
+{{- else if $restrict -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the own-node admission policies render: for an agent component that calls
+the API, or without the agent with unionNodeAgent.preinstallAdmissionPolicies. The
+preinstall value is read first, so a wrong type fails in every render.
+*/}}
+{{- define "nodeAgent.admissionPoliciesRender" -}}
+{{- if and (or (include "nodeAgent.preinstallAdmissionPolicies" .) (include "nodeAgent.usesAPI" .)) (include "gpuFaultWatcher.admissionPolicies" .) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when unionNodeAgent.preinstallAdmissionPolicies is true. A missing or null value
+means false, and a string fails, as for restrictNodeWrites.
+*/}}
+{{- define "nodeAgent.preinstallAdmissionPolicies" -}}
+{{- $preinstall := (.Values.unionNodeAgent | default dict).preinstallAdmissionPolicies -}}
+{{- if and (not (kindIs "invalid" $preinstall)) (not (kindIs "bool" $preinstall)) -}}
+{{- fail (printf "unionNodeAgent.preinstallAdmissionPolicies must be a YAML boolean (true or false), not %q." (toString $preinstall)) -}}
+{{- else if $preinstall -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the cluster serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy.
+*/}}
+{{- define "gpuFaultWatcher.admissionPolicyAPI" -}}
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the chart may install the own-node admission policies of the Union node
+agent: with unionNodeAgent.restrictNodeWrites, on a cluster that serves the API. The
+policies render only when a component of the agent calls the API. Outside singleNamespace mode the
+Kubernetes version must also be 1.30 or later. In singleNamespace mode the API alone
+decides, since a cluster that serves the v1 API runs 1.30 or later, and the watcher
+fails the render without it.
+*/}}
+{{- define "gpuFaultWatcher.admissionPolicies" -}}
+{{- if and (include "nodeAgent.restrictNodeWrites" .) (include "gpuFaultWatcher.admissionPolicyAPI" .) -}}
+{{- if or (include "singleNamespace" .) (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The admission policy variable "node": the node the request's service account token is
+bound to, or "" when the token names none. has() comes first, because a user with no
+extras has no extra field.
+*/}}
+{{- define "gpuFaultWatcher.tokenNodeVariable" -}}
+- name: node
+  expression: >-
+    has(request.userInfo.extra) &&
+    'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+    size(request.userInfo.extra['authentication.kubernetes.io/node-name']) > 0 ?
+    request.userInfo.extra['authentication.kubernetes.io/node-name'][0] : ""
+{{- end -}}
+
+{{/*
+The chart's own non-preempting class, used when gpuFaultWatcher.priorityClassName
+names no existing class. A PriorityClass is cluster-scoped, so its name carries the
+full release namespace, which holds one watcher only. The name is not truncated: a
+PriorityClass name can have 253 characters, and a truncated name can be the same for
+two namespaces.
+*/}}
+{{- define "gpuFaultWatcher.priorityClassName" -}}
+{{- .Values.gpuFaultWatcher.priorityClassName | default (printf "%s-gpufaultwatcher" .Release.Namespace | lower) -}}
+{{- end -}}
+
+{{/*
+The first union release whose operator has the GPU quarantine controller. Earlier
+releases reject the gpuQuarantine config section.
+*/}}
+{{- define "gpuQuarantine.minOperatorVersion" -}}
+2026.12.3
+{{- end -}}
+
+{{- define "dataplane.unionTag" -}}
+{{- .Values.image.union.tag | default .Chart.AppVersion | toString -}}
+{{- end -}}
+
+{{/*
+"true" when the union image tag is a SemVer 2.0.0 release below .minimum. Pre-releases
+of the minimum pass. Other tags, such as a commit SHA, are not checked.
+*/}}
+{{- define "dataplane.unionTagBelow" -}}
+{{- $tag := include "dataplane.unionTag" .ctx -}}
+{{- $number := `(0|[1-9][0-9]*)` -}}
+{{- $identifier := `(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)` -}}
+{{- $release := printf `^v?%s\.%s\.%s(-%s(\.%s)*)?$` $number $number $number $identifier $identifier -}}
+{{- if and (regexMatch $release $tag) (semverCompare (printf "<%s-0" .minimum) $tag) }}true{{ end -}}
+{{- end -}}
+
+{{- /* "true" when .path is .dir or below it. */}}
+{{- define "dataplane.pathWithin" -}}
+{{- $dir := clean .dir | trimSuffix "/" -}}
+{{- $path := clean .path -}}
+{{- if or (eq $path $dir) (hasPrefix (printf "%s/" $dir) $path) }}true{{ end -}}
+{{- end -}}
+
+{{- /* The path, cleaned, with a leading /var/run read as /run. */}}
+{{- define "dataplane.runPath" -}}
+{{- $path := clean . -}}
+{{- ternary (printf "/run%s" (trimPrefix "/var/run" $path)) $path (or (eq $path "/var/run") (hasPrefix "/var/run/" $path)) -}}
+{{- end -}}
+
+{{- /*
+"true" when the container path .path is .dir or below it, as written or with /var/run
+read as /run. Most images link /var/run to /run, so the two name one directory, but an
+image may have a real /var/run, where /var/run/x is below /var only as written. Where a
+host path must really be below another, use dataplane.pathWithin, since the host may
+not have the link.
+*/}}
+{{- define "dataplane.mountWithin" -}}
+{{- if or (include "dataplane.pathWithin" .) (include "dataplane.pathWithin" (dict "path" (include "dataplane.runPath" .path) "dir" (include "dataplane.runPath" .dir))) }}true{{ end -}}
+{{- end -}}
+
+{{- /*
+Checks of a container's mounts (.mounts: name, mountPath, mountPropagation, and key, the
+values key that sets the path, where there is one). .component names the pod in the
+messages. The paths check fails when two mounts use one path.
+*/}}
+{{- define "dataplane.checkMountPaths" -}}
+{{- $component := .component -}}
+{{- $paths := dict -}}
+{{- range .mounts -}}
+{{- $path := include "dataplane.runPath" .mountPath -}}
+{{- if hasKey $paths $path -}}
+{{- $first := get $paths $path -}}
+{{- $alias := ne (clean $first.mountPath) (clean .mountPath) -}}
+{{- fail (printf "the %s mounts %s and %s both use %s%s. Kubernetes refuses a container with two mounts at one path: give them different paths." $component (include "dataplane.mountLabel" $first) (include "dataplane.mountLabel" .) (ternary $path (clean .mountPath) $alias) (ternary " (/var/run links to /run in most images)" "" $alias)) -}}
+{{- end -}}
+{{- $_ := set $paths $path . -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+The nesting check fails for a mount nested in a Bidirectional mount, which propagates
+back to the host and doubles on every container start. It also fails for a nesting that
+only the /var/run link to /run makes: the runtime mounts a parent before its child by
+the paths as written, so the parent may be mounted last and hide the child.
+*/}}
+{{- define "dataplane.checkMountNesting" -}}
+{{- $component := .component -}}
+{{- range $outer := .mounts -}}
+{{- range $inner := $.mounts -}}
+{{- $self := and (eq $inner.name $outer.name) (eq (clean $inner.mountPath) (clean $outer.mountPath)) -}}
+{{- if and (not $self) (include "dataplane.mountWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) -}}
+{{- $in := include "dataplane.mountDescription" $inner -}}
+{{- $out := include "dataplane.mountDescription" $outer -}}
+{{- if eq ($outer.mountPropagation | default "") "Bidirectional" -}}
+{{- fail (printf "the %s mount %s is inside the Bidirectional mount %s. A mount nested in a Bidirectional mount propagates back to the host and doubles on every container start. Move %s outside %s." $component $in $out $inner.mountPath $outer.mountPath) -}}
+{{- else if not (include "dataplane.pathWithin" (dict "path" $inner.mountPath "dir" $outer.mountPath)) -}}
+{{- fail (printf "the %s mount %s is inside the mount %s only through the /var/run link to /run, so the runtime may mount %s last and hide %s. Write both paths under /run, or both under /var/run." $component $in $out $outer.name $inner.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "dataplane.mountLabel" -}}
+{{- .name }}{{ with .key }} ({{ . }}){{ end -}}
+{{- end -}}
+
+{{- define "dataplane.mountDescription" -}}
+{{- .name }} ({{ with .key }}{{ . }}, {{ end }}{{ .mountPath }})
+{{- end -}}
+
+{{- /*
+.value as a whole number from .min to .max, printed in decimal, or a render failure
+that names .key. .what says what the number is, such as "a whole TCP port". A YAML
+number may be a float, and a plain int cast would silently change 9096.5 or 1e20. A
+quoted number such as "9096" is accepted, as the standalone workloads accept it, but
+not with a leading zero, which the int casts in the templates read as octal.
+*/}}
+{{- define "dataplane.wholeNumber" -}}
+{{- $v := .value -}}
+{{- if and (kindIs "string" $v) (regexMatch "^-?(0|[1-9][0-9]*)$" $v) -}}
+{{- $v = float64 $v -}}
+{{- end -}}
+{{- if not (and (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) (eq (floor $v) (float64 $v)) (ge (float64 $v) (float64 .min)) (le (float64 $v) (float64 .max))) -}}
+{{- fail (printf "%s must be %s from %d to %d, not %s.%s" .key (.what | default "a whole number") .min .max (toJson .value) (.note | default "")) -}}
+{{- end -}}
+{{- printf "%d" (int64 $v) -}}
+{{- end -}}
+
+{{- /*
+A host directory mounted into a privileged pod must be absolute and not the node's
+root, which would hand the pod the whole node.
+*/}}
+{{- define "dataplane.hostDir" -}}
+{{- $dir := toString .path -}}
+{{- if or (not (hasPrefix "/" $dir)) (eq (clean $dir) "/") -}}
+{{- fail (printf "%s must be an absolute directory on the node other than its root, since it is mounted into a privileged pod; got %q" .key $dir) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The rendered chart workloads, hooks included, that run as .account, other than the one
+named .self, as "<names> also runs" or "<names> also run", or "" when there are none. Without
+commonServiceAccount each workload has its own account, but a name in the values can
+still make two of them the same.
+*/}}
+{{- define "dataplane.accountSharers" -}}
+{{- $account := .account -}}
+{{- $self := .self -}}
+{{- $ctx := .ctx -}}
+{{- with .ctx -}}
+{{- $accounts := list (dict "name" "the operator" "sa" (include "operator.serviceAccountName" .)) (dict "name" "the operator proxy" "sa" (include "proxy.serviceAccountName" .)) -}}
+{{- /* The key renders after the pod's own serviceAccountName and wins, so "" runs every Union pod as default. */ -}}
+{{- $podSpec := .Values.additionalPodSpec | default dict -}}
+{{- if or (hasKey $podSpec "serviceAccountName") (hasKey $podSpec "serviceAccount") -}}
+{{- $accounts = append $accounts (dict "name" "every Union pod, through additionalPodSpec," "sa" ($podSpec.serviceAccountName | default $podSpec.serviceAccount | default "default")) -}}
+{{- end -}}
+{{- if or .Values.leaseworker.enabled (include "inline-leaseworker.enabled" .) -}}
+{{- $accounts = append $accounts (dict "name" "the leaseworker" "sa" (include "leaseworker.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.flytepropellerwebhook.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the webhook" "sa" (include "webhook.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.flytepropeller.enabled -}}
+{{- $accounts = append $accounts (dict "name" "flytepropeller" "sa" (include "flytepropeller.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.nodeobserver.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the node observer" "sa" (include "nodeobserver.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if and .Values.clusterresourcesync.enabled (not (include "singleNamespace" .)) -}}
+{{- $accounts = append $accounts (dict "name" "cluster resource sync" "sa" (include "clusterresourcesync.workloadServiceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.zero_trust.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the dataproxy" "sa" (include "dataproxy.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if .Values.flyteconnector.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the flyte connector" "sa" (include "flyteconnector.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if include "imagebuilder.buildkit.enabled" . -}}
+{{- $accounts = append $accounts (dict "name" "BuildKit" "sa" (include "buildkit.serviceAccountName" .)) -}}
+{{- end -}}
+{{- if include "nodeAgent.enabled" . -}}
+{{- $accounts = append $accounts (dict "name" "the Union node agent" "sa" "union-node-agent") -}}
+{{- end -}}
+{{- if .Values.nodeBootstrap.enabled -}}
+{{- $accounts = append $accounts (dict "name" "node-bootstrap" "sa" "union-node-bootstrap") -}}
+{{- end -}}
+{{- if include "serving.useVendoredGateway" . -}}
+{{- range $component := list "controller" "webhook" "autoscaler" "activator" "kourier" -}}
+{{- $accounts = append $accounts (dict "name" (printf "the knative %s" $component) "sa" (include (printf "knative.%s.serviceAccountName" $component) $ctx)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The legacy Knative subchart has fixed accounts, in the release namespace only if namespaceOverride resolves there. */ -}}
+{{- $legacy := index .Values "knative-operator" | default dict -}}
+{{- if and $legacy.enabled (eq (tpl (default "knative-operator" $legacy.namespaceOverride) $ctx) .Release.Namespace) -}}
+{{- range $sa := list "knative-operator" "operator-webhook" -}}
+{{- $accounts = append $accounts (dict "name" (printf "the legacy Knative %s" $sa) "sa" $sa) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The KnativeServing that the chart renders for the legacy operator runs in the release namespace, with the upstream Serving and net-kourier accounts. */ -}}
+{{- if include "serving.useKnativeOperator" . -}}
+{{- range $sa := list "controller" "activator" -}}
+{{- $accounts = append $accounts (dict "name" (printf "Knative Serving %s" $sa) "sa" $sa) -}}
+{{- end -}}
+{{- $accounts = append $accounts (dict "name" "the Knative net-kourier controller" "sa" "net-kourier") -}}
+{{- end -}}
+{{- if .Values.prometheus.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the Prometheus server" "sa" (include "prometheus.serverServiceAccountName" .)) -}}
+{{- end -}}
+{{- /* Hooks run on a later install or upgrade with the grants already bound. */ -}}
+{{- if and .Values.imagePrewarm.enabled .Values.global.imageMirrors -}}
+{{- $accounts = append $accounts (dict "name" "the image pre-warm Job" "sa" "image-prewarm") -}}
+{{- end -}}
+{{- $accounts = append $accounts (dict "name" "the pre-upgrade hook" "sa" (printf "%s-pre-upgrade" .Release.Name)) -}}
+{{- if and .Values.flytepropellerwebhook.enabled .Values.flytepropellerwebhook.legacyWebhookCleanup.enabled -}}
+{{- $accounts = append $accounts (dict "name" "the webhook cleanup hook" "sa" (include "webhook.cleanupServiceAccountName" .)) -}}
+{{- end -}}
+{{- /* The Envoy gateway sets no account, so it runs as default. */ -}}
+{{- if include "serving.renderGateway" . -}}
+{{- $accounts = append $accounts (dict "name" "the Envoy gateway" "sa" "default") -}}
+{{- end -}}
+{{- /*
+Accounts in extraObjects, in the release namespace: every document of a string, split
+where Helm splits a manifest, and every item of a List or typed list such as PodList.
+A list in a list fails. Any kind can run pods (Knative, Argo, the Prometheus Operator
+and other operators), so the walk reads every string serviceAccountName and
+serviceAccount field at any depth, whatever the kind. It skips metadata, where such a
+key is an annotation or label, and the top-level data, stringData, binaryData and
+status, which hold free-form values. A pod that names no account runs as default,
+which is never the operator's or the agent's account.
+*/ -}}
+{{- range $value := .Values.extraObjects -}}
+{{- range $doc := regexSplit "(?:^|\\s*\n)---\\s*" (include "unionai-dataplane.render" (dict "value" $value "context" $ctx)) -1 -}}
+{{- $object := fromYaml $doc -}}
+{{- if hasKey $object "Error" -}}
+{{- fail (printf "an extraObjects document does not parse, so the chart cannot check its service account: %s" $object.Error) -}}
+{{- end -}}
+{{- $isList := and (hasSuffix "List" (toString $object.kind)) (hasKey $object "items") -}}
+{{- range $item := ternary ($object.items | default list) (list $object) $isList -}}
+{{- $kind := toString $item.kind -}}
+{{- if and $isList (hasSuffix "List" $kind) (hasKey $item "items") -}}
+{{- fail "an extraObjects list holds another list, which the chart cannot check for service accounts. Put the inner items in the outer list." -}}
+{{- end -}}
+{{- $label := trim (printf "%s %s" $kind (dig "metadata" "name" "" $item)) -}}
+{{- if eq (dig "metadata" "namespace" "" $item | default $ctx.Release.Namespace) $ctx.Release.Namespace -}}
+{{- $frontier := list (dict "path" "" "node" $item) -}}
+{{- range until 32 -}}
+{{- $next := list -}}
+{{- range $entry := $frontier -}}
+{{- $prefix := ternary "" (printf "%s." $entry.path) (eq $entry.path "") -}}
+{{- if kindIs "map" $entry.node -}}
+{{- range $key, $child := $entry.node -}}
+{{- if and (has $key (list "serviceAccountName" "serviceAccount")) (kindIs "string" $child) $child -}}
+{{- $accounts = append $accounts (dict "name" (printf "extraObjects %s at %s%s" $label $prefix $key) "sa" $child) -}}
+{{- else if and (or (kindIs "map" $child) (kindIs "slice" $child)) (ne $key "metadata") (not (and (eq $entry.path "") (has $key (list "data" "stringData" "binaryData" "status")))) -}}
+{{- $next = append $next (dict "path" (printf "%s%s" $prefix $key) "node" $child) -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- range $i, $child := $entry.node -}}
+{{- if or (kindIs "map" $child) (kindIs "slice" $child) -}}
+{{- $next = append $next (dict "path" (printf "%s[%d]" $entry.path $i) "node" $child) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $frontier = $next -}}
+{{- end -}}
+{{- if $frontier -}}
+{{- fail (printf "extraObjects %s nests deeper than 32 levels, which the chart does not walk for service accounts." $label) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /*
+Subchart workloads in the release namespace, with the account that each chart's own
+helper gives them, generated or set. The helpers are global, so each is called with
+its chart's values, and with its alias as the chart name, as Helm renders it. Each
+entry: label, enabled, chart name, values, helper.
+*/ -}}
+{{- $subcharts := list -}}
+{{- range $sub := list "dcgm-exporter" "opencost" "metrics-server" "ingress-nginx" -}}
+{{- $values := index $ctx.Values $sub | default dict -}}
+{{- $subcharts = append $subcharts (list $sub $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
+{{- end -}}
+{{- $nginx := index .Values "ingress-nginx" | default dict -}}
+{{- $nginxWebhooks := ($nginx.controller | default dict).admissionWebhooks | default dict -}}
+{{- $subcharts = append $subcharts (list "the ingress-nginx admission Jobs" (and $nginx.enabled $nginxWebhooks.enabled ($nginxWebhooks.patch | default dict).enabled (not ($nginxWebhooks.certManager | default dict).enabled)) "ingress-nginx" $nginx "ingress-nginx.admissionWebhooks.patch.serviceAccountName") -}}
+{{- $subcharts = append $subcharts (list "the ingress-nginx default backend" (and $nginx.enabled ($nginx.defaultBackend | default dict).enabled) "ingress-nginx" $nginx "ingress-nginx.defaultBackend.serviceAccountName") -}}
+{{- $subcharts = append $subcharts (list "Fluent Bit" .Values.fluentbit.enabled "fluentbit" .Values.fluentbit "fluent-bit.serviceAccountName") -}}
+{{- if .Values.prometheus.enabled -}}
+{{- range $sub := list "alertmanager" "kube-state-metrics" "prometheus-pushgateway" "prometheus-node-exporter" -}}
+{{- $values := index $ctx.Values.prometheus $sub | default dict -}}
+{{- $subcharts = append $subcharts (list (printf "prometheus.%s" $sub) $values.enabled $sub $values (printf "%s.serviceAccountName" $sub)) -}}
+{{- end -}}
+{{- end -}}
+{{- $monitoring := .Values.monitoring | default dict -}}
+{{- $operator := $monitoring.prometheusOperator | default dict -}}
+{{- $webhooks := $operator.admissionWebhooks | default dict -}}
+{{- if $monitoring.enabled -}}
+{{- range $key, $helper := dict "prometheusOperator" "operator" "prometheus" "prometheus" "alertmanager" "alertmanager" "thanosRuler" "thanosRuler" -}}
+{{- $subcharts = append $subcharts (list (printf "monitoring.%s" $key) (index $monitoring $key | default dict).enabled "monitoring" $monitoring (printf "kube-prometheus-stack.%s.serviceAccountName" $helper)) -}}
+{{- end -}}
+{{- range $key, $sub := dict "grafana" "grafana" "kubeStateMetrics" "kube-state-metrics" "nodeExporter" "prometheus-node-exporter" "windowsMonitoring" "prometheus-windows-exporter" -}}
+{{- $subcharts = append $subcharts (list (printf "monitoring.%s" $sub) (index $monitoring $key | default dict).enabled $sub (index $monitoring $sub | default dict) (printf "%s.serviceAccountName" $sub)) -}}
+{{- end -}}
+{{- $grafana := $monitoring.grafana | default dict -}}
+{{- $subcharts = append $subcharts (list "the monitoring.grafana test pod" (and $grafana.enabled ($grafana.testFramework | default dict).enabled) "grafana" $grafana "grafana.serviceAccountNameTest") -}}
+{{- $subcharts = append $subcharts (list "the monitoring admission webhook Deployment" (and $operator.enabled ($webhooks.deployment | default dict).enabled) "monitoring" $monitoring "kube-prometheus-stack.operator.admissionWebhooks.serviceAccountName") -}}
+{{- $crds := $monitoring.crds | default dict -}}
+{{- $subcharts = append $subcharts (list "the monitoring CRD upgrade Job" (and $crds.enabled ($crds.upgradeJob | default dict).enabled) "crds" $crds "kube-prometheus-stack.crd.upgradeJob.serviceAccountName") -}}
+{{- /* The Grafana image renderer runs as default unless it names an account. */ -}}
+{{- $renderer := $grafana.imageRenderer | default dict -}}
+{{- if and $grafana.enabled $renderer.enabled (eq (tpl (default .Release.Namespace $grafana.namespaceOverride) $ctx) .Release.Namespace) -}}
+{{- $accounts = append $accounts (dict "name" "the monitoring.grafana image renderer" "sa" ($renderer.serviceAccountName | default "default")) -}}
+{{- end -}}
+{{- end -}}
+{{- range $subcharts -}}
+{{- $chart := dict "Values" (index . 3) "Release" $ctx.Release "Chart" (dict "Name" (index . 2)) -}}
+{{- if and (index . 1) (eq (tpl (default $ctx.Release.Namespace $chart.Values.namespaceOverride) $ctx) $ctx.Release.Namespace) -}}
+{{- $accounts = append $accounts (dict "name" (index . 0) "sa" (include (index . 4) $chart | trim)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The Prometheus Operator's admission hook Jobs run as <fullname>-admission. */ -}}
+{{- if and $monitoring.enabled $operator.enabled $webhooks.enabled ($webhooks.patch | default dict).enabled (not ($webhooks.certManager | default dict).enabled) (eq (tpl (default .Release.Namespace $monitoring.namespaceOverride) $ctx) .Release.Namespace) -}}
+{{- $stack := dict "Values" $monitoring "Release" .Release "Chart" (dict "Name" "monitoring") -}}
+{{- $accounts = append $accounts (dict "name" "the monitoring admission hook" "sa" (printf "%s-admission" (include "kube-prometheus-stack.fullname" $stack))) -}}
+{{- end -}}
+{{- $names := list -}}
+{{- range $accounts -}}
+{{- if and (eq .sa $account) (ne .name $self) -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- end -}}
+{{- with $names -}}
+{{- printf "%s also %s" (join ", " .) (ternary "runs" "run" (eq (len .) 1)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the operator runs the GPU quarantine controller. The operator starts it
+only with its cluster permissions and otherwise just logs a warning, so the render
+fails when they are missing. An older operator crashloops on the gpuQuarantine
+section, so the render also fails for a release tag below the minimum (pre-releases
+of the minimum pass). Other tags, such as a commit SHA or a tag that is not SemVer
+2.0.0 (2026.12.3-internal_build), are not checked. The section
+in config.configOverrides would skip these checks and the RBAC, so the render fails
+with it there, read after templating as the operator ConfigMap renders it. enabled
+must be a YAML boolean, since a quoted "false" is truthy, and a missing gpuQuarantine
+map, as after helm upgrade --reuse-values from an older chart, reads as off. The
+controller patches any node, so the operator must run on its own service account: on
+the shared account the grant, whether the chart or you make it, would reach every
+workload that runs on it.
+*/}}
+{{- define "gpuQuarantine.enabled" -}}
+{{- if hasKey (fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .)) "gpuQuarantine" -}}
+{{- fail "config.configOverrides.gpuQuarantine is not supported: set GPU quarantine in config.gpuQuarantine, so the chart checks the operator version and cluster permissions and grants the controller its RBAC" -}}
+{{- end -}}
+{{- $enabled := (.Values.config.gpuQuarantine | default dict).enabled -}}
+{{- if not (or (kindIs "invalid" $enabled) (kindIs "bool" $enabled)) -}}
+{{- fail (printf "config.gpuQuarantine.enabled must be a YAML boolean (true or false), not %q. A quoted string is truthy whatever it says, so the chart refuses it rather than turn quarantine on." (toString $enabled)) -}}
+{{- end -}}
+{{- if $enabled -}}
+{{- if or (include "singleNamespace" .) (include "gpu.clusterPermissionsDisabled" .) -}}
+{{- fail "config.gpuQuarantine.enabled needs the operator's cluster permissions: set singleNamespace to false and leave disableClusterPermissions false in config.operator and config.configOverrides.operator" -}}
+{{- end -}}
+{{- if include "useCommonServiceAccount" . -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account: the controller may patch any node, and on the shared %s account every workload that runs on it would get that grant. Set commonServiceAccount.enabled to false; each account then needs its own cloud identity binding." (include "common.serviceAccountName" .)) -}}
+{{- end -}}
+{{- $podSpec := .Values.additionalPodSpec | default dict -}}
+{{- if or (hasKey $podSpec "serviceAccountName") (hasKey $podSpec "serviceAccount") -}}
+{{- fail "config.gpuQuarantine.enabled cannot be used with a service account in additionalPodSpec: it replaces the operator's account in its pod, so the operator would run without the quarantine grant, and every other Union pod would share that account. An empty name replaces it too, with default. Remove serviceAccountName and serviceAccount from additionalPodSpec." -}}
+{{- end -}}
+{{- if eq (include "operator.serviceAccountName" .) "default" -}}
+{{- fail "config.gpuQuarantine.enabled needs the operator on its own service account, not default: every pod in the namespace that names no account, a Helm test pod for example, runs as default and would get the grant to patch any node. Set operator.serviceAccount.name to another account." -}}
+{{- end -}}
+{{- $shared := include "dataplane.accountSharers" (dict "ctx" . "account" (include "operator.serviceAccountName" .) "self" "the operator") -}}
+{{- if $shared -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs the operator on its own service account, but %s as %s. The controller may patch any node, and every workload on that account would get the grant. Give the operator a service account that no other workload uses (operator.serviceAccount.name), or give the other workloads accounts of their own." $shared (include "operator.serviceAccountName" .)) -}}
+{{- end -}}
+{{- $minimum := include "gpuQuarantine.minOperatorVersion" . -}}
+{{- if include "dataplane.unionTagBelow" (dict "ctx" . "minimum" $minimum) -}}
+{{- fail (printf "config.gpuQuarantine.enabled needs union operator %s or later: operator %s rejects the gpuQuarantine config section and would not start. Set image.union.tag to a newer release." $minimum (include "dataplane.unionTag" .)) -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "nodeobserver.podLabels" -}}
 {{- include "global.podLabels" . }}
 {{- include "nodeobserver.labels" . }}
@@ -1763,6 +2306,124 @@ Returns the legacy webhook cleanup Job service account name, using the common SA
 {{- else -}}
 flyte-webhook-cleanup
 {{- end -}}
+{{- end -}}
+
+{{/*
+The service account the Prometheus server subchart runs as. templates/prometheus/rbac.yaml
+binds it, and the quarantine guard compares it with the operator's account.
+*/}}
+{{- define "prometheus.serverServiceAccountName" -}}
+{{- $prom := .Values.prometheus -}}
+{{- default ($prom.server.fullnameOverride | trunc 63 | trimSuffix "-") ((($prom.serviceAccounts).server).name) -}}
+{{- end -}}
+
+{{/*
+prometheus.extraScrapeConfigs, templated, with the GPU fault handling parts added to its
+jobs. They are added here rather than written in the value, so a value from an older
+chart (helm upgrade --reuse-values) or your own keeps them. Each keep rule on __name__
+of the kube-state-metrics job also keeps every series the GPU alerts and the dashboard
+read, so a chain of rules keeps them too, and other series stay as filtered. A keep rule
+without a regex keeps all series, so it stays as written.
+With the watcher, a union-gpufaultwatcher job scrapes the agent pods directly, since one
+Endpoints object lists at most 1000. Its name is not gpufaultwatcher, the name of the
+older chart's job, which scraped a Service the chart no longer renders and which
+--reuse-values may keep. With quarantine, the union-services job gives the operator's
+quarantine series without a namespace the release namespace, the only one it discovers.
+Without either, the value renders as written.
+*/}}
+{{- define "prometheus.extraScrapeConfigs" -}}
+{{- $configs := tpl (.Values.prometheus.extraScrapeConfigs | default "") . -}}
+{{- $watcher := include "gpuFaultWatcher.enabled" . -}}
+{{- $quarantine := include "gpuQuarantine.enabled" . -}}
+{{- if or $watcher $quarantine -}}
+{{- $jobs := fromYamlArray $configs -}}
+{{- /* Every kube-state-metrics series the GPU alerts and the dashboard read. */ -}}
+{{- $keep := list "kube_node_status_condition" "kube_node_info" -}}
+{{- if $quarantine -}}
+{{- $keep = append $keep "kube_node_spec_taint" -}}
+{{- end -}}
+{{- if $watcher -}}
+{{- $keep = concat $keep (list "kube_node_created" "kube_pod_info" "kube_pod_created" "kube_pod_deletion_timestamp" "kube_pod_status_phase" "kube_pod_status_ready" "kube_daemonset_status_number_unavailable" "kube_daemonset_status_desired_number_scheduled" "kube_daemonset_status_current_number_scheduled" "kube_daemonset_status_number_ready") -}}
+{{- end -}}
+{{- if not (kindIs "map" (first $jobs | default dict)) -}}
+{{- fail (printf "prometheus.extraScrapeConfigs is not a YAML list of scrape jobs, so the chart cannot add the GPU fault handling scrape settings: %v" (first $jobs)) -}}
+{{- end -}}
+{{- $names := list -}}
+{{- range $job := $jobs -}}
+{{- $names = append $names (toString $job.job_name) -}}
+{{- if eq (toString $job.job_name) "kube-state-metrics" -}}
+{{- range $rule := $job.metric_relabel_configs | default list -}}
+{{- if and (eq (lower (toString $rule.action)) "keep") (eq (toJson $rule.source_labels) "[\"__name__\"]") (hasKey $rule "regex") -}}
+{{- $regex := toString $rule.regex -}}
+{{- range $name := $keep -}}
+{{- if not (regexMatch (printf "^(?:%s)$" $regex) $name) -}}
+{{- $regex = printf "%s|%s" $regex $name -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $rule "regex" $regex -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $quarantine (eq (toString $job.job_name) "union-services") -}}
+{{- $relabel := dict "source_labels" (list "__name__" "namespace") "regex" "union_gpuquarantine_.+;" "target_label" "namespace" "replacement" $.Release.Namespace -}}
+{{- $_ := set $job "metric_relabel_configs" (append ($job.metric_relabel_configs | default list) $relabel) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $watcher (not (has "union-gpufaultwatcher" $names)) -}}
+{{- $jobs = append $jobs (fromYaml (include "prometheus.gpuFaultWatcherJob" .)) -}}
+{{- end -}}
+{{- if $jobs -}}
+{{- toYaml $jobs -}}
+{{- end -}}
+{{- else -}}
+{{- $configs -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The watcher's scrape job. It mirrors the union-gpufaultwatcher PodMonitor: the node the
+watcher runs on becomes the node label, and honor_labels keeps the faulting pod's
+namespace and pod on union_gpufaultwatcher_pod_faults_total.
+*/}}
+{{- define "prometheus.gpuFaultWatcherJob" -}}
+job_name: union-gpufaultwatcher
+metrics_path: /metrics
+scrape_interval: 1m
+honor_labels: true
+kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      own_namespace: true
+    selectors:
+      - role: pod
+        label: {{ printf "app.kubernetes.io/name=union-node-agent,app.kubernetes.io/instance=%s" .Release.Name | quote }}
+relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_container_port_name]
+    regex: gpu-metrics
+    action: keep
+  - source_labels: [__meta_kubernetes_namespace]
+    target_label: namespace
+  - source_labels: [__meta_kubernetes_pod_node_name]
+    target_label: node
+{{- end -}}
+
+{{/*
+The kube-state-metrics subchart's full name and the account it runs as, for
+templates/prometheus/rbac.yaml.
+*/}}
+{{- define "prometheus.kubeStateMetricsName" -}}
+{{- $ksm := index .Values.prometheus "kube-state-metrics" | default dict -}}
+{{- if $ksm.fullnameOverride -}}
+{{- $ksm.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $n := default "kube-state-metrics" $ksm.nameOverride -}}
+{{- ternary (.Release.Name | trunc 63 | trimSuffix "-") (printf "%s-%s" .Release.Name $n | trunc 63 | trimSuffix "-") (contains $n .Release.Name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "prometheus.kubeStateMetricsServiceAccountName" -}}
+{{- $ksm := index .Values.prometheus "kube-state-metrics" | default dict -}}
+{{- default (include "prometheus.kubeStateMetricsName" .) (($ksm.serviceAccount).name) -}}
 {{- end -}}
 
 {{/*

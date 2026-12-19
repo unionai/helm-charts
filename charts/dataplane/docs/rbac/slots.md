@@ -128,6 +128,9 @@ Some roles are written directly, not through the emitter:
 
 - roles in a namespace you name, such as the Secret Roles in `proxy.secretsNamespace` and the
   operator's secrets-watcher Role
+- the node event Roles in `default`, where Kubernetes keeps the events of a node:
+  `<release-ns>-node-agent-node-events` for the node agent's readiness and
+  `<release-ns>-operator-node-events` for GPU quarantine
 - Helm hooks, such as the pre-upgrade cleanup of the legacy pod webhook
 - verbs that no slot allows, such as `use` on a named SecurityContextConstraints
 - the `bind` rule on `<release-ns>-work-ns`, which the emitter appends to
