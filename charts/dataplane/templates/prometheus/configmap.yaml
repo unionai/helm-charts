@@ -85,6 +85,28 @@ data:
         "client_secret_file" "/etc/prometheus/secrets/app_secret"
         "scopes" (list "all"))) }}
 {{- end }}
+{{- /* With Radar on, Radar's series (_radar-metrics.tpl) stay in the data plane. Every queue drops
+       them, the zero-trust one and every one in the values. The drop is the first rule, so an
+       empty write_relabel_configs cannot ship them and no rule of the values can rename them
+       before the drop. Same rule as the operator chart in unionai/cloud. Checked by
+       tests/test-metrics-drop.sh. */ -}}
+{{- if $.Values.radar.enabled }}
+{{- $radarDrop := dict "source_labels" (list "__name__") "regex" (include "dataplane.radarMetrics.regex" $) "action" "drop" }}
+{{- range $rw := $remoteWrites }}
+{{- $_ := set $rw "write_relabel_configs" (prepend ($rw.write_relabel_configs | default list) $radarDrop) }}
+{{- end }}
+{{- /* The queues of serverFiles["prometheus.yml"].remote_write, which the file below gives as they
+       are, get the drop too. Queues this file cannot see (extraScrapeConfigs) are named by the
+       warning, which reads the rendered file (dataplane.radarMetrics.leaks). */ -}}
+{{- if and (kindIs "map" $value) (kindIs "slice" (get $value "remote_write")) }}
+{{- $value = deepCopy $value }}
+{{- range $rw := get $value "remote_write" }}
+{{- if kindIs "map" $rw }}
+{{- $_ := set $rw "write_relabel_configs" (prepend ((get $rw "write_relabel_configs") | default list) $radarDrop) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if $remoteWrites }}
     remote_write:
 {{ toYaml $remoteWrites | indent 4 }}

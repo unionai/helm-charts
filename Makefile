@@ -91,7 +91,7 @@ check-vendored-crds:
 	exit $${fail}
 
 .PHONY: helm-test
-helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test
+helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test radar-guards-test radar-operator-config-test metrics-drop-test
 	./tests/run.sh helm
 
 # Every Union workload the dataplane chart renders carries the component label the
@@ -106,6 +106,27 @@ workload-labels-test: requirements
 inline-leaseworker-test: requirements
 	helm dependency update $(CHART_DIR)
 	uv run python tests/test-inline-leaseworker.py
+
+# Radar's guards (charts/dataplane/templates/radar/_radar.tpl) fail every unsafe combination
+# of settings, and Radar renders nothing while it is off.
+.PHONY: radar-guards-test
+radar-guards-test:
+	helm dependency update $(CHART_DIR)
+	./tests/test-radar-guards.sh
+
+# The operator config Radar's snapshots render has only keys the cloud operator's structs have:
+# the operator loads its config in strict mode, so an unknown key stops it.
+.PHONY: radar-operator-config-test
+radar-operator-config-test: requirements
+	uv run python tests/test-radar-operator-config.py
+
+# With Radar on, every remote_write the dataplane chart renders (zero trust or not) drops Radar's
+# series first, which stay in the data plane; NOTES names the subcharts' remote_writes that lack
+# the drop.
+.PHONY: metrics-drop-test
+metrics-drop-test:
+	helm dependency update $(CHART_DIR)
+	./tests/test-metrics-drop.sh
 
 .PHONY: k3d-storage-test
 k3d-storage-test:

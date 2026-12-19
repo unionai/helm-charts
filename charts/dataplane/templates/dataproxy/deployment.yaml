@@ -31,8 +31,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "dataproxy.serviceAccountName" . }}
+      {{- $podSecurityContext := deepCopy (.Values.dataproxy.podSecurityContext | default dict) }}
+      {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName (not (hasKey $podSecurityContext "fsGroup")) }}
+      {{- /* The caller key is mounted 0440 and root-owned; fsGroup lets the dataproxy read it. */}}
+      {{- $_ := set $podSecurityContext "fsGroup" 65532 }}
+      {{- end }}
       securityContext:
-        {{- toYaml .Values.dataproxy.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurityContext | nindent 8 }}
       volumes:
         - name: config-volume
           configMap:
@@ -41,6 +46,19 @@ spec:
         - name: secret-volume
           secret:
             secretName: {{ .Values.operator.secretName }}
+        {{- end }}
+        {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+        {{- /* The key it signs Radar caller assertions with, the same the operator proxy checks.
+               Optional, as on the proxy: a missing secret must not keep the dataproxy from
+               starting; it reads the file only when it signs. */}}
+        - name: radar-caller
+          secret:
+            secretName: {{ .Values.radar.callerAuth.secretName }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.radar.callerAuth.key }}
+                path: {{ .Values.radar.callerAuth.key }}
         {{- end }}
         {{- with .Values.dataproxy.additionalVolumes -}}
         {{ tpl (toYaml .) $ | nindent 8 }}
@@ -60,6 +78,11 @@ spec:
             {{- if .Values.secrets.admin.enable }}
             - mountPath: /etc/union/secret
               name: secret-volume
+            {{- end }}
+            {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+            - mountPath: /etc/union/radar-caller
+              name: radar-caller
+              readOnly: true
             {{- end }}
             {{- with .Values.dataproxy.additionalVolumeMounts -}}
             {{ tpl (toYaml .) $ | nindent 12 }}

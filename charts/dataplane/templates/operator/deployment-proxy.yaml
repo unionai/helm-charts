@@ -40,6 +40,31 @@ spec:
           secret:
             secretName: {{ .Values.operator.secretName }}
         {{- end }}
+        {{- if and .Values.radar.enabled .Values.radar.signing.secretName }}
+        {{- /* The key Radar's objects are signed with, shared with the Radar runtime. Optional, as is
+               the caller key below: a missing or misnamed secret must not keep the whole proxy
+               from starting. Without the file the proxy refuses only Radar's calls. */}}
+        - name: radar-signing
+          secret:
+            secretName: {{ .Values.radar.signing.secretName }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.radar.signing.key }}
+                path: {{ .Values.radar.signing.key }}
+        {{- end }}
+        {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+        {{- /* The key the dataproxy signs Radar caller assertions with (this cluster's). Only the
+               proxy mounts it; the Radar runtime does not need it. */}}
+        - name: radar-caller
+          secret:
+            secretName: {{ .Values.radar.callerAuth.secretName }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.radar.callerAuth.key }}
+                path: {{ .Values.radar.callerAuth.key }}
+        {{- end }}
       {{- with .Values.proxy.additionalVolumes -}}
       {{ tpl (toYaml .) $ | nindent 8 }}
       {{- end }}
@@ -51,8 +76,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "proxy.serviceAccountName" . }}
+      {{- $podSecurityContext := deepCopy (.Values.proxy.podSecurityContext | default dict) }}
+      {{- if and .Values.radar.enabled (or .Values.radar.signing.secretName .Values.radar.callerAuth.secretName) (not (hasKey $podSecurityContext "fsGroup")) }}
+      {{- /* Radar's keys are mounted 0440 and root-owned; fsGroup lets the proxy read them. */}}
+      {{- $_ := set $podSecurityContext "fsGroup" 65532 }}
+      {{- end }}
       securityContext:
-        {{- toYaml .Values.proxy.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurityContext | nindent 8 }}
       containers:
         - name: operator-proxy
           securityContext:
@@ -68,6 +98,16 @@ spec:
             {{- if .Values.secrets.admin.enable }}
             - mountPath: /etc/union/secret
               name: secret-volume
+            {{- end }}
+            {{- if and .Values.radar.enabled .Values.radar.signing.secretName }}
+            - mountPath: /etc/union/radar-signing
+              name: radar-signing
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.radar.enabled .Values.radar.callerAuth.secretName }}
+            - mountPath: /etc/union/radar-caller
+              name: radar-caller
+              readOnly: true
             {{- end }}
           {{- with .Values.proxy.additionalVolumeMounts -}}
           {{ tpl (toYaml .) $ | nindent 12 }}
@@ -94,6 +134,11 @@ spec:
             {{- include "global.podEnvVars" . | nindent 10 }}
             {{- with .Values.proxy.podEnv }}
             {{- toYaml . | nindent 10 }}
+            {{- end }}
+            {{- if and .Values.radar.enabled .Values.radar.signing.acceptUnsignedUntil }}
+            {{- /* Shared with the Radar runtime (templates/radar/deployment.yaml). */}}
+          - name: RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL
+            value: {{ .Values.radar.signing.acceptUnsignedUntil | quote }}
             {{- end }}
         {{- if .Values.operator.enableTunnelService }}
         - name: "tunnel"
