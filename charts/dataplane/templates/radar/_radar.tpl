@@ -21,11 +21,14 @@ app: radar
 {{/*
 A Radar pod's labels: the chart-wide additionalPodLabels (Azure workload identity's
 azure.workload.identity/use, for example), then the component's podLabels, then its own labels,
-which win so the selectors still match. Takes (list <root> <own labels> <podLabels>).
+which win so the selectors still match. Radar has no component id on the operator side yet, so a
+platform.union.ai/component from the user labels is dropped (as the inline leaseworker does),
+not left to report Radar as another component (charts/CONVENTIONS.md). Takes
+(list <root> <own labels> <podLabels>).
 */}}
 {{- define "radar.podLabels" -}}
-{{- $global := deepCopy ((index . 0).Values.additionalPodLabels | default dict) }}
-{{- toYaml (mustMergeOverwrite $global (deepCopy (index . 2 | default dict)) (index . 1)) }}
+{{- $user := mustMergeOverwrite (deepCopy ((index . 0).Values.additionalPodLabels | default dict)) (deepCopy (index . 2 | default dict)) }}
+{{- toYaml (mustMergeOverwrite (omit $user "platform.union.ai/component") (index . 1)) }}
 {{- end -}}
 
 {{/*

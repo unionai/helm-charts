@@ -1322,5 +1322,23 @@ for row in "${override_storage_rows[@]}"; do
   fi
 done
 
+# Copilot on 132217df: Radar has no component id yet, so the reserved platform.union.ai/component
+# from additionalPodLabels or Radar's own podLabels stays off its pods (runtime and agent), while
+# the other user labels stay (charts/CONVENTIONS.md, tests/test-workload-labels.py).
+override_vals=(-f "$SCRIPT_DIR/values/dataplane.component-label-override.yaml" -f "$tmp/secure.yaml" -f "$tmp/agent.yaml"
+  --set radar.podLabels.platform\.union\.ai/component=user-override
+  --set radar.agent.podLabels.platform\.union\.ai/component=user-override)
+if render "${override_vals[@]}"; then
+  awk '/^# Source: /{keep = ($0 ~ /templates\/radar\/(deployment|agent-service)\.yaml$/)} keep' "$tmp/out" >"$tmp/radar-pods"
+  if grep -q 'platform.union.ai/component' "$tmp/radar-pods"; then
+    echo "FAIL: a Radar pod keeps the user's platform.union.ai/component"; failures=$((failures + 1))
+  fi
+  if [ "$(grep -c 'custom-label: custom-value' "$tmp/radar-pods")" -ne 2 ]; then
+    echo "FAIL: the other user labels did not reach Radar's pods"; failures=$((failures + 1))
+  fi
+else
+  echo "FAIL: should render: ${override_vals[*]}"; cat "$tmp/err"; failures=$((failures + 1))
+fi
+
 if [ "$failures" -gt 0 ]; then echo "$failures Radar guard check(s) failed"; exit 1; fi
 echo "Radar guards OK"
