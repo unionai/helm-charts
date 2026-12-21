@@ -814,17 +814,24 @@ cat > "$tmp/agent-ns-meta.yaml" <<'YAML'
 radar:
   agent:
     namespace:
-      labels: {team: radar}
+      labels: {team: radar, app: not-the-agent}
       annotations: {argocd.argoproj.io/sync-options: "Prune=false,Delete=false"}
 YAML
 must_render -f "$tmp/agent.yaml" -f "$tmp/agent-ns-meta.yaml"
 for want in "team: radar" "app: radar-agent" "argocd.argoproj.io/sync-options: Prune=false,Delete=false" "helm.sh/resource-policy: keep"; do
   if ! doc_of Namespace union-radar-agent | grep -qF -- "$want"; then echo "FAIL: the agent's namespace lacks \"$want\""; failures=$((failures + 1)); fi
 done
+# A user label with the chart's key is merged (the chart's value wins), never a duplicate key.
+if [[ "$(doc_of Namespace union-radar-agent | grep -cE '^ +app: ')" != 1 ]] || doc_of Namespace union-radar-agent | grep -qF "app: not-the-agent"; then
+  echo "FAIL: the agent's namespace labels repeat or lose the chart's app label"; failures=$((failures + 1)); fi
 must_render -f "$tmp/agent.yaml" --set radar.agent.namespace.create=false
 expect_not agentns "kind: Namespace"
 expect agentns "name: radar-agent-pods"
 for where in service serviceaccount policy; do expect "$where" "namespace: union-radar-agent"; done
+for rb in union-work-ns radar-agent-pods; do
+  if ! doc_of RoleBinding "$rb" | grep -qF "namespace: union-radar-agent"; then
+    echo "FAIL: with create false, RoleBinding $rb is not in the agent's namespace"; failures=$((failures + 1)); fi
+done
 # NetworkPolicies across the two namespaces: the agent reaches the proxy in the release namespace,
 # and the proxy admits the agent only from the agent's namespace.
 must_render -f "$tmp/agent.yaml" --set radar.agent.networkPolicy.egress.enabled=true --set 'radar.agent.networkPolicy.egress.controlPlaneCIDRs={203.0.113.0/24}'

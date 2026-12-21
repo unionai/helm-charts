@@ -545,6 +545,10 @@ To start the agent with no failed pods, do these steps in this order:
 
 1. Create the namespace and the secrets in it.
 2. Set `radar.agent.namespace.create: false`, then install or upgrade with the agent on.
+3. On an upgrade, keep the model and pull secrets in the release namespace too until the upgrade
+   works, so a rollback still finds them. With pruning off (Argo CD `Prune=false`, or
+   `helm template` applied by hand), delete the old `radar-agent` Knative Service, service account
+   and NetworkPolicy in the release namespace.
 
 With `create: true` (the default), the chart makes the namespace, and you create the secrets after
 the sync. A namespace you made yourself and the chart's `create: true` do not go together: Helm

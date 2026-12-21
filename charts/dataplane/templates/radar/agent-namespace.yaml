@@ -11,11 +11,12 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ $ns }}
+  {{- /* Merged, the chart's labels winning: a user key equal to one of them would else be a
+         duplicate YAML key, which strict validation refuses. */}}
+  {{- $user := dict }}
+  {{- with .labels }}{{ $user = tpl (toYaml .) $ | fromYaml }}{{ end }}
   labels:
-    {{- include "radar-agent.labels" $ | nindent 4 }}
-    {{- with .labels }}
-    {{- tpl (toYaml .) $ | nindent 4 }}
-    {{- end }}
+    {{- toYaml (mustMergeOverwrite $user (include "radar-agent.labels" $ | fromYaml)) | nindent 4 }}
   {{- with .annotations }}
   annotations:
     {{- tpl (toYaml .) $ | nindent 4 }}

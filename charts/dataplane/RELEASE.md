@@ -22,7 +22,7 @@ NetworkPolicy there; `radar.agent.url` follows. Create the agent's secrets there
 `radar.auth.secretName` (keep it in the release namespace too, for the Radar runtime),
 `radar.agent.model.apiKeySecret` and `headersSecret` if set, and the pull secrets in
 `operator.imagePullSecrets` if set. To upgrade with no failed pods: create the namespace and the
-secrets first, then upgrade with `radar.agent.namespace.create: false`. The namespace has
+secrets first, then upgrade with `radar.agent.namespace.create: false`. Copy the model and pull secrets; do not move them out of the release namespace until the upgrade works, so a rollback still finds them. With pruning off (Argo CD `Prune=false`, or `helm template` applied by hand), delete the old `radar-agent` Knative Service, service account and NetworkPolicy in the release namespace after the upgrade. The namespace has
 `helm.sh/resource-policy: keep`, so Helm keeps it and its secrets when the agent goes off, on
 rollback and on uninstall; for Argo CD add `argocd.argoproj.io/sync-options: Prune=false,Delete=false`
 in `radar.agent.namespace.annotations`. The Argo CD AppProject must allow the new destination
