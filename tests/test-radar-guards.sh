@@ -1459,8 +1459,8 @@ done
 # from additionalPodLabels or Radar's own podLabels stays off its pods (runtime and agent), while
 # the other user labels stay (charts/CONVENTIONS.md, tests/test-workload-labels.py).
 override_vals=(-f "$SCRIPT_DIR/values/dataplane.component-label-override.yaml" -f "$tmp/secure.yaml" -f "$tmp/agent.yaml"
-  --set radar.podLabels.platform\.union\.ai/component=user-override
-  --set radar.agent.podLabels.platform\.union\.ai/component=user-override)
+  --set 'radar.podLabels.platform\.union\.ai/component=user-override'
+  --set 'radar.agent.podLabels.platform\.union\.ai/component=user-override')
 if render "${override_vals[@]}"; then
   awk '/^# Source: /{keep = ($0 ~ /templates\/radar\/(deployment|agent-service)\.yaml$/)} keep' "$tmp/out" >"$tmp/radar-pods"
   if grep -q 'platform.union.ai/component' "$tmp/radar-pods"; then
