@@ -1,8 +1,19 @@
 # dataplane — Release Notes
 
-## Unreleased
+## 2026.12.4
 
-### Virtual-hosted requests for S3-compatible stores
+Chart-only release: `version` moves `2026.12.3` → `2026.12.4`; `appVersion` stays
+`2026.12.3`, so the images do not change. Lockstep release with the `controlplane` chart.
+
+### LLM serving metrics ([#722](https://github.com/unionai/helm-charts/pull/722))
+
+The dataplane Prometheus gets an `app-llm-metrics` scrape job, and the zero-trust
+dataproxy (`dataproxy.taskMetrics`) gets the TTFT, TPOT and generation-tokens/s query
+templates, so the LLM serving charts on vLLM/SGLang app pages show data. The job only
+scrapes pods the operator annotates `union.ai/llm-metrics: "true"`, so it does nothing
+on clusters without vLLM/SGLang apps.
+
+### Virtual-hosted requests for S3-compatible stores ([#731](https://github.com/unionai/helm-charts/pull/731))
 
 `storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.
 Before, no template read it, so every Go service sent path-style requests

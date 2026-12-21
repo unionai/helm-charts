@@ -1,5 +1,12 @@
 # onebox — Release Notes
 
+## 2026.12.4
+
+Chart-only release: `version` moves `2026.12.3` → `2026.12.4`; `appVersion` stays
+`2026.12.3`, so the images do not change. Lockstep release with the `controlplane` /
+`dataplane` charts. This chart is published as both `selfhosted-base` and `onebox`.
+No template changes.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new

@@ -1,5 +1,47 @@
 # controlplane — Release Notes
 
+## 2026.12.4
+
+Chart-only release: `version` moves `2026.12.3` → `2026.12.4`; `appVersion` stays
+`2026.12.3`, so the images do not change. Lockstep release with the `dataplane` chart.
+
+### Postgres connections require TLS by default ([#723](https://github.com/unionai/helm-charts/pull/723))
+
+**Action required if your Postgres does not offer TLS.** Every Postgres client now
+defaults to `sslmode=require`: `services.artifacts` (both `configMap.db.options`
+and `artifactDatabaseConfig.postgres.options`), `services.cluster`,
+`services.organizations`, `services.executions`, `services.run-scheduler`,
+`flyte.db.admin`, `flyte.db.datacatalog` and `flyte.db.cacheservice`. Before, only
+the authz database required TLS and the rest connected in plaintext. RDS, Aurora,
+Cloud SQL and Azure Database for PostgreSQL all offer TLS. `require` encrypts the
+connection without verifying the server certificate, so no CA bundle is needed.
+On a Postgres without TLS, set each of these `options` back to `sslmode=disable`
+before upgrading, or those services fail to connect.
+
+### Service pods restart when their config changes ([#725](https://github.com/unionai/helm-charts/pull/725))
+
+Every service Deployment (`artifacts`, `authorizer`, `cluster`, `dataproxy`,
+`executions`, `identity`, `leasor`, `organizations`, `run-scheduler`, `usage`) and
+the executions Redis consumer get a `checksum/config` pod annotation, so a change to
+a service's config now rolls its pods. Before, a ConfigMap-only change (such as the
+TLS default above) was not picked up until the pods restarted for another reason.
+The first upgrade to this version restarts every service pod once.
+
+### LLM serving metrics queries ([#722](https://github.com/unionai/helm-charts/pull/722))
+
+The dataproxy and usage `taskMetrics` gain the TTFT, TPOT and generation-tokens/s
+query templates, so the LLM serving charts on vLLM/SGLang app pages work instead of
+failing with `key ... not found`. Needs the matching scrape job from the
+`dataplane` chart of this release.
+
+### PoolService routed to the leasor ([#719](https://github.com/unionai/helm-charts/pull/719))
+
+The protected ingress and GRPCRoute send `cloudidl.workflow.v2.PoolService` to the
+leasor, for `flyte ... sandbox-pool` commands. The `2026.12.3` leasor image does not
+serve PoolService yet, so these calls return `Unimplemented` until a later image does.
+
+**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
