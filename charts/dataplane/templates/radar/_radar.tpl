@@ -158,10 +158,19 @@ as YAML: radar.keySpelling and the agent's RADAR_AGENT_FLYTE_ENDPOINT read it he
 {{- end -}}
 
 {{/*
+The agent's own namespace. Knative's controllers must write Deployments and Services where the
+agent's Service is, and on the vendored path they get those rights only in work namespaces. Here
+they get them beside the agent's own secrets only, not beside Radar's keys and the operator proxy.
+*/}}
+{{- define "radar-agent.namespace" -}}
+{{- printf "%s-radar-agent" .Release.Namespace -}}
+{{- end -}}
+
+{{/*
 Radar's agent's cluster-local address, through Knative's internal gateway.
 */}}
 {{- define "radar-agent.url" -}}
-http://radar-agent.{{ .Release.Namespace }}.svc.cluster.local
+http://radar-agent.{{ include "radar-agent.namespace" . }}.svc.cluster.local
 {{- end -}}
 
 {{/*
@@ -1072,11 +1081,14 @@ for (unionai/cloud radar/README.md, Security).
        union-production). */}}
 {{- $loaded := include "radar.loadedConfig" . | fromJson }}
 {{- $templates := $loaded.templates | default list }}
-{{- /* The namespaces tasks must never reach: the release namespace and each secret store
-       namespace (k8sConfig.namespace: the proxy's smConfig, where the console saves the agent's
-       model key, and the webhook's embeddedSecretManagerConfig). "" is checked as flyte, the
-       webhook's default (see radar.loaderSections for the proxy's). */}}
+{{- /* The namespaces tasks must never reach: the release namespace, the agent's namespace and
+       each secret store namespace (k8sConfig.namespace: the proxy's smConfig, where the console
+       saves the agent's model key, and the webhook's embeddedSecretManagerConfig). "" is checked as
+       flyte, the webhook's default (see radar.loaderSections for the proxy's). */}}
 {{- $namespaces := list (list .Release.Namespace "the release namespace, beside Radar's keys and the operator proxy") }}
+{{- if .Values.radar.agent.enabled }}
+{{- $namespaces = append $namespaces (list (include "radar-agent.namespace" .) "the agent's namespace, beside the Radar app's secret and the agent's model keys") }}
+{{- end }}
 {{- range $store := $loaded.secretStores | default list }}
 {{- $namespaces = append $namespaces (list (index $store 1 | toString | trim | default "flyte") (printf "a secret store namespace (%s)" (index $store 0))) }}
 {{- end }}
@@ -1243,6 +1255,11 @@ for (unionai/cloud radar/README.md, Security).
 {{- end }}
 {{- include "radar.appIdNotOperator" (list . "the reads of radar.agent" $opIds) }}
 {{- include "radar.agent.modelGuards" . }}
+{{- with include "radar-agent.namespace" . }}
+{{- if gt (len .) 63 }}
+{{- fail (printf "radar.agent runs in the namespace %s, which is longer than 63 characters: use a release namespace of 51 characters or less" .) }}
+{{- end }}
+{{- end }}
 {{- if not (include "apps.enabled" .) }}
 {{- fail "radar.agent runs as a Knative service and needs app serving: set apps.enabled" }}
 {{- end }}

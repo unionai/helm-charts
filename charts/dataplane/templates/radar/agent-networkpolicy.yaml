@@ -9,7 +9,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: radar-agent
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "radar-agent.namespace" . }}
   labels:
     {{- include "radar-agent.labels" . | nindent 4 }}
 spec:
@@ -44,7 +44,10 @@ spec:
         - protocol: TCP
           port: 53
     - to:
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
             matchLabels:
               {{- include "proxy.selectorLabels" . | nindent 14 }}
       ports:

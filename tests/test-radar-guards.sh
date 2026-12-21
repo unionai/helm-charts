@@ -53,6 +53,18 @@ radar:
   fixWriter: {secretName: union-radar-fix-writer}
 YAML
 
+# The agent's namespace (<release namespace>-radar-agent) is refused as a task namespace, and the
+# default template {{ project }}-{{ domain }} can make it, so the agent needs a fixed prefix in
+# each place the template is read.
+cat > "$tmp/agent-ns-template.yaml" <<'YAML'
+namespace_mapping:
+  template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+config:
+  configOverrides:
+    namespace_mapping:
+      template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+YAML
+
 cat > "$tmp/agent.yaml" <<'YAML'
 apps:
   enabled: true
@@ -76,6 +88,8 @@ radar:
   agent:
     enabled: true
 YAML
+cat "$tmp/agent-ns-template.yaml" >>"$tmp/agent.yaml"
+cat "$tmp/agent-ns-template.yaml" >>"$tmp/agent-base.yaml"
 cat > "$tmp/anthropic.yaml" <<'YAML'
 radar:
   agent:
@@ -297,7 +311,7 @@ done
 must_render -f "$tmp/agent.yaml" --set radar.config.agent.timeout=30s --set radar.config.agent.url=http://other.example
 agents=$(radarconfig | grep -c "^      agent:" || true)
 if [ "$agents" != 1 ]; then echo "FAIL: the runtime config has $agents agent keys, want 1"; failures=$((failures + 1)); fi
-expect radarconfig "url: http://radar-agent.union.svc.cluster.local"
+expect radarconfig "url: http://radar-agent.union-radar-agent.svc.cluster.local"
 expect_not radarconfig "http://other.example"
 expect radarconfig "timeout: 600s"
 
@@ -687,7 +701,7 @@ expect_not radarconfig "cloud:"
 # serving.
 must_contain 'autoscaling.knative.dev/min-scale: "0"' -f "$tmp/agent.yaml"
 must_not_contain "nvidia.com/gpu" -f "$tmp/agent.yaml"
-must_contain "url: http://radar-agent.union.svc.cluster.local" -f "$tmp/agent.yaml"
+must_contain "url: http://radar-agent.union-radar-agent.svc.cluster.local" -f "$tmp/agent.yaml"
 must_fail "radar.agent needs radar.signing.secretName" -f "$tmp/agent.yaml" --set radar.signing.secretName=
 must_fail "radar.agent needs radar.auth.appId" -f "$tmp/agent.yaml" --set radar.auth.appId=
 must_fail "needs app serving" -f "$tmp/agent.yaml" --set apps.enabled=false
@@ -700,34 +714,75 @@ expect service 'image: "mirror.example.com/ecr/p0i0a9q8/radar-agent:'
 expect runtimedeploy 'image: "mirror.example.com/ecr/unionai/unionoperator:'
 must_render -f "$tmp/agent.yaml"
 expect service 'image: "public.ecr.aws/p0i0a9q8/radar-agent:'
-# Review fix7 LOW 3: the agent renders no RBAC object: no Role, RoleBinding, ClusterRole or
-# ClusterRoleBinding names it or comes from its templates (open decision D, helm-charts #643).
-rbac_for_agent() {
-  awk '/^---/{if (doc ~ /kind: (Cluster)?Role(Binding)?\n/ && (doc ~ /radar-agent/ || doc ~ /# Source: [^\n]*radar\/agent/)) n++; doc=""; next}
-       {doc = doc $0 "\n"}
-       END {if (doc ~ /kind: (Cluster)?Role(Binding)?\n/ && (doc ~ /radar-agent/ || doc ~ /# Source: [^\n]*radar\/agent/)) n++; print n+0}' "$tmp/out"
+# helm-charts #643, thread D: the agent runs in a namespace of its own, so the Knative controllers
+# that make its pods get no rights beside Radar's keys and the operator proxy.
+agentns() { source_of templates/radar/agent-namespace.yaml; }
+serviceaccount() { source_of templates/radar/agent-serviceaccount.yaml; }
+proxypolicy() { source_of templates/radar/networkpolicy-proxy.yaml; }
+# doc_of <kind> <name>: the rendered object of that kind and name (indentation kept).
+doc_of() {
+  awk -v k="kind: $1" -v n="  name: $2" '/^---/{if (hit && named) printf "%s", doc; doc=""; hit=0; named=0; next}
+    {doc = doc $0 "\n"} $0 == k {hit=1} $0 == n {named=1}
+    END {if (hit && named) printf "%s", doc}' "$tmp/out"
 }
-for args in "-f $tmp/agent.yaml" "-f $tmp/agent.yaml --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true"; do
-  # shellcheck disable=SC2086
-  must_render $args
-  if [ "$(rbac_for_agent)" != 0 ]; then echo "FAIL: RBAC renders for the agent with $args"; failures=$((failures + 1)); fi
+# The namespace, and the agent's Service, service account and NetworkPolicy in it; the URL the
+# proxy calls names it.
+must_render -f "$tmp/agent.yaml"
+if ! doc_of Namespace union-radar-agent | grep -qF "app: radar-agent"; then
+  echo "FAIL: no Namespace union-radar-agent with the agent on"; failures=$((failures + 1)); fi
+for where in service serviceaccount policy; do expect "$where" "namespace: union-radar-agent"; done
+expect proxyconfig "url: http://radar-agent.union-radar-agent.svc.cluster.local"
+# Without the agent, no namespace and no RBAC of the agent.
+must_render --set radar.enabled=true
+if grep -qF "union-radar-agent" "$tmp/out"; then echo "FAIL: the agent's namespace renders with the agent off"; failures=$((failures + 1)); fi
+# The namespace name follows the release namespace, and one longer than 63 characters fails.
+must_contain "name: tenant-a-radar-agent" -f "$tmp/agent.yaml" --namespace tenant-a
+must_fail "longer than 63 characters" -f "$tmp/agent.yaml" --namespace "$(printf 'a%.0s' {1..52})"
+# RBAC: on the vendored Knative path the Knative accounts (and only those) get the work-ns role in
+# the agent's namespace; the operator proxy gets pods get and list there. Nothing new in the release
+# namespace: every RBAC object of the agent is in its own namespace.
+must_render -f "$tmp/agent.yaml" --set commonServiceAccount.enabled=false
+for want in "namespace: union-radar-agent" "name: union-work-ns" "kind: ClusterRole" "name: knative-controller" "name: knative-autoscaler" "name: net-kourier"; do
+  if ! doc_of RoleBinding union-work-ns | grep -qF -- "$want"; then echo "FAIL: the agent's work-ns RoleBinding lacks \"$want\""; failures=$((failures + 1)); fi
 done
-# On the vendored Knative path the Knative controllers have no rights in the release namespace, so
-# the agent's Service does not become ready yet (open decision, helm-charts #643). The installer is
-# told so, in NOTES and on the Service; on the knative-operator path and without the agent nothing.
-knwarn="will not become ready on the vendored Knative path"
+for other in operator-system proxy-system flytepropeller-system; do
+  if doc_of RoleBinding union-work-ns | grep -qF -- "name: $other"; then
+    echo "FAIL: the agent's work-ns RoleBinding names $other"; failures=$((failures + 1)); fi
+done
+expect agentns "kind: Role"
+expect agentns "resources: [pods]"
+expect agentns "verbs: [get, list]"
+expect agentns "name: proxy-system"
+if agentns | grep -E '^  namespace: ' | grep -vqF "namespace: union-radar-agent"; then
+  echo "FAIL: an RBAC object of the agent is outside its namespace"; failures=$((failures + 1)); fi
+# On the knative-operator path Knative has its own rights: no work-ns binding, the proxy's Role stays.
+must_render -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
+expect_not agentns "union-work-ns"
+expect agentns "name: radar-agent-pods"
+# NetworkPolicies across the two namespaces: the agent reaches the proxy in the release namespace,
+# and the proxy admits the agent only from the agent's namespace.
+must_render -f "$tmp/agent.yaml" --set radar.agent.networkPolicy.egress.enabled=true --set 'radar.agent.networkPolicy.egress.controlPlaneCIDRs={203.0.113.0/24}'
+if ! policy | sed 's/^ *//' | tr '\n' '|' | grep -F -- '- namespaceSelector:|matchLabels:|kubernetes.io/metadata.name: union|podSelector:|matchLabels:|app.kubernetes.io/name: operator-proxy|' >/dev/null; then
+  echo "FAIL: the agent's egress to the proxy lacks the release namespace"; failures=$((failures + 1)); fi
+if ! proxypolicy | sed 's/^ *//' | tr '\n' '|' | grep -F -- '- namespaceSelector:|matchLabels:|kubernetes.io/metadata.name: union-radar-agent|podSelector:|matchLabels:|app: radar-agent|' >/dev/null; then
+  echo "FAIL: the proxy policy admits the agent without its namespace"; failures=$((failures + 1)); fi
+# The agent's ingress still comes from Knative's pods in the release namespace.
+expect policy "kubernetes.io/metadata.name: union"
+# The vendored-Knative warning is gone: the agent becomes ready there now.
 notes_of() { KUBECONFIG=/dev/null helm install t "$chart" --namespace union -f "$tmp/base.yaml" --dry-run=client "$@" 2>"$tmp/err" | sed -n '/^NOTES:$/,$p'; }
 must_render -f "$tmp/agent.yaml"
-expect service "union.ai/warning: \"Radar's agent (radar-agent) $knwarn"
-if ! notes_of -f "$tmp/agent.yaml" | grep -qF "WARNING: Radar's agent (radar-agent) $knwarn"; then
-  echo "FAIL: NOTES lacks the vendored Knative warning"; failures=$((failures + 1)); fi
-must_render -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
 expect_not service "union.ai/warning"
-for args in "-f $tmp/agent.yaml --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true" \
-  "--set radar.enabled=true" "--set radar.enabled=false"; do
-  # shellcheck disable=SC2086
-  if notes_of $args | grep -qF "$knwarn"; then echo "FAIL: NOTES warns about Knative with $args"; failures=$((failures + 1)); fi
-done
+if notes_of -f "$tmp/agent.yaml" | grep -qF "radar-agent"; then echo "FAIL: NOTES warns about the agent"; failures=$((failures + 1)); fi
+# The guard: no template may put tasks in the agent's namespace. The default template can make it
+# (project union, domain radar-agent), and so can a template with the release namespace's prefix.
+agentns_msg="puts a project's tasks in union-radar-agent"
+must_fail "$agentns_msg" -f "$tmp/agent.yaml" --set namespace_mapping.template=null --set config.configOverrides.namespace_mapping.template=null
+must_fail "$agentns_msg" -f "$tmp/agent.yaml" --set-string 'namespace_mapping.template=union-{{`{{ project }}`}}-agent'
+must_fail "puts every task in union-radar-agent" -f "$tmp/agent.yaml" --set namespace_mapping.template=union-radar-agent
+# With the agent off, the same template renders: only the agent's namespace is new in the list.
+must_render --set radar.enabled=true --set-string 'namespace_mapping.template=union-{{`{{ project }}`}}-agent'
+# Single-namespace mode stays refused with the agent.
+must_fail "$single" -f "$tmp/agent.yaml" --set singleNamespace=true
 
 # The agent's model (templates/radar/_agent.tpl). Without a secret store the values decide the
 # model; the dataplane's proxy has one by default (proxy.secretManager.enabled).

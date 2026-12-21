@@ -74,12 +74,22 @@ metadata:
   annotations:
     helm.sh/resource-policy: keep
 ---
+# Source: dataplane/templates/radar/agent-namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: union-radar-agent
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+---
 # Source: dataplane/templates/radar/agent-networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: radar-agent
-  namespace: union
+  namespace: union-radar-agent
   labels:
     app: radar-agent
     platform.union.ai/service-group: release-name
@@ -136,7 +146,10 @@ spec:
             matchLabels:
               app.kubernetes.io/name: operator-proxy
               app.kubernetes.io/instance: release-name
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: union-radar-agent
+          podSelector:
             matchLabels:
               app: radar-agent
       ports:
@@ -242,7 +255,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: radar-agent
-  namespace: union
+  namespace: union-radar-agent
   labels:
     app: radar-agent
     platform.union.ai/service-group: release-name
@@ -2396,6 +2409,7 @@ data:
       capacity: 100000
       cluster: 'test-cluster-name'
       dispatcherCount: 512
+      namespace-template: tasks-{{ project }}-{{ domain }}
       organization: 'union'
       refreshInterval: 10s
       task_resources:
@@ -5712,6 +5726,8 @@ data:
           endpoint: 'http://union-operator-prometheus:80/prometheus/-/healthy'
         proxy:
           endpoint: 'http://union-operator-proxy:10254'
+      org:
+        namespaceTemplate: "tasks-{{ project }}-{{ domain }}"
       secretsWatcher:
         dryRun: true
         enabled: false
@@ -5746,7 +5762,7 @@ data:
           requests:
             cpu: 100m
             memory: 512Mi
-          url: http://radar-agent.union.svc.cluster.local
+          url: http://radar-agent.union-radar-agent.svc.cluster.local
         callerKeyPath: /etc/union/radar-caller/caller-key
         cluster: test-cluster-name
         conversationRetention: 2160h
@@ -5964,6 +5980,8 @@ data:
         enabled: false
     connection:
       rootTenantURLPattern: 'dns:///test-controlplane-host'
+    namespace_mapping:
+      template: tasks-{{ project }}-{{ domain }}
   storage.yaml: | 
     storage:
       container: "test-metadata-bucket"
@@ -7043,7 +7061,7 @@ data:
         dailyDiagnoses: 20
         enabled: true
         timeout: 600s
-        url: http://radar-agent.union.svc.cluster.local
+        url: http://radar-agent.union-radar-agent.svc.cluster.local
       detectors:
         cost:
           cloud: aws
@@ -8416,6 +8434,21 @@ rules:
       - list
       - watch
 ---
+# Source: dataplane/templates/radar/agent-namespace.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-agent-pods
+  namespace: union-radar-agent
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+---
 # Source: dataplane/templates/common/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -8802,6 +8835,45 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: release-name-kube-state-metrics
+---
+# Source: dataplane/templates/radar/agent-namespace.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: union-work-ns
+  namespace: union-radar-agent
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: union-work-ns
+subjects:
+  - kind: ServiceAccount
+    name: union-system
+    namespace: union
+---
+# Source: dataplane/templates/radar/agent-namespace.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-agent-pods
+  namespace: union-radar-agent
+  labels:
+    app: radar-agent
+    platform.union.ai/service-group: release-name
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-agent-pods
+subjects:
+  - kind: ServiceAccount
+    name: union-system
+    namespace: union
+
 ---
 # Source: dataplane/charts/fluentbit/templates/service.yaml
 apiVersion: v1
@@ -9297,14 +9369,12 @@ apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
   name: radar-agent
-  namespace: union
+  namespace: union-radar-agent
   labels:
     app: radar-agent
     platform.union.ai/service-group: release-name
     app.kubernetes.io/managed-by: Helm
     networking.knative.dev/visibility: cluster-local
-  annotations:
-    union.ai/warning: "Radar's agent (radar-agent) will not become ready on the vendored Knative path (gateway.enabled) yet: the Knative controllers have no rights in the release namespace, where the agent's Service is. Use the knative-operator path (gateway.enabled=false, knative-operator.enabled=true; not with zero trust), or leave radar.agent.enabled off until the agent runs in a namespace of its own."
 spec:
   template:
     metadata:
@@ -9949,7 +10019,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "8fdf6e1e57b09e044c0ba99f737821dd3a710018a4b4ac84ee0ffce74869ee53"
+        configChecksum: "18339e6cccf9870a6250ac4d7a95fe4039e80cbbbe2244d1ddeab22a8c599b6f"
         
       labels:
         
@@ -11213,7 +11283,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "63e87f5e9ea09cb0d6a86130596065394a96e4adcc0a5741b831e2ad0811e47e"
+        configChecksum: "b7061be5534da5ed9356bb313e84784902175d35b09ce753dd4de67d689b90e2"
         
       labels:
         platform.union.ai/zone: "dataplane"
@@ -11322,7 +11392,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "8fdf6e1e57b09e044c0ba99f737821dd3a710018a4b4ac84ee0ffce74869ee53"
+        configChecksum: "18339e6cccf9870a6250ac4d7a95fe4039e80cbbbe2244d1ddeab22a8c599b6f"
         karpenter.sh/do-not-disrupt: "true"
         
       labels:
@@ -11485,7 +11555,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: "8fdf6e1e57b09e044c0ba99f737821dd3a710018a4b4ac84ee0ffce74869ee53"
+        configChecksum: "18339e6cccf9870a6250ac4d7a95fe4039e80cbbbe2244d1ddeab22a8c599b6f"
         
       labels:
         
@@ -11616,7 +11686,7 @@ spec:
   template:
     metadata:
       annotations:
-        configChecksum: 243e17524dea38082ed34a746e9c29819e9d6b2c060ec71c99247b426e76644
+        configChecksum: a96521ad25873fe51362c911bf44b7700ede980547578e79309fbb6436289d6
       labels:
         app: radar
         app.kubernetes.io/managed-by: Helm
@@ -11736,7 +11806,7 @@ spec:
         app.kubernetes.io/managed-by: Helm
         platform.union.ai/component: webhook
       annotations:
-        configChecksum: "63e87f5e9ea09cb0d6a86130596065394a96e4adcc0a5741b831e2ad0811e47e"
+        configChecksum: "b7061be5534da5ed9356bb313e84784902175d35b09ce753dd4de67d689b90e2"
         
     spec:
       securityContext:

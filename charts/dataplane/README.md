@@ -525,6 +525,32 @@ release namespace such as `union-production` fails, because project `union` and 
 `production` map to it. Use a release namespace without that shape, or a template with a fixed
 prefix such as `tasks-{{ project }}-{{ domain }}`.
 
+**Radar's agent runs in a namespace of its own.** With `radar.agent.enabled`, the chart makes the
+namespace `<release namespace>-radar-agent` and puts the agent's Knative Service, its service
+account and its NetworkPolicy there. Knative's controllers can then create the agent's pods
+without rights beside Radar's keys and the operator proxy. The chart writes no secret there. Create
+these in the agent's namespace after the chart makes it. Until they exist, the agent's pod does not start:
+
+- `radar.auth.secretName` (default `union-radar`), the Radar app's client secret. The Radar runtime
+  still reads it from the release namespace, so it is in both.
+- `radar.agent.model.apiKeySecret.name` and `radar.agent.model.headersSecret.name`, if set.
+- The pull secrets in `operator.imagePullSecrets`, if set.
+
+That namespace is also refused as a task namespace. The default template
+`{{ project }}-{{ domain }}` can make any name with a hyphen, `union-radar-agent` too, so with the
+agent on use a template with a fixed prefix in every place that sets it, for example:
+
+```yaml
+namespace_mapping:
+  template: "tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}"
+config:
+  configOverrides:
+    namespace_mapping:   # the operator proxy reads this one, unless clusterresourcesync is on
+      template: "tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}"
+```
+
+Uninstalling the chart, or turning the agent off, deletes the namespace and the secrets in it.
+
 ---
 
 ## Image mirrors (pull-through caches)

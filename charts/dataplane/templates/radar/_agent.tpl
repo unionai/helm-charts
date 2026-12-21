@@ -13,7 +13,7 @@ Mirrors operator/deploy/helm/templates/radar/_agent.tpl in unionai/cloud.
 {{- /* With a secret store, people can set the model and its key in the console instead. */}}
 {{- $console := include "radar.agent.modelFromConsole" . }}
 {{- if and (eq $provider "anthropic") (not $model.apiKeySecret.name) (not $console) }}
-{{- fail "radar.agent.model.provider anthropic needs radar.agent.model.apiKeySecret.name: a secret in the release namespace holding an Anthropic API key, or a secret store (proxy.secretManager) so people can set the key in the console" }}
+{{- fail (printf "radar.agent.model.provider anthropic needs radar.agent.model.apiKeySecret.name: a secret in the agent's namespace (%s) holding an Anthropic API key, or a secret store (proxy.secretManager) so people can set the key in the console" (include "radar-agent.namespace" .)) }}
 {{- end }}
 {{- if and (eq $provider "openai") (not $model.baseURL) (not $console) }}
 {{- fail "radar.agent.model.provider openai needs radar.agent.model.baseURL: an LLM gateway or a local OpenAI-compatible endpoint, or a secret store (proxy.secretManager) so people can set it in the console" }}
@@ -107,15 +107,3 @@ global.imageMirrors (values radar.agent.image.repository), with Union's tag by d
 {{ tpl .Values.radar.agent.image.repository . }}:{{ .Values.radar.agent.image.tag | default .Values.image.union.tag | default .Chart.AppVersion }}
 {{- end -}}
 
-{{/*
-The installer's warning while the agent runs on the vendored Knative path (gateway.enabled): the
-Knative controllers have write rights only in work namespaces, not in the release namespace where
-the agent's Service is, so it does not become ready. Granting them those rights beside Radar's keys
-is an open decision (helm-charts #643). Empty otherwise. NOTES.txt prints it and the agent's
-Service carries it as union.ai/warning, so ArgoCD users see it too.
-*/}}
-{{- define "radar.agent.vendoredKnativeWarning" -}}
-{{- if and .Values.radar.enabled .Values.radar.agent.enabled (include "serving.useVendoredGateway" .) -}}
-Radar's agent (radar-agent) will not become ready on the vendored Knative path (gateway.enabled) yet: the Knative controllers have no rights in the release namespace, where the agent's Service is. Use the knative-operator path (gateway.enabled=false, knative-operator.enabled=true; not with zero trust), or leave radar.agent.enabled off until the agent runs in a namespace of its own.
-{{- end -}}
-{{- end -}}

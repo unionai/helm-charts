@@ -14,6 +14,19 @@ fails when `namespace_mapping.template` can produce the release namespace or the
 store namespace (for example release namespace `union-production` with the default
 `{{ project }}-{{ domain }}`). Releases with Radar off are unchanged. See README, Radar.
 
+### Radar's agent runs in its own namespace
+
+**Breaking (Radar's agent only).** With `radar.agent.enabled: true` the chart makes the namespace
+`<release namespace>-radar-agent` and moves the agent's Knative Service, service account and
+NetworkPolicy there; `radar.agent.url` follows. Create the agent's secrets there:
+`radar.auth.secretName` (keep it in the release namespace too, for the Radar runtime), and
+`radar.agent.model.apiKeySecret` and `headersSecret` if set. On the vendored Knative path
+(`gateway.enabled`) the Knative accounts get the `work-ns` role in that namespace, so the agent
+now becomes ready there; the earlier warning is gone. The operator proxy gets a Role to read the
+agent's pods. The namespace-template guard refuses that namespace too, so the default
+`{{ project }}-{{ domain }}` fails the render with the agent on: use a fixed prefix such as
+`tasks-{{ project }}-{{ domain }}`. See README, Radar.
+
 ### Virtual-hosted requests for S3-compatible stores
 
 `storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.
