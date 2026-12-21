@@ -19,8 +19,14 @@ store namespace (for example release namespace `union-production` with the defau
 **Breaking (Radar's agent only).** With `radar.agent.enabled: true` the chart makes the namespace
 `<release namespace>-radar-agent` and moves the agent's Knative Service, service account and
 NetworkPolicy there; `radar.agent.url` follows. Create the agent's secrets there:
-`radar.auth.secretName` (keep it in the release namespace too, for the Radar runtime), and
-`radar.agent.model.apiKeySecret` and `headersSecret` if set. On the vendored Knative path
+`radar.auth.secretName` (keep it in the release namespace too, for the Radar runtime),
+`radar.agent.model.apiKeySecret` and `headersSecret` if set, and the pull secrets in
+`operator.imagePullSecrets` if set. To upgrade with no failed pods: create the namespace and the
+secrets first, then upgrade with `radar.agent.namespace.create: false`. The namespace has
+`helm.sh/resource-policy: keep`, so Helm keeps it and its secrets when the agent goes off, on
+rollback and on uninstall; for Argo CD add `argocd.argoproj.io/sync-options: Prune=false,Delete=false`
+in `radar.agent.namespace.annotations`. The Argo CD AppProject must allow the new destination
+namespace and, with `create: true`, the cluster-scoped kind `Namespace`. On the vendored Knative path
 (`gateway.enabled`) the Knative accounts get the `work-ns` role in that namespace, so the agent
 now becomes ready there; the earlier warning is gone. The operator proxy gets a Role to read the
 agent's pods. The namespace-template guard refuses that namespace too, so the default

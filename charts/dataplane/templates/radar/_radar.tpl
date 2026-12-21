@@ -6,6 +6,8 @@ cluster's bucket, and the control plane only relays requests to the operator pro
 
 These templates mirror the union-operator chart in unionai/cloud
 (operator/deploy/helm/templates/radar/*), including every guard; a change here is a change there.
+One difference: here the agent runs in a namespace of its own (radar-agent.namespace), and there it
+runs in the release namespace.
 */}}
 
 {{- define "radar.labels" -}}
@@ -1000,7 +1002,7 @@ Radar's boolean switches in the values, as JSON. The securityContext booleans ar
 chart passes them to Kubernetes, which reads them as booleans.
 */}}
 {{- define "radar.switches" -}}
-{{- list "radar.enabled" "radar.enablePprof" "radar.runtimeNetworkPolicy.enabled" "radar.serviceAccount.create" "radar.callerAuth.requireDigest" "radar.proxyNetworkPolicy.enabled" "radar.storageDenyConfigured" "radar.agent.enabled" "radar.agent.model.refusalFallback" "radar.agent.readLogs" "radar.agent.networkPolicy.enabled" "radar.agent.networkPolicy.egress.enabled" | toJson -}}
+{{- list "radar.enabled" "radar.enablePprof" "radar.runtimeNetworkPolicy.enabled" "radar.serviceAccount.create" "radar.callerAuth.requireDigest" "radar.proxyNetworkPolicy.enabled" "radar.storageDenyConfigured" "radar.agent.enabled" "radar.agent.namespace.create" "radar.agent.model.refusalFallback" "radar.agent.readLogs" "radar.agent.networkPolicy.enabled" "radar.agent.networkPolicy.egress.enabled" | toJson -}}
 {{- end -}}
 
 {{/*
@@ -1037,8 +1039,8 @@ for (unionai/cloud radar/README.md, Security).
        name any service account of its own namespace, and every pod there passes a policy that
        admits the namespace. In single-namespace mode (singleNamespace, or its older name low_privilege,
        true or unset) tasks run in the release namespace, so Radar stays off; so does a namespace template that
-       sends every task to the release namespace or to a secret store namespace (the proxy's is
-       where the console saves the agent's model key). */}}
+       sends every task to the release namespace, the agent's namespace or a secret store namespace
+       (the proxy's is where the console saves the agent's model key). */}}
 {{- include "radar.runtimeConfigChecks" . }}
 {{- /* The runtime's agent section turns the agent on and names its URL, so it comes only with
        radar.agent, whose guards (signing key, view-only app, app serving, model) then apply. */}}
@@ -1077,8 +1079,8 @@ for (unionai/cloud radar/README.md, Security).
        put it there, and the loaders' defaults where the config leaves a section unset
        (radar.loaderSections). Each placeholder ({{ project }}, {{ domain }}) stands for any project
        or domain name, so a template fails when some project or domain makes it the release
-       namespace or the secret store namespace (project union, domain production gives
-       union-production). */}}
+       namespace, the agent's namespace or a secret store namespace (project union, domain
+       production gives union-production). */}}
 {{- $loaded := include "radar.loadedConfig" . | fromJson }}
 {{- $templates := $loaded.templates | default list }}
 {{- /* The namespaces tasks must never reach: the release namespace, the agent's namespace and

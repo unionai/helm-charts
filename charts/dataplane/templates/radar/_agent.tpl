@@ -1,7 +1,8 @@
 {{/*
 Fails the render when Radar's agent cannot reach its model as configured, so a bad setting stops
 the install instead of a pod that fails at startup. tests/test-radar-guards.sh checks each case.
-Mirrors operator/deploy/helm/templates/radar/_agent.tpl in unionai/cloud.
+Mirrors operator/deploy/helm/templates/radar/_agent.tpl in unionai/cloud, except the agent's
+namespace (radar-agent.namespace), which there is the release namespace.
 */}}
 {{- define "radar.agent.modelGuards" -}}
 {{- $agent := .Values.radar.agent }}

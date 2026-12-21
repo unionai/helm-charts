@@ -1,13 +1,27 @@
 {{- if and .Values.radar.enabled .Values.radar.agent.enabled }}
 {{- $ns := include "radar-agent.namespace" . }}
 {{- /* The agent's own namespace (radar-agent.namespace). Nothing of Radar's but the agent and the
-       secrets it mounts is here, so the rights Knative needs here reach nothing else. */}}
+       secrets it mounts is here, so the rights Knative needs here reach nothing else. As with
+       namespaces.static, people put Secrets here, so by default Helm keeps it (with them) when
+       the agent goes off, on rollback and on uninstall. */}}
+{{- with .Values.radar.agent.namespace }}
+{{- if .create }}
+---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ $ns }}
   labels:
-    {{- include "radar-agent.labels" . | nindent 4 }}
+    {{- include "radar-agent.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- tpl (toYaml .) $ | nindent 4 }}
+    {{- end }}
+  {{- with .annotations }}
+  annotations:
+    {{- tpl (toYaml .) $ | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
 {{- if include "serving.useVendoredGateway" . }}
 {{- /* The vendored Knative accounts get the work-ns role here, as the provisioner gives them in
        each work namespace (dataplane.rbac.provisionerBindingTemplate), so the controller can make

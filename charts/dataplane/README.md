@@ -525,16 +525,38 @@ release namespace such as `union-production` fails, because project `union` and 
 `production` map to it. Use a release namespace without that shape, or a template with a fixed
 prefix such as `tasks-{{ project }}-{{ domain }}`.
 
-**Radar's agent runs in a namespace of its own.** With `radar.agent.enabled`, the chart makes the
-namespace `<release namespace>-radar-agent` and puts the agent's Knative Service, its service
-account and its NetworkPolicy there. Knative's controllers can then create the agent's pods
-without rights beside Radar's keys and the operator proxy. The chart writes no secret there. Create
-these in the agent's namespace after the chart makes it. Until they exist, the agent's pod does not start:
+**Radar's agent runs in a namespace of its own.** With `radar.agent.enabled`, the agent's Knative
+Service, its service account and its NetworkPolicy are in the namespace
+`<release namespace>-radar-agent`. Knative's controllers get write rights there, not beside Radar's
+keys and the operator proxy. This isolation is complete only with `commonServiceAccount.enabled:
+false`. With the default `true`, Knative's controllers run on the shared account (`union-system`),
+which already has rights in the release namespace, and every component on that account also gets
+the `work-ns` role in the agent's namespace.
+
+The chart writes no secret in the agent's namespace. Until these secrets are there, the agent's pod
+does not start:
 
 - `radar.auth.secretName` (default `union-radar`), the Radar app's client secret. The Radar runtime
   still reads it from the release namespace, so it is in both.
 - `radar.agent.model.apiKeySecret.name` and `radar.agent.model.headersSecret.name`, if set.
 - The pull secrets in `operator.imagePullSecrets`, if set.
+
+To start the agent with no failed pods, do these steps in this order:
+
+1. Create the namespace and the secrets in it.
+2. Set `radar.agent.namespace.create: false`, then install or upgrade with the agent on.
+
+With `create: true` (the default), the chart makes the namespace, and you create the secrets after
+the sync. A namespace you made yourself and the chart's `create: true` do not go together: Helm
+refuses to take over a namespace that another tool made.
+
+By default the namespace has `helm.sh/resource-policy: keep`
+(`radar.agent.namespace.annotations`), so Helm does not delete it, or the secrets in it, when the
+agent goes off, on rollback or on uninstall. Delete it yourself when you no longer need it. Argo CD
+does not read that annotation: add `argocd.argoproj.io/sync-options: Prune=false,Delete=false` to
+the annotations. The Argo CD AppProject must allow the destination `<release namespace>-radar-agent`
+and, with `create: true`, the cluster-scoped kind `Namespace` (`clusterResourceWhitelist`, group
+`""`).
 
 That namespace is also refused as a task namespace. The default template
 `{{ project }}-{{ domain }}` can make any name with a hyphen, `union-radar-agent` too, so with the
@@ -548,8 +570,6 @@ config:
     namespace_mapping:   # the operator proxy reads this one, unless clusterresourcesync is on
       template: "tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}"
 ```
-
-Uninstalling the chart, or turning the agent off, deletes the namespace and the secrets in it.
 
 ---
 

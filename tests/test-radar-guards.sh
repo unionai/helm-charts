@@ -725,6 +725,13 @@ doc_of() {
     {doc = doc $0 "\n"} $0 == k {hit=1} $0 == n {named=1}
     END {if (hit && named) printf "%s", doc}' "$tmp/out"
 }
+# The agent policy's ingress and egress blocks, and the peers in them, indentation stripped and lines
+# joined with "|". Each block is read alone: the egress rule to the proxy names the release namespace,
+# as the ingress rule does by default.
+ingress() { policy | awk '/^  ingress:/{p=1} /^  egress:/{p=0} p' | sed 's/^ *//' | tr '\n' '|'; }
+egress() { policy | awk '/^  egress:/{p=1} p' | sed 's/^ *//' | tr '\n' '|'; }
+knative_peer() { printf -- '- namespaceSelector:|matchLabels:|kubernetes.io/metadata.name: %s|podSelector:|matchExpressions:|' "$1"; }
+proxy_peer() { printf -- '- namespaceSelector:|matchLabels:|kubernetes.io/metadata.name: %s|podSelector:|matchLabels:|app.kubernetes.io/name: operator-proxy|' "$1"; }
 # The namespace, and the agent's Service, service account and NetworkPolicy in it; the URL the
 # proxy calls names it.
 must_render -f "$tmp/agent.yaml"
@@ -738,6 +745,20 @@ if grep -qF "union-radar-agent" "$tmp/out"; then echo "FAIL: the agent's namespa
 # The namespace name follows the release namespace, and one longer than 63 characters fails.
 must_contain "name: tenant-a-radar-agent" -f "$tmp/agent.yaml" --namespace tenant-a
 must_fail "longer than 63 characters" -f "$tmp/agent.yaml" --namespace "$(printf 'a%.0s' {1..52})"
+must_render -f "$tmp/agent.yaml" --namespace "$(printf 'a%.0s' {1..51})"
+# With the release namespace tenant-a, every name and peer follows it.
+must_render -f "$tmp/agent.yaml" --namespace tenant-a --set commonServiceAccount.enabled=false --set radar.agent.networkPolicy.egress.enabled=true --set 'radar.agent.networkPolicy.egress.controlPlaneCIDRs={203.0.113.0/24}'
+expect proxyconfig "url: http://radar-agent.tenant-a-radar-agent.svc.cluster.local"
+if ! doc_of RoleBinding tenant-a-work-ns | grep -qF "namespace: tenant-a-radar-agent"; then
+  echo "FAIL: no RoleBinding tenant-a-work-ns in tenant-a-radar-agent"; failures=$((failures + 1)); fi
+expect policy "namespace: tenant-a-radar-agent"
+expect ingress "$(knative_peer tenant-a)"
+expect egress "$(proxy_peer tenant-a)"
+if ! proxypolicy | sed 's/^ *//' | tr '\n' '|' | grep -qF -- '- namespaceSelector:|matchLabels:|kubernetes.io/metadata.name: tenant-a-radar-agent|podSelector:|matchLabels:|app: radar-agent|'; then
+  echo "FAIL: the proxy policy in tenant-a admits the agent without tenant-a-radar-agent"; failures=$((failures + 1)); fi
+# Radar off with radar.agent.enabled: nothing of the agent renders.
+must_render -f "$tmp/agent.yaml" --set radar.enabled=false
+if grep -qF "radar-agent" "$tmp/out"; then echo "FAIL: the agent renders with Radar off"; failures=$((failures + 1)); fi
 # RBAC: on the vendored Knative path the Knative accounts (and only those) get the work-ns role in
 # the agent's namespace; the operator proxy gets pods get and list there. Nothing new in the release
 # namespace: every RBAC object of the agent is in its own namespace.
@@ -759,6 +780,51 @@ if agentns | grep -E '^  namespace: ' | grep -vqF "namespace: union-radar-agent"
 must_render -f "$tmp/agent.yaml" --set zero_trust.enabled=false --set gateway.enabled=false --set knative-operator.enabled=true
 expect_not agentns "union-work-ns"
 expect agentns "name: radar-agent-pods"
+# Review 643-ns item 3. Every subject of the agent's RoleBindings is an account in the release
+# namespace; the Knative accounts without work-ns rules (knative-webhook, knative-activator) get
+# none; the proxy's RoleBinding binds the pods Role; no cluster-scoped RBAC.
+subjects_of() { doc_of RoleBinding "$1" | awk '/^subjects:/{p=1; next} p && NF'; }
+must_render -f "$tmp/agent.yaml" --set commonServiceAccount.enabled=false
+for rb in union-work-ns radar-agent-pods; do
+  if subjects_of "$rb" | grep -E '^    namespace: ' | grep -vqx '    namespace: union' || ! subjects_of "$rb" | grep -qx '    namespace: union'; then
+    echo "FAIL: a subject of RoleBinding $rb is not in the release namespace"; failures=$((failures + 1)); fi
+done
+for other in knative-webhook knative-activator; do
+  if subjects_of union-work-ns | grep -qF -- "name: $other"; then
+    echo "FAIL: the agent's work-ns RoleBinding names $other"; failures=$((failures + 1)); fi
+done
+pods_binding="$(doc_of RoleBinding radar-agent-pods | sed 's/^ *//' | tr '\n' '|')"
+for want in 'roleRef:|apiGroup: rbac.authorization.k8s.io|kind: Role|name: radar-agent-pods|' 'subjects:|- kind: ServiceAccount|name: proxy-system|namespace: union|'; do
+  if [[ "$pods_binding" != *"$want"* ]]; then echo "FAIL: RoleBinding radar-agent-pods lacks \"$want\""; failures=$((failures + 1)); fi
+done
+if agentns | grep -qE '^kind: Cluster'; then echo "FAIL: the agent renders a cluster-scoped RBAC object"; failures=$((failures + 1)); fi
+# Shared account mode (commonServiceAccount.enabled, the default): Knative's accounts are all
+# union-system, so each RoleBinding has that one subject.
+must_render -f "$tmp/agent.yaml"
+for rb in union-work-ns radar-agent-pods; do
+  if [[ "$(subjects_of "$rb" | sed 's/^ *//' | tr '\n' '|')" != "- kind: ServiceAccount|name: union-system|namespace: union|" ]]; then
+    echo "FAIL: RoleBinding $rb in shared account mode is not union-system alone"; failures=$((failures + 1)); fi
+done
+# Review 643-ns item 1. Helm keeps the namespace (and the secrets people put in it) by default;
+# labels and annotations come from the values; with create false the installer makes it, and the
+# chart still puts the agent's objects in it.
+if ! doc_of Namespace union-radar-agent | grep -qF "helm.sh/resource-policy: keep"; then
+  echo "FAIL: the agent's namespace lacks helm.sh/resource-policy: keep"; failures=$((failures + 1)); fi
+cat > "$tmp/agent-ns-meta.yaml" <<'YAML'
+radar:
+  agent:
+    namespace:
+      labels: {team: radar}
+      annotations: {argocd.argoproj.io/sync-options: "Prune=false,Delete=false"}
+YAML
+must_render -f "$tmp/agent.yaml" -f "$tmp/agent-ns-meta.yaml"
+for want in "team: radar" "app: radar-agent" "argocd.argoproj.io/sync-options: Prune=false,Delete=false" "helm.sh/resource-policy: keep"; do
+  if ! doc_of Namespace union-radar-agent | grep -qF -- "$want"; then echo "FAIL: the agent's namespace lacks \"$want\""; failures=$((failures + 1)); fi
+done
+must_render -f "$tmp/agent.yaml" --set radar.agent.namespace.create=false
+expect_not agentns "kind: Namespace"
+expect agentns "name: radar-agent-pods"
+for where in service serviceaccount policy; do expect "$where" "namespace: union-radar-agent"; done
 # NetworkPolicies across the two namespaces: the agent reaches the proxy in the release namespace,
 # and the proxy admits the agent only from the agent's namespace.
 must_render -f "$tmp/agent.yaml" --set radar.agent.networkPolicy.egress.enabled=true --set 'radar.agent.networkPolicy.egress.controlPlaneCIDRs={203.0.113.0/24}'
@@ -766,8 +832,13 @@ if ! policy | sed 's/^ *//' | tr '\n' '|' | grep -F -- '- namespaceSelector:|mat
   echo "FAIL: the agent's egress to the proxy lacks the release namespace"; failures=$((failures + 1)); fi
 if ! proxypolicy | sed 's/^ *//' | tr '\n' '|' | grep -F -- '- namespaceSelector:|matchLabels:|kubernetes.io/metadata.name: union-radar-agent|podSelector:|matchLabels:|app: radar-agent|' >/dev/null; then
   echo "FAIL: the proxy policy admits the agent without its namespace"; failures=$((failures + 1)); fi
-# The agent's ingress still comes from Knative's pods in the release namespace.
-expect policy "kubernetes.io/metadata.name: union"
+# The agent's ingress comes from Knative's pods in the Knative namespace (the release namespace by
+# default).
+expect ingress "$(knative_peer union)"
+must_render -f "$tmp/agent.yaml" --set radar.agent.networkPolicy.egress.enabled=true --set 'radar.agent.networkPolicy.egress.controlPlaneCIDRs={203.0.113.0/24}' --set radar.agent.networkPolicy.knativeNamespace=knative-serving
+expect ingress "$(knative_peer knative-serving)"
+expect_not ingress "kubernetes.io/metadata.name: union|"
+expect egress "$(proxy_peer union)"
 # The vendored-Knative warning is gone: the agent becomes ready there now.
 notes_of() { KUBECONFIG=/dev/null helm install t "$chart" --namespace union -f "$tmp/base.yaml" --dry-run=client "$@" 2>"$tmp/err" | sed -n '/^NOTES:$/,$p'; }
 must_render -f "$tmp/agent.yaml"
@@ -801,7 +872,7 @@ expect service 'value: "https://llm-gateway.example.com/v1"'
 expect_not service 'RADAR_AGENT_MODEL_EFFORT'
 
 # Each provider without what it needs.
-must_fail "provider anthropic needs radar.agent.model.apiKeySecret.name" -f "$tmp/agent-base.yaml" "${nostore[@]}" --set radar.agent.model.provider=anthropic
+must_fail "provider anthropic needs radar.agent.model.apiKeySecret.name: a secret in the agent's namespace (union-radar-agent)" -f "$tmp/agent-base.yaml" "${nostore[@]}" --set radar.agent.model.provider=anthropic
 must_fail "provider openai needs radar.agent.model.baseURL" -f "$tmp/agent-base.yaml" "${nostore[@]}" --set radar.agent.model.provider=openai
 must_fail "provider openai needs radar.agent.model.baseURL" -f "$tmp/agent.yaml" "${nostore[@]}" --set radar.agent.model.baseURL=
 must_fail 'provider must be anthropic or openai, not "bedrock"' -f "$tmp/agent-base.yaml" -f "$tmp/anthropic.yaml" --set radar.agent.model.provider=bedrock

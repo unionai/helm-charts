@@ -4335,11 +4335,24 @@ radar:
   # view-only Radar app (radar.auth.appId) and writes only diagnoses and pending proposals, through
   # the operator proxy, with short-lived tokens signed with radar.signing. It never applies a
   # change. It ships only Union's public-docs skill pack. Needs app serving (apps.enabled).
-  # It runs in a namespace of its own, <release namespace>-radar-agent, which the chart makes. The
+  # It runs in a namespace of its own, <release namespace>-radar-agent (see namespace below). The
   # secrets it mounts (radar.auth.secretName, model.apiKeySecret, model.headersSecret, and
   # operator.imagePullSecrets) must be in that namespace. No task namespace may have that name.
   agent:
     enabled: false
+    namespace:
+      # -- Make the agent's namespace. Set false when you make it yourself, for example to put
+      # the agent's secrets in it before the upgrade that turns the agent on.
+      create: true
+      # -- Labels for the agent's namespace.
+      labels: {}
+      # -- Annotations for the agent's namespace. `helm.sh/resource-policy: keep` stops Helm from
+      # deleting the namespace and the secrets in it when the agent goes off, on rollback and on
+      # uninstall. Only Helm honors it; a GitOps controller prunes a Namespace that leaves the
+      # manifest, so add its own retention key here, such as
+      # `argocd.argoproj.io/sync-options: Prune=false,Delete=false`.
+      annotations:
+        helm.sh/resource-policy: keep
     image:
       # -- Through global.imageMirrors (public.ecr.aws), as the other images.
       repository: '{{ include "dataplane.mirror" (dict "root" . "upstream" "public.ecr.aws") }}/p0i0a9q8/radar-agent'
