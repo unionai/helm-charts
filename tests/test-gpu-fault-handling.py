@@ -3109,7 +3109,9 @@ class GpuMonitoringTest(unittest.TestCase):
             with self.subTest(values=values):
                 board = dashboard(render(values))
                 self.assertEqual(board["uid"], dashboard_uid("union", "gpu-test"))
-                self.assertEqual(board["title"], "Union Dataplane: GPU Fault Handling (union/gpu-test)")
+                self.assertEqual(
+                    board["title"], "Union Dataplane: GPU Fault Handling (union/gpu-test)"
+                )
                 namespace = board["templating"]["list"][1]["current"]["value"]
                 self.assertEqual(namespace, "union")
         self.assertIsNone(
