@@ -1,5 +1,10 @@
 # sandbox — Release Notes
 
+## 2026.12.4
+
+`version` and `appVersion` move `2026.12.3` → `2026.12.4`. No image or sandbox
+template changes. Lockstep release with the `controlplane` / `dataplane` charts.
+
 ## 2026.12.3
 
 `version` and `appVersion` move `2026.12.2` → `2026.12.3`, picking up the new
