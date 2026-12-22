@@ -1,0 +1,87 @@
+{{- if and .Values.radar.enabled .Values.radar.agent.enabled }}
+{{- $ns := include "radar-agent.namespace" . }}
+{{- /* The agent's own namespace (radar-agent.namespace). Nothing of Radar's but the agent and the
+       secrets it mounts is here, so the rights Knative needs here reach nothing else. As with
+       namespaces.static, people put Secrets here, so by default Helm keeps it (with them) when
+       the agent goes off, on rollback and on uninstall. */}}
+{{- with .Values.radar.agent.namespace }}
+{{- if .create }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  {{- /* Merged, the chart's labels winning: a user key equal to one of them would else be a
+         duplicate YAML key, which strict validation refuses. */}}
+  {{- $user := dict }}
+  {{- with .labels }}{{ $user = tpl (toYaml .) $ | fromYaml }}{{ end }}
+  labels:
+    {{- toYaml (mustMergeOverwrite $user (include "radar-agent.labels" $ | fromYaml)) | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- tpl (toYaml .) $ | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- if include "serving.useVendoredGateway" . }}
+{{- /* The vendored Knative accounts get the work-ns role here, as the provisioner gives them in
+       each work namespace (dataplane.rbac.provisionerBindingTemplate), so the controller can make
+       the agent's Deployment and Services. Not the other work-ns subjects: no task runs here. */}}
+{{- $accounts := list }}
+{{- range $c := fromYamlArray (include "dataplane.rbac.components" .) }}
+{{- if and (hasPrefix "knative-" $c.name) (index (fromYaml (include (printf "dataplane.rbac.slots.%s" $c.name) $)) "work-ns") }}
+{{- $accounts = append $accounts $c.sa }}
+{{- end }}
+{{- end }}
+{{- $subjects := list }}
+{{- range $sa := $accounts | uniq }}
+{{- $subjects = append $subjects (dict "kind" "ServiceAccount" "name" $sa "namespace" $.Release.Namespace) }}
+{{- end }}
+{{- $workNs := include "dataplane.rbac.slotRoleName" (dict "ctx" . "slot" "work-ns" "component" "") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $workNs }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "radar-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $workNs }}
+subjects:
+  {{- toYaml $subjects | nindent 2 }}
+{{- end }}
+{{- /* The operator proxy tells the console if the agent is up from the agent's pods, in the
+       namespace of radar.agent.url, so the check does not wake the agent. Without this Role it
+       can only tell when the agent last answered. */}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-agent-pods
+  namespace: {{ $ns }}
+  labels:
+    {{- include "radar-agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radar-agent-pods
+  namespace: {{ $ns }}
+  labels:
+    {{- include "radar-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radar-agent-pods
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "proxy.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

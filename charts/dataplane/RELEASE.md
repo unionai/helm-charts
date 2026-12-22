@@ -1,5 +1,36 @@
 # dataplane — Release Notes
 
+## Unreleased
+
+### Radar refuses single-namespace mode
+
+**Breaking (Radar only).** With `radar.enabled: true` the render fails unless tasks run in
+namespaces of their own: set `singleNamespace: false` (or `low_privilege: false`) and
+`namespaces.enabled: true` (or `clusterresourcesync.enabled`). In single-namespace mode, the
+chart's default, tasks would run beside Radar's keys and the operator proxy. The render also
+fails when `namespace_mapping.template` can produce the release namespace or the proxy's secret
+store namespace (for example release namespace `union-production` with the default
+`{{ project }}-{{ domain }}`). Releases with Radar off are unchanged. See README, Radar.
+
+### Radar's agent runs in its own namespace
+
+**Breaking (Radar's agent only).** With `radar.agent.enabled: true` the chart makes the namespace
+`<release namespace>-radar-agent` and moves the agent's Knative Service, service account and
+NetworkPolicy there; `radar.agent.url` follows. Create the agent's secrets there:
+`radar.auth.secretName` (keep it in the release namespace too, for the Radar runtime),
+`radar.agent.model.apiKeySecret` and `headersSecret` if set, and the pull secrets in
+`operator.imagePullSecrets` if set. To upgrade with no failed pods: create the namespace and the
+secrets first, then upgrade with `radar.agent.namespace.create: false`. Copy the model and pull secrets; do not move them out of the release namespace until the upgrade works, so a rollback still finds them. With pruning off (Argo CD `Prune=false`, or `helm template` applied by hand), delete the old `radar-agent` Knative Service, service account and NetworkPolicy in the release namespace after the upgrade. The namespace has
+`helm.sh/resource-policy: keep`, so Helm keeps it and its secrets when the agent goes off, on
+rollback and on uninstall; for Argo CD add `argocd.argoproj.io/sync-options: Prune=false,Delete=false`
+in `radar.agent.namespace.annotations`. The Argo CD AppProject must allow the new destination
+namespace and, with `create: true`, the cluster-scoped kind `Namespace`. On the vendored Knative path
+(`gateway.enabled`) the Knative accounts get the `work-ns` role in that namespace, so the agent
+now becomes ready there; the earlier warning is gone. The operator proxy gets a Role to read the
+agent's pods. The namespace-template guard refuses that namespace too, so the default
+`{{ project }}-{{ domain }}` fails the render with the agent on: use a fixed prefix such as
+`tasks-{{ project }}-{{ domain }}`. See README, Radar.
+
 ## 2026.12.4
 
 `version` and `appVersion` move `2026.12.3` → `2026.12.4`, picking up the new

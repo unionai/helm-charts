@@ -1,0 +1,75 @@
+{{- if include "radar.proxyNetworkPolicy.rendered" . }}
+{{- /* Defense in depth for the operator proxy, which serves Radar's IssueService with no
+       authorizer of its own: the dataproxy's signed caller assertion is the check, and this keeps
+       every pod but the proxy's own callers off it. Tasks run in namespaces of their own (Radar
+       fails the render otherwise, templates/radar/_radar.tpl), and other pods of the release
+       namespace (the image builder runs build steps there) get nothing either: the proxy holds
+       Radar's signing key and the caller key in memory. It covers the whole proxy pod, not only
+       Radar: list every other in-cluster caller in radar.proxyNetworkPolicy.from. As the
+       union-operator chart (operator/deploy/helm/templates/radar/networkpolicy-proxy.yaml). */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "union-operator.fullname" . }}-proxy-radar
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "proxy.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    {{- /* The main port, from the chart's callers: the operator (API keys), the dataproxy (Radar
+           and the other routes it proxies), the proxy itself (its tunnel dials the proxy's
+           Service, which may pick another replica), Radar's agent, and the chart's ingress-nginx
+           when the chart's ingress routes to the proxy. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "operator.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "dataproxy.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "proxy.selectorLabels" . | nindent 14 }}
+        {{- if .Values.radar.agent.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "radar-agent.namespace" . }}
+          podSelector:
+            matchLabels:
+              app: radar-agent
+        {{- end }}
+        {{- if and .Values.ingress.enabled (index .Values "ingress-nginx").enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+              app.kubernetes.io/component: controller
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- end }}
+        {{- with .Values.radar.proxyNetworkPolicy.from }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- /* The debug port serves metrics, the health check and the profiler: the operator's health
+           check, the chart's Prometheus and the peers in metricsFrom (a Prometheus in another
+           namespace) only. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "operator.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "radar.prometheusSelectorLabels" . | nindent 14 }}
+        {{- with .Values.radar.proxyNetworkPolicy.metricsFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: debug
+          protocol: TCP
+{{- end }}

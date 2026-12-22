@@ -1,0 +1,72 @@
+# helm-values: values.aws.yaml, examples/values-test-certs.yaml
+# The radar-secure profile (Radar with its agent) behind an ECR Public mirror, so
+# check-image-prewarm sees the Radar runtime and agent images the pre-warm Job must warm.
+
+global:
+  imageMirrors:
+    public.ecr.aws: 123456789012.dkr.ecr.us-east-1.amazonaws.com/ecr-public
+  UNION_CONTROL_PLANE_HOST: "test-controlplane-host"
+  CLUSTER_NAME: "test-cluster-name"
+  ORG_NAME: "test-org-name"
+  CLIENT_ID: "test-client-id"
+  AUTH_CLIENT_ID: "test-auth-client-id"
+  METADATA_BUCKET: "test-metadata-bucket"
+  FAST_REGISTRATION_BUCKET: "test-fast-registration-bucket"
+  AWS_REGION: "test-region"
+  BACKEND_IAM_ROLE_ARN: "test-backend-iam-role-arn"
+  WORKER_IAM_ROLE_ARN: "test-worker-iam-role-arn"
+
+secrets:
+  admin:
+    clientSecret: "test-not-real-secret"
+
+# Radar needs tasks in namespaces of their own.
+singleNamespace: false
+# A fixed prefix, so no project or domain makes the agent's namespace (union-radar-agent). The
+# operator proxy reads its own copy.
+namespace_mapping:
+  template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+config:
+  configOverrides:
+    namespace_mapping:
+      template: 'tasks-{{`{{ project }}`}}-{{`{{ domain }}`}}'
+namespaces:
+  enabled: true
+
+zero_trust:
+  enabled: true
+
+knative-operator:
+  enabled: false
+
+apps:
+  enabled: true
+
+radar:
+  enabled: true
+  config:
+    shadow: false
+    projects: [radar-demo]
+    fix:
+      enabled: true
+  auth:
+    appId: test-cluster-name-radar
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/test-radar"
+  storageContainer: test-radar-bucket
+  signing:
+    secretName: radar-signing
+  callerAuth:
+    secretName: radar-caller
+  proxyNetworkPolicy:
+    enabled: true
+  fixWriter:
+    secretName: union-radar-fix-writer
+  agent:
+    enabled: true
+    model:
+      baseURL: "http://llm-gateway.union.svc.cluster.local/v1"
+      apiKeySecret:
+        name: radar-agent-model

@@ -1,0 +1,22 @@
+{{- if .Values.radar.enabled }}
+{{- /* Only for metrics: the chart's Prometheus (the union-services job and union-service-monitor)
+       finds the runtime's debug port through this Service, as for the other dataplane components.
+       Radar's series stay in the data plane (prometheus/_radar-metrics.tpl). */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: radar
+  namespace: {{ .Release.Namespace }}
+  labels:
+    platform.union.ai/prometheus-group: "union-services"
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 10254
+      targetPort: debug
+      protocol: TCP
+      name: debug
+  selector:
+    {{- include "radar.selectorLabels" . | nindent 4 }}
+{{- end }}

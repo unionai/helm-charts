@@ -1,0 +1,159 @@
+{{- include "radar.guards" . }}
+{{- if .Values.radar.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radar
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  # One watcher per cluster: a second replica would count every failure twice.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "radar.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- $checksum := include (print .Template.BasePath "/radar/configmap.yaml") . | sha256sum | trunc 63 }}
+        {{- include "radar.podAnnotations" (list . (dict "configChecksum" $checksum)) | nindent 8 }}
+      labels:
+        {{- include "radar.podLabels" (list . (include "radar.labels" . | fromYaml) .Values.radar.podLabels) | nindent 8 }}
+    spec:
+      {{- /* The operator's registry credentials: Radar's images come from the same registry by
+             default. As the union-operator chart. */}}
+      {{- with .Values.operator.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- /* Radar needs no Kubernetes API access, only its bucket: its own service account, with
+             cloud IAM for that bucket only, and no Kubernetes token. */}}
+      {{- if .Values.radar.serviceAccount.create }}
+      serviceAccountName: radar
+      {{- else }}
+      serviceAccountName: {{ .Values.radar.serviceAccountName | default (include "operator.serviceAccountName" .) }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.radar.podSecurityContext | nindent 8 }}
+      {{- with .Values.radar.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.radar.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.radar.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config-volume
+          configMap:
+            name: radar
+        {{- if .Values.radar.auth.appId }}
+        {{- /* Only the Radar app's secret, at the path the config reads. */}}
+        - name: secret-volume
+          secret:
+            secretName: {{ .Values.radar.auth.secretName }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.radar.auth.secretKey }}
+                path: app_secret
+        {{- else if .Values.secrets.admin.enable }}
+        - name: secret-volume
+          secret:
+            secretName: {{ .Values.operator.secretName }}
+            defaultMode: 0440
+            items:
+              - key: client_secret
+                path: app_secret
+        {{- end }}
+        {{- with .Values.radar.signing.secretName }}
+        {{- /* The key Radar's objects are signed with, shared with the operator proxy. */}}
+        - name: signing
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+            items:
+              - key: {{ $.Values.radar.signing.key }}
+                path: {{ $.Values.radar.signing.key }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- with .Values.radar.fixWriter.secretName }}
+        {{- /* Radar's development-only writer app (unionai/cloud radar/fix/README.md). */}}
+        - name: fix-writer-secret
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+        {{- end }}
+      containers:
+        - name: radar
+          image: {{ include "radar.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.union.pullPolicy }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          securityContext:
+            {{- toYaml .Values.radar.securityContext | nindent 12 }}
+          command:
+            - radar
+            - run
+            - --config
+            - /etc/config/*.yaml
+          ports:
+            {{- /* Metrics and the health check (and the profiler only with radar.enablePprof) on the
+                   runtime's profiling port (server.profilerPort, 10254 by default). Only the
+                   chart's Prometheus and metricsFrom may connect (networkpolicy-runtime.yaml). */}}
+            - name: debug
+              containerPort: 10254
+              protocol: TCP
+          env:
+            {{- with include "radar.additionalEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            - name: GOMEMLIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
+            - name: GOMAXPROCS
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.cpu
+            {{- with .Values.radar.signing.acceptUnsignedUntil }}
+            {{- /* Shared with the operator proxy (templates/operator/deployment-proxy.yaml). */}}
+            - name: RADAR_SIGNING_ACCEPT_UNSIGNED_UNTIL
+              value: {{ . | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.radar.resources | nindent 12 }}
+          volumeMounts:
+            - name: config-volume
+              mountPath: /etc/config
+            {{- if or .Values.radar.auth.appId .Values.secrets.admin.enable }}
+            - name: secret-volume
+              mountPath: /etc/union/secret
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.radar.signing.secretName }}
+            - name: signing
+              mountPath: /etc/radar/signing
+              readOnly: true
+            {{- end }}
+            {{- if .Values.radar.fixWriter.secretName }}
+            - name: fix-writer-secret
+              mountPath: /etc/union/radar-fix-writer
+              readOnly: true
+            {{- end }}
+      {{- /* Of the chart-wide pod settings, only those that cannot weaken the pod: it holds Radar's
+             signing key and runs without a Kubernetes token, as its own service account, on its own
+             scheduling, behind a NetworkPolicy (which hostNetwork would bypass). */}}
+      {{- with pick (.Values.additionalPodSpec | default dict) "priorityClassName" "dnsPolicy" "dnsConfig" "hostAliases" "enableServiceLinks" "terminationGracePeriodSeconds" }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+{{- end }}

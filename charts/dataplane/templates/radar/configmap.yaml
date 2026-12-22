@@ -1,0 +1,72 @@
+{{- if .Values.radar.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: radar
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    radar:
+      organization: {{ include "radar.org" . | quote }}
+      cluster: {{ include "getClusterName" . | quote }}
+      {{- /* Shared with the operator proxy (templates/operator/configmap.yaml, proxy.radar). */}}
+      storageContainer: {{ .Values.radar.storageContainer | quote }}
+      {{- with .Values.radar.signing.secretName }}
+      signingKeyPath: /etc/radar/signing/{{ $.Values.radar.signing.key }}
+      {{- end }}
+      {{- if .Values.radar.enablePprof }}
+      {{- /* The Go profiler on the debug port, for a debugging session only (T-47). Only the chart's
+             Prometheus and metricsFrom reach that port (networkpolicy-runtime.yaml). */}}
+      enablePprof: true
+      {{- end }}
+      {{- /*
+      The usage price table holds AWS prices only, and an empty detectors.cost.cloud means it
+      applies, so a GCP or Azure cluster gets the cluster's cloud here unless the values set one.
+      */}}
+      {{- $config := deepCopy (.Values.radar.config | default dict) }}
+      {{- /* The chart's agent settings go in radar.config.agent's key, the chart's winning, so the
+             runtime config has one agent key: its loader refuses a key given twice. As the
+             union-operator chart (templates/radar/configmap.yaml). */}}
+      {{- if .Values.radar.agent.enabled }}
+      {{- $daily := .Values.radar.agent.dailyDiagnoses | int }}
+      {{- $agent := dict
+            "enabled" true
+            "url" (include "radar-agent.url" .)
+            "dailyDiagnoses" (ternary $daily -1 (gt $daily 0))
+            "timeout" (printf "%ds" (.Values.radar.agent.timeoutSeconds | int)) }}
+      {{- /* Wake the agent to diagnose new and reopened issues. 0 daily diagnoses in the values
+             means no cap, as for the proxy's budgets; the runtime reads 0 as its default and a
+             negative number as no cap. */}}
+      {{- $_ := set $config "agent" (mergeOverwrite (get $config "agent" | default dict) $agent) }}
+      {{- end }}
+      {{- $detectors := get $config "detectors" | default dict }}
+      {{- $cost := get $detectors "cost" | default dict }}
+      {{- $cloud := include "radar.cloud" . }}
+      {{- if and $cloud (not (get $cost "cloud")) }}
+      {{- $_ := set $cost "cloud" $cloud }}
+      {{- $_ := set $detectors "cost" $cost }}
+      {{- $_ := set $config "detectors" $detectors }}
+      {{- end }}
+      {{- with $config }}
+      {{- tpl (toYaml .) $ | nindent 6 }}
+      {{- end }}
+    union:
+      connection:
+        {{- tpl (toYaml .Values.config.union.connection) $ | nindent 8 }}
+      auth:
+        type: ClientSecret
+        {{- /* Radar's own view-only app when configured, else the operator's. */}}
+        clientId: {{ tpl (.Values.radar.auth.appId | default .Values.secrets.admin.clientId) $ | quote }}
+        clientSecretLocation: /etc/union/secret/app_secret
+        authorizationMetadataKey: "flyte-authorization"
+        tokenRefreshWindow: 5m
+    logger:
+      {{- tpl (omit .Values.logging "pythonLevel" | toYaml) $ | nindent 6 }}
+    sharedService:
+      metrics:
+        scope: "radar:"
+  {{- /* The same store the operator proxy reads issues from. */}}
+  storage.yaml: | {{ tpl (include "storage" .) $ | nindent 4 }}
+{{- end }}
