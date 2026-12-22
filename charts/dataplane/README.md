@@ -900,7 +900,8 @@ does not load PrometheusRules, so the alerts need Prometheus Operator or the rul
 loaded into your Prometheus some other way. The "Union Dataplane: GPU Fault Handling" Grafana
 dashboard ships with either feature and shows quarantined and held nodes, critical
 faults by node and GPU, and watcher availability. Panels for a feature that is off are
-left out. It shows one release namespace at a time.
+left out. It shows one release namespace at a time. Its title, UID and file name include
+the release, so one Grafana can load the dashboards of several releases.
 
 ### Releasing a node
 

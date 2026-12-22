@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Render the dataplane chart to check the opt-in GPU fault watcher and quarantine."""
 
+import hashlib
 import json
 import os
 import re
@@ -65,7 +66,7 @@ PROMTOOL = os.environ.get("PROMTOOL_BIN", "promtool")
 ADMISSION_POLICY_API = "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy"
 
 
-def helm(command, values, *flags, chart=CHART, namespace="union"):
+def helm(command, values, *flags, chart=CHART, namespace="union", release="gpu-test"):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory) / "base.yaml"
         base.write_text(yaml.safe_dump(BASE_VALUES))
@@ -75,7 +76,7 @@ def helm(command, values, *flags, chart=CHART, namespace="union"):
             [
                 HELM,
                 command,
-                "gpu-test",
+                release,
                 str(chart),
                 "--namespace",
                 namespace,
@@ -106,13 +107,14 @@ def render(
     chart=CHART,
     namespace="union",
     pod_monitor_api=True,
+    release="gpu-test",
 ):
     flags = ["--kube-version", kube_version, "--api-versions", "monitoring.coreos.com/v1"]
     if pod_monitor_api:
         flags += ["--api-versions", "monitoring.coreos.com/v1/PodMonitor"]
     if admission_policy_api:
         flags += ["--api-versions", ADMISSION_POLICY_API]
-    result = helm("template", values, *flags, chart=chart, namespace=namespace)
+    result = helm("template", values, *flags, chart=chart, namespace=namespace, release=release)
     if not success:
         assert result.returncode != 0, "Invalid configuration unexpectedly rendered"
         return result.stderr
@@ -157,11 +159,27 @@ def gpu_alerts(docs):
     return {}
 
 
-def dashboard(docs):
+def dashboard_data(docs):
+    """The GPU fault dashboard's (file name, JSON text), or None."""
     for doc in docs:
-        if doc["kind"] == "ConfigMap" and "union-dataplane-gpu-faults.json" in doc.get("data", {}):
-            return json.loads(doc["data"]["union-dataplane-gpu-faults.json"])
+        if doc["kind"] != "ConfigMap":
+            continue
+        for key, text in (doc.get("data") or {}).items():
+            if key.startswith("union-dataplane-gpu-faults-"):
+                return key, text
     return None
+
+
+def dashboard(docs):
+    data = dashboard_data(docs)
+    return json.loads(data[1]) if data else None
+
+
+def dashboard_uid(namespace, release):
+    """The UID the chart gives the GPU fault dashboard of a release."""
+    readable = re.sub(r"[^a-zA-Z0-9-]", "-", f"gpu-faults-{release}")[:31].rstrip("-")
+    digest = hashlib.sha256(f"{namespace}/{release}".encode()).hexdigest()[:8]
+    return f"{readable}-{digest}"
 
 
 def rules_for(role, resource):
@@ -3090,7 +3108,8 @@ class GpuMonitoringTest(unittest.TestCase):
         for values in (WATCHER, QUARANTINE):
             with self.subTest(values=values):
                 board = dashboard(render(values))
-                self.assertEqual(board["uid"], "union-dp-gpu-faults")
+                self.assertEqual(board["uid"], dashboard_uid("union", "gpu-test"))
+                self.assertEqual(board["title"], "Union Dataplane: GPU Fault Handling (union/gpu-test)")
                 namespace = board["templating"]["list"][1]["current"]["value"]
                 self.assertEqual(namespace, "union")
         self.assertIsNone(
@@ -3185,15 +3204,46 @@ class GpuMonitoringTest(unittest.TestCase):
         self.assertFalse([e for e in exprs(shown["panels"]) if agent_query in e])
 
     def test_dashboard_with_both_features_is_the_source_file(self):
-        docs = render({**WATCHER, **QUARANTINE})
-        data = next(
-            d["data"]["union-dataplane-gpu-faults.json"]
-            for d in docs
-            if d["kind"] == "ConfigMap" and "union-dataplane-gpu-faults.json" in d.get("data", {})
-        )
+        _, data = dashboard_data(render({**WATCHER, **QUARANTINE}))
         source = (CHART / "files/dashboards/union-dataplane-gpu-faults.json").read_text()
+        expected = (
+            source.replace("__NAMESPACE__", "union")
+            .replace("__DASHBOARD_UID__", dashboard_uid("union", "gpu-test"))
+            .replace("__RELEASE__", "union/gpu-test")
+        )
         # The |- block scalar drops the file's final newline.
-        self.assertEqual(data, source.replace("__NAMESPACE__", "union").rstrip("\n"))
+        self.assertEqual(data, expected.rstrip("\n"))
+
+    def test_dashboard_is_unique_to_its_release(self):
+        # One Grafana can load several releases: the same release name in two namespaces,
+        # a release name too long for a 40-character UID, one that is cut at "-", and one
+        # with a "." that a UID cannot have.
+        cases = [
+            ("union", "gpu-test"),
+            ("other", "gpu-test"),
+            ("union", "dataplane-" + "x" * 43),
+            ("union", "abcdefghijklmnopqr--stuvwxyz"),
+            ("union", "team.gpu"),
+        ]
+        seen = set()
+        for namespace, release in cases:
+            with self.subTest(namespace=namespace, release=release):
+                docs = render({**WATCHER, **QUARANTINE}, namespace=namespace, release=release)
+                key, text = dashboard_data(docs)
+                board = json.loads(text)
+                uid = board["uid"]
+                self.assertEqual(uid, dashboard_uid(namespace, release))
+                self.assertLessEqual(len(uid), 40)
+                self.assertRegex(uid, r"^[a-zA-Z0-9-]+$")
+                self.assertNotIn("--", uid)
+                self.assertEqual(key, f"union-dataplane-{uid}.json")
+                self.assertEqual(
+                    board["title"], f"Union Dataplane: GPU Fault Handling ({namespace}/{release})"
+                )
+                seen.add((key, uid, board["title"]))
+        self.assertEqual(len({key for key, _, _ in seen}), len(cases))
+        self.assertEqual(len({uid for _, uid, _ in seen}), len(cases))
+        self.assertEqual(len({title for _, _, title in seen}), len(cases))
 
 
 def proxy_cluster_reads(docs, resources=None):

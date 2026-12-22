@@ -37,7 +37,16 @@ quarantine the quarantine panels.
 {{- if and .Values.monitoring.dashboards.enabled (or $watcher $quarantine) }}
 {{- $label := .Values.monitoring.dashboards.label | default "grafana_dashboard" }}
 {{- $labelValue := .Values.monitoring.dashboards.labelValue | default "1" }}
-{{- $board := .Files.Get "files/dashboards/union-dataplane-gpu-faults.json" | replace "__NAMESPACE__" .Release.Namespace }}
+{{- /*
+One Grafana can load the dashboards of several releases. Each release gets its own
+file name, UID and title, so that one release does not replace another's dashboard.
+A Grafana UID has at most 40 characters of letters, digits, "-" and "_": the release
+name is cut to fit, and a hash of the namespace and release name keeps it unique.
+*/ -}}
+{{- $release := printf "%s/%s" .Release.Namespace .Release.Name }}
+{{- $readable := regexReplaceAll "[^a-zA-Z0-9-]" (printf "gpu-faults-%s" .Release.Name) "-" | trunc 31 }}
+{{- $uid := printf "%s-%s" (regexReplaceAll "-+$" $readable "") (sha256sum $release | trunc 8) }}
+{{- $board := .Files.Get "files/dashboards/union-dataplane-gpu-faults.json" | replace "__NAMESPACE__" .Release.Namespace | replace "__DASHBOARD_UID__" $uid | replace "__RELEASE__" $release }}
 {{- $drop := list }}
 {{- if not $watcher }}
 {{- $drop = concat $drop (list "daemonset=\"union-node-agent\"" "union_gpufaultwatcher_") }}
@@ -59,6 +68,6 @@ metadata:
     {{ $label }}: {{ $labelValue | quote }}
     app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 data:
-  union-dataplane-gpu-faults.json: |-
+  union-dataplane-{{ $uid }}.json: |-
 {{ $board | indent 4 }}
 {{- end }}
