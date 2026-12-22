@@ -1,5 +1,29 @@
 # controlplane — Release Notes
 
+## Unreleased
+
+<!-- Rename this heading to the version that first ships unionai/cloud a287e0a469 (cloud#19409), and replace "the next release after 2026.12.4" in docs/authz-action-ids.md with that version. -->
+
+### Breaking for external authorizers: operations move to granular actions ([cloud#19409](https://github.com/unionai/cloud/pull/19409))
+
+**Action required before upgrading if you set `authorizer.type: "External"`.** Secrets, apps, triggers, workspaces, artifacts, settings, API keys, clusters, permissions, usage and identity reads are each checked against their own action instead of the coarse Flyte actions. For example, reading settings asks for 36 (view settings) instead of 5 (view inventory). A role your authorizer grants only the coarse actions is denied these operations after the upgrade, and so are the platform service accounts.
+
+Before upgrading, regenerate your authorizer's stubs and grant every role, the service accounts included, the granular actions that match the coarse actions it holds:
+
+| Coarse action | Granular actions |
+|---|---|
+| 8 create executions | 24 view secrets, 25 manage secrets, 26 manage apps, 29 manage API keys, 33 manage workspaces, 35 manage artifacts |
+| 7 register inventory | 27 manage triggers, 33 manage workspaces, 35 manage artifacts |
+| 9 administer project | 28 edit settings |
+| 6 view executions | 17 view identities, 30 view apps, 32 view workspaces, 38 view clusters, 40 view usage |
+| 5 view inventory | 31 view triggers, 32 view workspaces, 34 view artifacts, 36 view settings, 38 view clusters, 40 view usage |
+| 10 manage permissions | 39 view permissions |
+| 11 administer account | 41 view billing, 42 manage billing |
+
+Union's built-in roles already hold these actions, so `authorizer.type: "Union"` deployments see no change for built-in roles. Custom roles may need the same additions.
+
+**External authorizers:** action IDs requested above 17: 18 to 36, 38 to 42. New: 24, 26, 27, 29 to 35, 38, 39; 28 and 36, which only integration installs requested before, now cover every settings call. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 ## 2026.12.4
 
 `version` and `appVersion` move `2026.12.3` → `2026.12.4`, picking up the new
