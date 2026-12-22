@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-Move this section under the next version's heading when `version` is bumped.
-
 ### Radar refuses single-namespace mode
 
 **Breaking (Radar only).** With `radar.enabled: true` the render fails unless tasks run in
@@ -33,7 +31,36 @@ agent's pods. The namespace-template guard refuses that namespace too, so the de
 `{{ project }}-{{ domain }}` fails the render with the agent on: use a fixed prefix such as
 `tasks-{{ project }}-{{ domain }}`. See README, Radar.
 
-### Virtual-hosted requests for S3-compatible stores
+## 2026.12.4
+
+`version` and `appVersion` move `2026.12.3` → `2026.12.4`, picking up the new
+images. Lockstep release with the `controlplane` chart.
+
+### Keep a cluster's apps off the tunnel ([#736](https://github.com/unionai/helm-charts/pull/736))
+
+New value `tunnelService.apps.enable` (default `true`). With `false`, the control
+plane publishes no apps hostname for this cluster through the tunnel, neither
+`*.apps.<tenant>` nor `*.apps.<cluster>.dp.<tenant>`, so apps are reachable only
+through a load balancer you expose yourself, for example an internal one on a
+private network. The control plane must include
+[cloud#21321](https://github.com/unionai/cloud/pull/21321) (`controlplane` chart
+`2026.12.4` or later); an older one ignores the setting and keeps publishing the
+apps hostnames.
+
+The operator config key `tunnel.enableDirectToAppIngress` is renamed
+`tunnel.enableGlobalAppIngress`, and `tunnel.enableAppIngress` is added. Operator
+images before `2026.12.4` refuse to start with the new keys, so do not run this chart
+with an older `image.union.tag`.
+
+### LLM serving metrics ([#722](https://github.com/unionai/helm-charts/pull/722))
+
+The dataplane Prometheus gets an `app-llm-metrics` scrape job, and the zero-trust
+dataproxy (`dataproxy.taskMetrics`) gets the TTFT, TPOT and generation-tokens/s query
+templates, so the LLM serving charts on vLLM/SGLang app pages show data. The job only
+scrapes pods the operator annotates `union.ai/llm-metrics: "true"`, so it does nothing
+on clusters without vLLM/SGLang apps.
+
+### Virtual-hosted requests for S3-compatible stores ([#731](https://github.com/unionai/helm-charts/pull/731))
 
 `storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.
 Before, no template read it, so every Go service sent path-style requests
@@ -42,6 +69,12 @@ stow config carries `disable_force_path_style: "true"`, and task pods and the
 inline leaseworker get `FLYTE_AWS_S3_ADDRESSING_STYLE=virtual`. This is for
 stores that refuse path-style requests, such as CoreWeave AI Object Storage. The
 default stays `true`, so existing installs render the same.
+
+Notable image changes (unionai/cloud `release/2026.12.3..release/2026.12.4`, `abbf984592`):
+
+- **GPUs:** the operator reports physical GPU capacity per model and GPU-equivalent usage for MIG and shared GPUs ([cloud#18930](https://github.com/unionai/cloud/pull/18930)). Reusable workers (fasttask) retire a worker whose GPU reported a critical Xid instead of retrying actions on it ([cloud#20474](https://github.com/unionai/cloud/pull/20474)), and their actions show on the GPUs tab ([cloud#20680](https://github.com/unionai/cloud/pull/20680)).
+- **Service accounts:** the leaseworker keeps a service account set explicitly on a task instead of replacing it with the run's ([cloud#21591](https://github.com/unionai/cloud/pull/21591)).
+- **Scheduling, identity, dataproxy:** see the `controlplane` notes.
 
 ## 2026.12.3
 
