@@ -1006,27 +1006,39 @@ agentSandbox:
   enabled: true
 ```
 
-That sets `desiredState.enabled` in the leaseworker's config, and gives the leaseworker a
-cluster-scoped read of the uvol broker's `volumes.union.ai` CSIDriver, pinned by name, in
-either `singleNamespace` mode. The pool controller checks that driver before it starts a
-sandbox node. Without the driver, or without the read, a node gets no broker channel and no
-disk template, so sandboxes run on scratch disks and can't commit, fork or snapshot. Keep
-`uvolMountBroker.enabled` (the default) on. `leaseworker.raw_config` still overrides
-`desiredState`, for example `leaseworker.raw_config.desiredState.dryRun: true`.
+That does three things in the leaseworker's config and RBAC:
+
+- **Turns on the pool controller** (`desiredState.enabled`).
+- **Runs sandbox node pods in the release namespace** (`desiredState.namespace`), as the
+  service account in `agentSandbox.serviceAccount`. A node writes its bases to
+  `<bucket>/microvm-bases/<arch>/` in the template's bucket, so the account needs the cloud
+  identity task pods use:
+  - With `singleNamespace: true`, the default is the chart's `union` account, which already
+    has it.
+  - With `singleNamespace: false`, the chart creates `union-sandbox-node` with the
+    `userRoleAnnotationKey` annotation, and your cloud IAM must trust it, for example a GKE
+    Workload Identity binding for `<release-ns>/union-sandbox-node` or the IRSA role's trust
+    policy. In this mode the leaseworker also gets pod create and delete in the release
+    namespace, where it has no work-namespace role.
+- **Lets the leaseworker read the uvol broker's `volumes.union.ai` CSIDriver**, cluster-scoped
+  and pinned by name, in either `singleNamespace` mode. The pool controller checks that
+  driver before it starts a sandbox node. Without the driver, or without the read, a node
+  gets no broker channel and no disk template, so sandboxes run on scratch disks and can't
+  commit, fork or snapshot. Keep `uvolMountBroker.enabled` (the default) on, and if you set
+  `uvolMountBroker.block.allow`, include the release namespace.
+
+`leaseworker.raw_config` still overrides `desiredState`, for example
+`leaseworker.raw_config.desiredState.dryRun: true`. Sandbox nodes need a leaseworker image
+that reads `desiredState.namespace` (unionai/cloud#21720). An older one ignores the key and
+runs them in project `system`'s `development` namespace, as before.
 
 What else a cluster needs:
 
 - **The control plane must turn on sandbox pools for the organization.** Until it does,
   the leaseworker logs that the desired state is not turned on for the org, and runs no
   sandbox nodes.
-- **Sandbox nodes run in project `system`, domain `development`.** With
-  `singleNamespace: true` that is the release namespace. With `singleNamespace: false` it
-  is that project's namespace from the namespace template, which your namespace
-  provisioning must create (clusterresourcesync, `namespaces.static`, or your own tooling),
-  with the work-namespace RoleBinding and the cloud identity task pods use. The nodes write
-  to `<bucket>/microvm-bases/<arch>/` in the template's bucket.
 - **Sandbox node pods are privileged.** Pod security admission or SCCs must allow them in
-  that namespace.
+  the release namespace.
 - **microVM sandboxes need `/dev/kvm`.** They need x86_64 nodes with nested virtualization
   or bare metal (for example GKE N2 with `--enable-nested-virtualization`), in their own
   node pool with a label and a taint, plus the cluster's VM placement (node selector,
