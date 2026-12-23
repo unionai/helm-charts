@@ -16,6 +16,8 @@ failures=0
 checks=0
 
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/helm-charts-rbac-guards.XXXXXX")
+NULL_DCGM_VALUES="${WORK_DIR}/null-dcgm-exporter.yaml"
+printf 'dcgm-exporter: null\n' > "${NULL_DCGM_VALUES}"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
 function ksm-namespaces-file {
@@ -673,6 +675,9 @@ expect-binding-subject "a per-component cluster role binds the per-component ide
 expect-binding-subject "and the shared identity reaches it by default" \
   ClusterRoleBinding union-operator-work-ns-cluster-read union-system \
   --set singleNamespace=false
+
+expect-render "a values overlay that sets dcgm-exporter to null still renders" \
+  --values "${NULL_DCGM_VALUES}"
 
 expect-manifest "buildkit moves to its own identity with the rest" \
   present 'serviceAccountName: "union-imagebuilder"' \
@@ -2513,7 +2518,6 @@ union-operator-cluster-read read core nodes list,watch
 union-operator-cluster-read read core nodes get
 union-operator-cluster-read read core pods get,list,watch
 union-operator-cluster-read read - /metrics get
-
 # The operator proxy, for the console's GPUs tab, with proxy.gpuNodes.enabled (on by
 # default). It lists the nodes, and the pods on them, from informer caches.
 union-proxy-cluster-read read core nodes list,watch
