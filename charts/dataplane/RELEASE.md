@@ -1,8 +1,12 @@
 # dataplane — Release Notes
 
-## Unreleased
+## 2026.12.5
 
-### DCGM exporter: driver and CUDA version labels, GKE settings
+`version` moves `2026.12.4` → `2026.12.5`. `appVersion` stays `2026.12.4`, so the
+images do not change. Chart-only release of the dataplane chart. The other charts
+stay at `2026.12.4`.
+
+### DCGM exporter: driver and CUDA version labels, GKE settings ([#732](https://github.com/unionai/helm-charts/pull/732))
 
 - `dcgm-exporter.customMetrics` adds `DCGM_FI_DRIVER_VERSION` and
   `DCGM_FI_CUDA_DRIVER_VERSION` as labels. Every series from the exporter now
@@ -32,7 +36,7 @@
   quota never binds.
 - `values.schema.json` declares `dcgm-exporter.securityContext.privileged`.
 
-### Proxy node and pod reads for the GPUs tab
+### Proxy node and pod reads for the GPUs tab ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 - An upgrade gives the proxy `list` and `watch` on nodes across the cluster, and with
   `singleNamespace` also on pods, in the ClusterRole `<namespace>-proxy-cluster-read`,
@@ -52,7 +56,7 @@
 - To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
   data unless the proxy's account has these reads from another role.
 
-### Union node agent (opt-in)
+### Union node agent (opt-in) ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 - `unionNodeAgent.enabled: true` deploys `union-node-agent`, one DaemonSet that runs
   `nodeagent run` from the union operator image (2026.10.0 or later). It runs the
@@ -90,7 +94,7 @@
   cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and
   the event is only logged.
 
-### GPU fault detection and quarantine (opt-in)
+### GPU fault detection and quarantine (opt-in) ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 All of these are off by default. See "GPU fault handling" in the chart README.
 
@@ -121,7 +125,7 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 - Turn on the watcher and quarantine in one release per cluster only, in the same
   release (README, "GPU fault handling").
 
-### GPU fault watcher with singleNamespace
+### GPU fault watcher with singleNamespace ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 - The watcher renders with `singleNamespace` (the default). In that mode the agent
   gets `get` on nodes and `list` and `watch` on pods (ClusterRole
