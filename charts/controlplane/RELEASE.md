@@ -20,9 +20,9 @@ Before upgrading, regenerate your authorizer's stubs and grant every role, the s
 | 10 manage permissions | 39 view permissions |
 | 11 administer account | 41 view billing, 42 manage billing |
 
-Union's built-in roles already hold these actions, so `authorizer.type: "Union"` deployments see no change for built-in roles. Custom roles may need the same additions.
+With `authorizer.type: "Union"`, built-in roles keep their access, with two exceptions: Viewer and Serverless Viewer can no longer create or delete API keys through `APIKeyService`, and Cluster Manager can now read clusters. Custom roles may need the same additions.
 
-**External authorizers:** action IDs requested above 17: 18 to 36, 38 to 42. New: 24, 26, 27, 29 to 35, 38, 39; 28 and 36, which only integration installs requested before, now cover every settings call. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+**External authorizers:** action IDs requested above 17: 18 to 36, 38 to 42. New: 24, 26, 29, 30, 32 to 35, 38. 27, 28, 31 and 36, which only webhook and integration calls requested in 2026.12.4, now cover every trigger and settings call. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.12.4
 
@@ -75,7 +75,7 @@ Notable image changes (unionai/cloud `release/2026.12.3..release/2026.12.4`, `ab
 - **Tunnel:** the cluster service honours a data plane's request to keep its apps off the tunnel (see the `dataplane` notes, [cloud#21321](https://github.com/unionai/cloud/pull/21321)).
 - **Images:** OS packages upgraded in the Envoy and Alpine-based images (PII-356, [cloud#21315](https://github.com/unionai/cloud/pull/21315), [cloud#21293](https://github.com/unionai/cloud/pull/21293)).
 
-**External authorizers:** action IDs requested above 17: 18 to 23, 25, 40 to 42, unchanged since 2026.11.11. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+**External authorizers:** this release's images start requesting action IDs 27 (manage triggers), 28 (edit settings), 31 (view triggers), 36 (view settings), 39 (view permissions). 27, 28, 31 and 36 are requested only by calls new in this release: webhooks, integration events and integration installs. Role, policy, member and assignment reads ask for 39 instead of 10 (manage permissions), and ask again for 10 when 39 is denied, so roles that hold 10 keep them as long as your service denies 39 rather than returning an error. All IDs requested above 17: 18 to 23, 25, 27, 28, 31, 36, 39, 40 to 42. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
 
 ## 2026.12.3
 
