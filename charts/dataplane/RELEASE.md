@@ -32,16 +32,147 @@
   quota never binds.
 - `values.schema.json` declares `dcgm-exporter.securityContext.privileged`.
 
-### GPUs tab read access when the DCGM exporter is on
+### Proxy node and pod reads for the GPUs tab
 
-- With `dcgm-exporter.enabled: true`, the operator proxy's service account gets
-  `list` and `watch` on nodes and on pods in all namespaces (ClusterRole
-  `<namespace>-proxy-cluster-read`). The GPUs tab reads these to show GPU
-  allocation next to the exporter's metrics. Before, a single-namespace dataplane
-  gave this access only by chance, through other components that share the
-  service account. With `dcgm-exporter.enabled: false`, nothing changes.
+- An upgrade gives the proxy `list` and `watch` on nodes across the cluster, and with
+  `singleNamespace` also on pods, in the ClusterRole `<namespace>-proxy-cluster-read`,
+  for the console's GPUs tab. The grant is on by default (`proxy.gpuNodes.enabled:
+  true`), also when the GPU fault watcher and quarantine are off, and when the key is
+  missing after `helm upgrade --reuse-values`.
+- What the proxy's account gains: with `commonServiceAccount.enabled: false`,
+  `proxy-system` gains nodes, and with `singleNamespace` also pods. The shared
+  `union-system` account gains nodes when the operator has no node read of its own:
+  `config.operator.clusterHealth.nodeCapacity.enabled` is off, and either
+  `disableClusterPermissions` is true or the billing model is `None` with
+  `collectUsages` and serverless usage collection off. It gains pods in all namespaces
+  with `singleNamespace` and `apps.enabled: false`, unless `nodeCapacity.enabled` and
+  `clusterWidePods` are both true. A read that `union-system` gains reaches every
+  workload on it, Fluent Bit included. Otherwise the shared account gains nothing, since
+  other roles already grant these reads. The README section "RBAC" has the table.
+- To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
+  data unless the proxy's account has these reads from another role.
 
-### Virtual-hosted requests for S3-compatible stores
+### Union node agent (opt-in)
+
+- `unionNodeAgent.enabled: true` deploys `union-node-agent`, one DaemonSet that runs
+  `nodeagent run` from the union operator image (2026.10.0 or later). It runs the
+  components turned on under `unionNodeAgent.components`: `readiness` (in place of
+  the `union-nodeobserver` DaemonSet, settings from `nodeobserver.config`), `broker`
+  (in place of the `union-uvol-broker` DaemonSet, settings from `uvolMountBroker`) and
+  `gpuFaultWatcher` (union 2026.11.3 or later). Each is off by default, and the
+  standalone DaemonSets do not change.
+- The render fails when a component and its standalone DaemonSet are both on. Move
+  the broker in two upgrades: first turn `uvolMountBroker.enabled` off and wait until
+  no `union-uvol-broker` pod is left, then turn the broker component on (README,
+  "Union node agent"). Drain the task pods that use Volumes first.
+- The pod gets only the host access and grants of the components that are on. With
+  the broker and the watcher together, the watcher reads the kubelet pod-resources
+  socket through the broker's Bidirectional kubelet mount and gets no mount of its
+  own. The render fails if any mount of the agent is at or below a Bidirectional
+  mount, since such a mount propagates back to the host and stacks on every container
+  start.
+- With the watcher, the readiness probe reads the watcher's `/readyz`, so a watcher
+  whose pod informer never syncs keeps the pod not ready, also next to the broker.
+- On Kubernetes 1.30 and later, admission policies hold the writes of readiness and
+  the watcher to their own node: node and node status updates by name and UID, and
+  events by node name (`unionNodeAgent.restrictNodeWrites`, default true). On a
+  cluster whose service account tokens name no node (ServiceAccountTokenPodNodeInfo
+  off), set it false, or new nodes keep their startup taint.
+- The upgrade that turns readiness or the watcher on and creates the policies leaves
+  the agent's node writes unchecked for a few seconds. To avoid this, first upgrade
+  with `unionNodeAgent.preinstallAdmissionPolicies: true` (default false) and the
+  agent off, then turn the agent on. The installer then needs get, create, patch and
+  delete on validatingadmissionpolicies and validatingadmissionpolicybindings, as it
+  already does with the agent on. See "Installing the admission policies before the
+  agent" in the README.
+- Outside `singleNamespace`, readiness without the watcher records its node events
+  through the Role `<namespace>-node-agent-node-events` in `default`, not a
+  cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and
+  the event is only logged.
+
+### GPU fault detection and quarantine (opt-in)
+
+All of these are off by default. See "GPU fault handling" in the chart README.
+
+- `unionNodeAgent.components.gpuFaultWatcher.enabled: true` (with
+  `unionNodeAgent.enabled: true`) runs the GPU fault watcher in the Union node agent.
+  With the watcher alone, the agent runs only on NVIDIA GPU nodes. It reads Xid and
+  SXid faults from the kernel log, sets the `GPUXidCritical` condition of the node and
+  records warning events on the pods that use the faulting GPU. On Kubernetes 1.30 and later, admission policies hold its
+  writes to its own node (`unionNodeAgent.restrictNodeWrites`, default true).
+- `config.gpuQuarantine.enabled: true` turns on the quarantine controller in the
+  operator. After a critical fault it taints and cordons the node until the
+  `union.ai/gpu-quarantine-release` annotation releases it. `dryRun` is true by
+  default, also when it is missing after `helm upgrade --reuse-values`, so the
+  controller only reports. Quarantine needs `singleNamespace: false`,
+  `commonServiceAccount.enabled: false`, an operator service account that no other
+  chart workload uses, and operator 2026.12.3 or later. Its events on nodes are
+  granted by the Role `<namespace>-operator-node-events` in `default`. Before you turn quarantine
+  off, release the quarantined nodes (README, "Turning quarantine off").
+- With `monitoring.serviceMonitors.enabled`, the PodMonitor `union-gpufaultwatcher`
+  scrapes each agent pod. The embedded Prometheus gets a `union-gpufaultwatcher` job
+  and keeps the kube-state-metrics series the alerts read. Its ConfigMap template adds
+  these to `prometheus.extraScrapeConfigs`, so `helm upgrade --reuse-values` keeps
+  them. With `monitoring.alerting.enabled`, four alerts are added: a recent critical
+  fault, a fault unresolved for 1h, a node held in quarantine for 1h and a node without
+  a ready agent pod for 30m. The last one alerts once per node for most causes, so an
+  agent outage on the whole fleet gives one alert per node. With
+  `monitoring.dashboards.enabled`, a GPU faults dashboard is added.
+- Turn on the watcher and quarantine in one release per cluster only, in the same
+  release (README, "GPU fault handling").
+
+### GPU fault watcher with singleNamespace
+
+- The watcher renders with `singleNamespace` (the default). In that mode the agent
+  gets `get` on nodes and `list` and `watch` on pods (ClusterRole
+  `<namespace>-node-agent-cluster-read`), `patch` on `nodes/status`
+  (`<namespace>-node-agent-cluster-write`), and events in the release namespace
+  only. The single-namespace RBAC allowlist names these grants.
+- With `singleNamespace`, the watcher records no events on nodes. It gets no grant in
+  `default`, where node events go, and the own-node events admission policy refuses
+  events about a node. The DaemonSet sets `GPU_FAULT_WATCHER_NODE_EVENTS=false`, so a
+  Union release with unionai/cloud#21288 logs a fault that no pod held in place of a
+  node event. An older image ignores the variable: the API server refuses each node
+  event, the watcher logs the refusal, and `union_gpufaultwatcher_events_dropped_total`
+  goes up. A critical fault still sets `GPUXidCritical`.
+- With `singleNamespace`, the render fails with `unionNodeAgent.restrictNodeWrites:
+  false` and on a cluster that does not serve ValidatingAdmissionPolicy, because the
+  own-node admission policies hold the node status and event writes to the node of the
+  watcher.
+- GPU quarantine (`config.gpuQuarantine.enabled`) still fails to render with
+  `singleNamespace`. With `singleNamespace: false`, the watcher keeps its one
+  ClusterRole and nothing changes.
+
+## 2026.12.4
+
+`version` and `appVersion` move `2026.12.3` → `2026.12.4`, picking up the new
+images. Lockstep release with the `controlplane` chart.
+
+### Keep a cluster's apps off the tunnel ([#736](https://github.com/unionai/helm-charts/pull/736))
+
+New value `tunnelService.apps.enable` (default `true`). With `false`, the control
+plane publishes no apps hostname for this cluster through the tunnel, neither
+`*.apps.<tenant>` nor `*.apps.<cluster>.dp.<tenant>`, so apps are reachable only
+through a load balancer you expose yourself, for example an internal one on a
+private network. The control plane must include
+[cloud#21321](https://github.com/unionai/cloud/pull/21321) (`controlplane` chart
+`2026.12.4` or later); an older one ignores the setting and keeps publishing the
+apps hostnames.
+
+The operator config key `tunnel.enableDirectToAppIngress` is renamed
+`tunnel.enableGlobalAppIngress`, and `tunnel.enableAppIngress` is added. Operator
+images before `2026.12.4` refuse to start with the new keys, so do not run this chart
+with an older `image.union.tag`.
+
+### LLM serving metrics ([#722](https://github.com/unionai/helm-charts/pull/722))
+
+The dataplane Prometheus gets an `app-llm-metrics` scrape job, and the zero-trust
+dataproxy (`dataproxy.taskMetrics`) gets the TTFT, TPOT and generation-tokens/s query
+templates, so the LLM serving charts on vLLM/SGLang app pages show data. The job only
+scrapes pods the operator annotates `union.ai/llm-metrics: "true"`, so it does nothing
+on clusters without vLLM/SGLang apps.
+
+### Virtual-hosted requests for S3-compatible stores ([#731](https://github.com/unionai/helm-charts/pull/731))
 
 `storage.s3ForcePathStyle` now takes effect for the `compat` and `oci` providers.
 Before, no template read it, so every Go service sent path-style requests
@@ -50,6 +181,12 @@ stow config carries `disable_force_path_style: "true"`, and task pods and the
 inline leaseworker get `FLYTE_AWS_S3_ADDRESSING_STYLE=virtual`. This is for
 stores that refuse path-style requests, such as CoreWeave AI Object Storage. The
 default stays `true`, so existing installs render the same.
+
+Notable image changes (unionai/cloud `release/2026.12.3..release/2026.12.4`, `abbf984592`):
+
+- **GPUs:** the operator reports physical GPU capacity per model and GPU-equivalent usage for MIG and shared GPUs ([cloud#18930](https://github.com/unionai/cloud/pull/18930)). Reusable workers (fasttask) retire a worker whose GPU reported a critical Xid instead of retrying actions on it ([cloud#20474](https://github.com/unionai/cloud/pull/20474)), and their actions show on the GPUs tab ([cloud#20680](https://github.com/unionai/cloud/pull/20680)).
+- **Service accounts:** the leaseworker keeps a service account set explicitly on a task instead of replacing it with the run's ([cloud#21591](https://github.com/unionai/cloud/pull/21591)).
+- **Scheduling, identity, dataproxy:** see the `controlplane` notes.
 
 ## 2026.12.3
 

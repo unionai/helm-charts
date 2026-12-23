@@ -29,6 +29,37 @@ data:
     authorizer:
       {{- tpl (toYaml .) $ | nindent 6 }}
   {{- end }}
+  {{- if include "gpuQuarantine.enabled" . }}
+    {{- /* The operator's own default is not dry run, so a dryRun missing after helm
+    upgrade --reuse-values from an older chart takes the chart default here. */}}
+    {{- $quarantine := deepCopy .Values.config.gpuQuarantine }}
+    {{- if kindIs "invalid" $quarantine.dryRun }}
+    {{- $_ := set $quarantine "dryRun" true }}
+    {{- end }}
+    {{- /* The operator decodes these weakly, so "" would reach it as false or 0: dry
+    run off, or no cap. A missing key takes the operator's default, which is the
+    chart's. */}}
+    {{- $history := $quarantine.faultHistory }}
+    {{- if not (or (kindIs "invalid" $history) (kindIs "map" $history)) }}
+    {{- fail (printf "config.gpuQuarantine.faultHistory must be a map such as {enabled: true}, not %q." (toString $history)) }}
+    {{- end }}
+    {{- range $key, $value := dict "dryRun" $quarantine.dryRun "cordon" $quarantine.cordon "faultHistory.enabled" ($history | default dict).enabled }}
+    {{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) }}
+    {{- fail (printf "config.gpuQuarantine.%s must be a YAML boolean (true or false), not %q." $key (toString $value)) }}
+    {{- end }}
+    {{- end }}
+    {{- $cap := $quarantine.maxQuarantinedNodes }}
+    {{- if not (kindIs "invalid" $cap) }}
+    {{- /* toYaml writes a large float64 such as 1000000 as 1e+06. */}}
+    {{- $_ := set $quarantine "maxQuarantinedNodes" (int64 (include "dataplane.wholeNumber" (dict "key" "config.gpuQuarantine.maxQuarantinedNodes" "value" $cap "min" 0 "max" 2147483647 "note" " 0 means no cap."))) }}
+    {{- end }}
+    {{- $resync := $quarantine.resyncPeriod }}
+    {{- if not (or (kindIs "invalid" $resync) (and (kindIs "string" $resync) (regexMatch `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$` $resync))) }}
+    {{- fail (printf "config.gpuQuarantine.resyncPeriod must be a duration string such as 10m or 1h30m, not %q." (toString $resync)) }}
+    {{- end }}
+    gpuQuarantine:
+      {{- toYaml $quarantine | nindent 6 }}
+  {{- end }}
     operator:
       enableTunnelService: {{ .Values.operator.enableTunnelService }}
       {{- if include "dataplane.connectionConfig.emit" . }}
@@ -59,7 +90,8 @@ data:
       {{- end }}
       #  enableDepot: {{ include "operator.enableDepot" . | default "false" }}
       tunnel:
-        enableDirectToAppIngress: {{ if and (include "apps.enabled" .) .Values.tunnelService.apps.enableGlobalIngress }}true{{ else }}false{{ end }}
+        enableGlobalAppIngress: {{ if and (include "apps.enabled" .) .Values.tunnelService.apps.enableGlobalIngress }}true{{ else }}false{{ end }}
+        enableAppIngress: {{ if and (include "apps.enabled" .) (dig "enable" true .Values.tunnelService.apps) }}true{{ else }}false{{ end }}
         deploymentToRestart: union-operator-proxy
         {{- if include "apps.enabled" . }}
         {{- if .Values.tunnelService.apps.originURL }}

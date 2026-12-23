@@ -676,16 +676,6 @@ expect-binding-subject "and the shared identity reaches it by default" \
   ClusterRoleBinding union-operator-work-ns-cluster-read union-system \
   --set singleNamespace=false
 
-# The GPUs tab's node and pod read follows the DCGM exporter switch.
-expect-manifest "the proxy gets no cluster-wide node and pod read with the DCGM exporter off" \
-  absent "name: union-proxy-cluster-read" \
-  --set dcgm-exporter.enabled=false
-expect-binding-subject "with the exporter on, the shared identity gets it" \
-  ClusterRoleBinding union-proxy-cluster-read union-system \
-  --set dcgm-exporter.enabled=true
-expect-binding-subject "and the proxy's own identity gets it without the shared one" \
-  ClusterRoleBinding union-proxy-cluster-read proxy-system \
-  --set dcgm-exporter.enabled=true --set commonServiceAccount.enabled=false
 expect-render "a values overlay that sets dcgm-exporter to null still renders" \
   --values "${NULL_DCGM_VALUES}"
 
@@ -2283,6 +2273,115 @@ done
 expect-manifest "nothing renders with node-bootstrap off" \
   absent "name: union-node-bootstrap-cluster-write"
 
+echo "- the GPU fault watcher gets narrow grants under singleNamespace"
+# In this mode the watcher renders only where the cluster serves ValidatingAdmissionPolicy.
+VAP=(--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy)
+GFW=(--set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true "${VAP[@]}")
+expect-rule "it reads its node" present \
+  union-node-agent-cluster-read "core nodes get -" "${GFW[@]}"
+expect-rule "and lists and watches the pods on its node" present \
+  union-node-agent-cluster-read "core pods list,watch -" "${GFW[@]}"
+expect-rule "and patches node status, unpinned" present \
+  union-node-agent-cluster-write "core nodes/status patch -" "${GFW[@]}"
+expect-rule "and records events in the release namespace" present \
+  union-node-agent-comp-ns-write "core events create,patch -" "${GFW[@]}"
+expect-manifest "and gets no events role in default, where the events of a node go" \
+  absent "name: union-node-agent-node-events" "${GFW[@]}"
+expect-manifest "so the DaemonSet turns its node events off" \
+  present "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}"
+for v in get list watch create update patch delete deletecollection; do
+  want_read=""; want_write=""; want_events=""
+  [[ ${v} == get ]] && want_read="nodes"
+  [[ ${v} == list || ${v} == watch ]] && want_read="pods"
+  [[ ${v} == patch ]] && want_write="nodes/status"
+  [[ ${v} == create || ${v} == patch ]] && want_events="events"
+  expect-verb-resources "the read role grants ${v} on exactly '${want_read}'" \
+    union-node-agent-cluster-read "${v}" "${want_read}" "${GFW[@]}"
+  expect-verb-resources "the write role grants ${v} on exactly '${want_write}'" \
+    union-node-agent-cluster-write "${v}" "${want_write}" "${GFW[@]}"
+  expect-verb-resources "the release-namespace events role grants ${v} on exactly '${want_events}'" \
+    union-node-agent-comp-ns-write "${v}" "${want_events}" "${GFW[@]}"
+done
+expect-rule "no ClusterRole named union-gpufaultwatcher, which records events in every namespace" present \
+  union-gpufaultwatcher "<NO-SUCH-ROLE>" "${GFW[@]}"
+expect-binding-subject "the read role binds the watcher's own identity" \
+  ClusterRoleBinding union-node-agent-cluster-read union-node-agent "${GFW[@]}"
+expect-binding-subject "and so does the write role" \
+  ClusterRoleBinding union-node-agent-cluster-write union-node-agent "${GFW[@]}"
+expect-binding-subject "and the release-namespace events role" \
+  RoleBinding union-node-agent-comp-ns-write union-node-agent "${GFW[@]}"
+expect-binding-namespaces "which is bound in the release namespace" \
+  RoleBinding union-node-agent-comp-ns-write "${NAMESPACE}" "${GFW[@]}"
+expect-manifest "the own-node status policy renders where the cluster serves the API" \
+  present "name: union-node-agent-own-node-status" "${GFW[@]}" "${VAP[@]}"
+expect-manifest "and so does the own-node events policy" \
+  present "name: union-node-agent-own-node-events" "${GFW[@]}" "${VAP[@]}"
+expect-refusal "a cluster without the ValidatingAdmissionPolicy API is refused, since the policies hold the node writes" \
+  "unionNodeAgent.components.gpuFaultWatcher.enabled with singleNamespace needs a cluster that serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy" \
+  --set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
+expect-render "a null restrictNodeWrites means the default, true" \
+  "${GFW[@]}" --set unionNodeAgent.restrictNodeWrites=null
+expect-refusal "restrictNodeWrites: false is refused, since the policies hold the node writes" \
+  "unionNodeAgent.restrictNodeWrites: false is not allowed with singleNamespace" \
+  "${GFW[@]}" --set unionNodeAgent.restrictNodeWrites=false
+expect-refusal "disableClusterPermissions still refuses the watcher" \
+  "unionNodeAgent.components.gpuFaultWatcher.enabled needs cluster permissions" \
+  "${GFW[@]}" --set config.operator.disableClusterPermissions=true
+expect-refusal "GPU quarantine is still refused, with the watcher on" \
+  "config.gpuQuarantine.enabled needs the operator's cluster permissions" \
+  "${GFW[@]}" --set config.gpuQuarantine.enabled=true --set commonServiceAccount.enabled=false
+expect-refusal "and with the watcher off" \
+  "config.gpuQuarantine.enabled needs the operator's cluster permissions" \
+  --set config.gpuQuarantine.enabled=true --set commonServiceAccount.enabled=false
+expect-rule "outside singleNamespace the watcher keeps its one ClusterRole" present \
+  union-gpufaultwatcher "core events create,patch -" "${GFW[@]}" --set singleNamespace=false
+expect-manifest "and gets no slot roles" \
+  absent "name: union-node-agent-cluster-read" "${GFW[@]}" --set singleNamespace=false
+expect-manifest "and keeps its node events" \
+  absent "name: GPU_FAULT_WATCHER_NODE_EVENTS" "${GFW[@]}" --set singleNamespace=false
+expect-render "and still renders without the ValidatingAdmissionPolicy API" \
+  --set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true --set singleNamespace=false
+expect-manifest "nothing renders with the watcher off" \
+  absent "name: union-node-agent-cluster-write"
+
+echo
+echo "- the node agent's readiness component holds the node observer's grant"
+
+NRD=(--set unionNodeAgent.enabled=true --set unionNodeAgent.components.readiness.enabled=true)
+expect-role-resource "nodes read is a ClusterRole" \
+  present union-node-agent-cluster-read nodes "${NRD[@]}"
+expect-role-resource "and the pods list with it" \
+  present union-node-agent-cluster-read pods "${NRD[@]}"
+expect-role-resource "the node write is in its own cluster role" \
+  present union-node-agent-cluster-write nodes "${NRD[@]}"
+expect-role-resource "and stays outside singleNamespace" \
+  present union-node-agent-cluster-write nodes "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-rule "it records node events outside singleNamespace, in a Role in default" present \
+  union-node-agent-node-events "core events create -" "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-binding-namespaces "which is bound in default" \
+  RoleBinding union-node-agent-node-events default "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-binding-subject "to the agent's own identity" \
+  RoleBinding union-node-agent-node-events union-node-agent "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-rule "and not cluster-wide" absent \
+  union-node-agent-cluster-write "core events create -" "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true
+expect-manifest "and no Role in default with singleNamespace, where it has no grant there" \
+  absent "name: union-node-agent-node-events" "${NRD[@]}"
+expect-manifest "nor with the watcher, whose ClusterRole covers it" \
+  absent "name: union-node-agent-node-events" "${NRD[@]}" --set singleNamespace=false \
+  --set clusterresourcesync.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
+expect-refusal "readiness and the standalone node observer do not both run" \
+  "nodeobserver.enabled and unionNodeAgent.components.readiness.enabled are both true" \
+  "${NRD[@]}" --set nodeobserver.enabled=true
+expect-manifest "the broker alone renders no node-agent roles" \
+  absent "name: union-node-agent-cluster-read" \
+  --set unionNodeAgent.enabled=true --set unionNodeAgent.components.broker.enabled=true \
+  --set uvolMountBroker.enabled=false
+
 echo
 echo "- release-namespace calls are granted to the component that makes them"
 
@@ -2419,8 +2518,8 @@ union-operator-cluster-read read core nodes list,watch
 union-operator-cluster-read read core nodes get
 union-operator-cluster-read read core pods get,list,watch
 union-operator-cluster-read read - /metrics get
-# The GPUs tab, only with dcgm-exporter.enabled: the operator proxy's node and pod
-# informers are cluster-wide (operator/dataproxy/gpu_node_cache.go).
+# The operator proxy, for the console's GPUs tab, with proxy.gpuNodes.enabled (on by
+# default). It lists the nodes, and the pods on them, from informer caches.
 union-proxy-cluster-read read core nodes list,watch
 union-proxy-cluster-read read core pods list,watch
 
@@ -2430,6 +2529,22 @@ union-nodeobserver-cluster-write unpinned-write core nodes update
 
 union-node-bootstrap-cluster-read read core nodes get
 union-node-bootstrap-cluster-write unpinned-write core nodes update
+
+# The GPU fault watcher in the Union node agent, only with
+# unionNodeAgent.components.gpuFaultWatcher.enabled. It reads its node before each
+# GPUXidCritical write, and its pod informer lists the pods on its node at cluster scope
+# (gpufaultwatcher/pkg/emit/condition.go and pkg/attrib/podlocator.go in unionai/cloud).
+# RBAC cannot pin the status patch to its own node. The render refuses singleNamespace
+# with unionNodeAgent.restrictNodeWrites false, so the own-node admission policy holds
+# the patch.
+union-node-agent-cluster-read read core nodes get
+union-node-agent-cluster-read read core pods list,watch
+union-node-agent-cluster-write unpinned-write core nodes/status patch
+# Node readiness in the Union node agent, with
+# unionNodeAgent.components.readiness.enabled: the grants of union-nodeobserver above,
+# on the agent's roles.
+union-node-agent-cluster-read read core pods list
+union-node-agent-cluster-write unpinned-write core nodes update
 
 dataplane-nginx-ingressclass read networking.k8s.io ingressclasses get,list,watch
 
@@ -2512,6 +2627,8 @@ max_features=(
   --set config.operator.clusterHealth.nodeCapacity.clusterWidePods=true
   --set nodeBootstrap.enabled=true --set nodeBootstrap.cloudProvider=aws
   --set nodeBootstrap.startupTaintKey=example.com/node-bootstrap-not-ready
+  --set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
+  --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 )
 MAX_APPS="${WORK_DIR}/max-apps.yaml"
 MAX_ZT="${WORK_DIR}/max-zero-trust.yaml"
@@ -2538,6 +2655,17 @@ if render "${max_features[@]}" --set zero_trust.enabled=true --set knative-opera
 else
   checks=$((checks + 1)); failures=$((failures + 1))
   echo "  FAILED   the max-features zero-trust render with app serving: $(grep -o 'Error:.*' "${MAX_ZT_APPS}" | head -c 300)"
+fi
+# The node agent with every component, in place of the standalone observer and broker.
+MAX_AGENT="${WORK_DIR}/max-node-agent.yaml"
+if render "${max_features[@]}" --set zero_trust.enabled=false \
+    --set nodeobserver.enabled=false --set uvolMountBroker.enabled=false \
+    --set unionNodeAgent.components.readiness.enabled=true \
+    --set unionNodeAgent.components.broker.enabled=true >"${MAX_AGENT}" 2>&1; then
+  scope_renders+=(--render "every component, readiness and the broker in the node agent=${MAX_AGENT}")
+else
+  checks=$((checks + 1)); failures=$((failures + 1))
+  echo "  FAILED   the max-features render with the full node agent: $(grep -o 'Error:.*' "${MAX_AGENT}" | head -c 300)"
 fi
 
 audit_status=0

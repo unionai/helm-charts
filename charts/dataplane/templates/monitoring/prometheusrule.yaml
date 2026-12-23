@@ -104,6 +104,240 @@ spec:
 
     {{- end }}
 
+    {{- $quarantine := include "gpuQuarantine.enabled" . }}
+    {{- if and .Values.monitoring.alerting.enabled (or (include "gpuFaultWatcher.enabled" $) $quarantine) }}
+    # --- GPU fault handling alerts (with gpuFaultWatcher and config.gpuQuarantine) ---
+    - name: union_dataplane_gpu_alerts
+      rules:
+        {{- if (include "gpuFaultWatcher.enabled" $) }}
+        # Freshness comes from the fault's own time, so old faults stay quiet after Prometheus
+        # restarts with empty storage, and a repeat fault alerts after the watcher restarts.
+        # The newest fault per group counts, so an old fault on another GPU cannot hide it.
+        # The watcher keeps the gauge in memory, so the 15m lookback holds a recent fault
+        # after the watcher restarts and drops the series. A watcher that was down reports
+        # the faults it missed with their old times, so a fault time newer than any in the
+        # hour before also fires, and so does a new fault series on a node whose watcher
+        # Prometheus scraped in that hour. A fault the watcher reports after more than
+        # about 70m down does not alert, and UnionDPGPUFaultUnresolved covers it. Only
+        # this release's watchers count, so a second dataplane on the same Prometheus
+        # routes its own faults.
+        - alert: UnionDPGPUFaultDetected
+          expr: |
+            time() - max by (node, kind, code) (
+              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[15m])
+            ) < 600
+            or
+            max by (node, kind, code) (
+              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[10m])
+            )
+            > max by (node, kind, code) (
+              max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[1h] offset 10m)
+            )
+            or
+            (
+              max by (node, kind, code) (
+                max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[10m])
+              )
+              unless max by (node, kind, code) (
+                max_over_time(union_gpufaultwatcher_last_fault_timestamp_seconds{namespace="{{ .Release.Namespace }}", severity="critical"}[1h] offset 10m)
+              )
+            )
+            and on(node)
+            max by (node) (
+              max_over_time(union_gpufaultwatcher_events_dropped_total{namespace="{{ .Release.Namespace }}"}[1h] offset 10m)
+            )
+          labels:
+            severity: warning
+            # The expression keeps no namespace, and an AlertmanagerConfig routes on it.
+            namespace: {{ .Release.Namespace | quote }}
+          annotations:
+            summary: "Critical GPU fault {{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }} on node {{ "{{" }} $labels.node {{ "}}" }}"
+            description: >-
+              The GPU fault watcher saw a critical GPU fault ({{ "{{" }} $labels.kind {{ "}}" }} {{ "{{" }} $labels.code {{ "}}" }})
+              on node {{ "{{" }} $labels.node {{ "}}" }} in the last 10 minutes, or reported it late after
+              a restart or a scrape gap. Runs on the faulting GPU
+              show the fault in Union. The alert shows that the watcher saw the fault, not
+              that its write of the node's GPUXidCritical condition went through, so check
+              that the condition is true on the node.
+              {{- if $quarantine }}
+              GPU quarantine acts on that condition and takes the node out of scheduling
+              unless it is in dry run or at its cap, so check for the union.ai/gpu-quarantine
+              taint before you count on it. Check the GPU. If the node carries the taint,
+              release it with the union.ai/gpu-quarantine-release annotation, or replace it.
+              Without the taint (dry run, or the cap reached) the annotation is ignored, so
+              replace the node.
+              {{- else }}
+              New work can still land on the node. Check the GPU, then replace the node.
+              {{- end }}
+        {{- end }}
+
+        # Scrape gaps: the rules below carry an input that is missing over up to 5m, with
+        # last_over_time, or with the last values of a kube-state-metrics target or shard
+        # that reports no node. That also carries a real clear over up to 5m, such as an
+        # unbound agent pod that is deleted, so an alert whose timer ends within 5m after
+        # its condition clears can still fire once.
+        #
+        # Reads only kube-state-metrics, so it also renders with quarantine and no
+        # watcher, where the controller acts on a condition that is already set. While a
+        # kube-state-metrics target or shard reports any node, its current condition
+        # counts, so a node deleted just before the hour ends drops out at once. While it
+        # reports none, its last values carry the condition over a scrape gap or a
+        # restart (see Scrape gaps above), so the 1h timer does not start again.
+        - alert: UnionDPGPUFaultUnresolved
+          expr: |
+            max by (node) (kube_node_status_condition{condition="GPUXidCritical", status="true"} or (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) unless on(instance) count by (instance) (kube_node_info))) == 1
+          for: 1h
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+          annotations:
+            summary: "GPU fault on node {{ "{{" }} $labels.node {{ "}}" }} unresolved for 1h"
+            description: >-
+              A GPU on node {{ "{{" }} $labels.node {{ "}}" }} took a critical fault an hour ago
+              (see the node's GPUXidCritical condition and events), and the node has been
+              neither released nor replaced.
+              {{- if $quarantine }}
+              A quarantined node's GPUs sit idle; one that is not quarantined (dry run, or
+              the cap reached) still takes work. Check the GPU. If the node carries the
+              union.ai/gpu-quarantine taint, release it with
+              kubectl annotate node {{ "{{" }} $labels.node {{ "}}" }} union.ai/gpu-quarantine-release=<your name or ticket>,
+              or replace it. Without the taint the annotation is ignored, so replace the node.
+              {{- else }}
+              The watcher latches the condition and nothing keeps new work off the node.
+              Check the GPU, then replace the node.
+              {{- end }}
+        {{- if (include "gpuFaultWatcher.enabled" $) }}
+
+        # The watcher runs in the union-node-agent DaemonSet. The rule checks coverage one
+        # node at a time, so each node has its own 30m timer and its own alert:
+        # - A node that had an agent pod in the last 20m, still exists and is older than
+        #   10m is down when no agent pod on it reports Ready true. It counts across pod
+        #   replacements, so pods that fail or are evicted before they are ready, and
+        #   vanish between scrapes, do not hide the outage. 20m is longer than the
+        #   DaemonSet's 15m backoff between replacements of a failed pod. A node that stops
+        #   qualifying for the agent loses its pod and leaves after 20m. kube-state-metrics
+        #   does not report which nodes qualify, so a node whose agent was not ready for
+        #   10m or more before it stopped qualifying can still fire once.
+        # - A pod the scheduler has not bound to a node has no node label, so a Pending pod
+        #   without a node, created more than 10m ago and not being deleted, counts for
+        #   the node it waits for. A current sample of the same pod with a node ends it at
+        #   once, as the pod then counts for its node.
+        # - A node that never got a pod has no series of its own. The DaemonSet counts
+        #   cover it. The DaemonSet lacks a pod when it is short at every minute for 10
+        #   minutes, then for the timer. A pod counts once it is created, not once it is
+        #   ready. The window needs 10 samples, so the first 10 minutes of samples, or a
+        #   gap over 5 minutes, start it again. The counts cannot tell which node lacks the
+        #   pod. A new node gets its pod within seconds, so a deficit that persists is a
+        #   fault.
+        # - kube-state-metrics reports no agent DaemonSet at all, as after it was deleted.
+        # A node counts while kube-state-metrics reports it, so a deleted node drops out
+        # at once. Scrape gaps and restarts do not start a timer again (see Scrape gaps
+        # above). A node reported by two targets counts once.
+        - alert: UnionDPGPUFaultWatcherUnavailable
+          expr: |
+            (
+              max by (namespace, node) (
+                max_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[20m])
+              )
+              and on(node)
+              (
+                max by (node) (kube_node_created or (last_over_time(kube_node_created[5m]) unless on(instance) count by (instance) (kube_node_info)))
+                < time() - 600
+              )
+              unless on(namespace, node)
+              max by (namespace, node) (
+                last_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}[5m])
+                and on(namespace, pod)
+                (last_over_time(kube_pod_status_ready{namespace="{{ .Release.Namespace }}", condition="true"}[5m]) == 1)
+              )
+            )
+            or
+            (
+              max by (namespace, pod) (
+                last_over_time(kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node=""}[5m])
+                unless on(namespace, pod, uid)
+                kube_pod_info{namespace="{{ .Release.Namespace }}", created_by_kind="DaemonSet", created_by_name="union-node-agent", node!=""}
+              )
+              and on(namespace, pod)
+              (max by (namespace, pod) (last_over_time(kube_pod_status_phase{namespace="{{ .Release.Namespace }}", phase="Pending"}[5m])) == 1)
+              and on(namespace, pod)
+              (max by (namespace, pod) (last_over_time(kube_pod_created{namespace="{{ .Release.Namespace }}"}[5m])) < time() - 600)
+              unless on(namespace, pod)
+              last_over_time(kube_pod_deletion_timestamp{namespace="{{ .Release.Namespace }}"}[5m])
+            )
+            or
+            (
+              min_over_time((
+                max by (namespace, daemonset) (
+                  last_over_time(kube_daemonset_status_desired_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+                  - last_over_time(kube_daemonset_status_current_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+                )
+              )[10m:1m]) > 0
+              and
+              count_over_time((
+                max by (namespace, daemonset) (
+                  last_over_time(kube_daemonset_status_desired_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+                  - last_over_time(kube_daemonset_status_current_number_scheduled{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"}[5m])
+                )
+              )[10m:1m]) >= 10
+            )
+            or
+            absent(kube_daemonset_status_number_unavailable{namespace="{{ .Release.Namespace }}", daemonset="union-node-agent"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Node without a ready Union node agent for 30m"
+            description: >-
+              For 30 minutes a node older than 10 minutes had no ready Union node
+              agent pod, an agent pod waited more than 10 minutes for a node, the
+              DaemonSet could not create a pod for a node, or kube-state-metrics
+              reported no union-node-agent DaemonSet. The agent runs the GPU fault
+              watcher. GPU faults on those nodes are not reported and do not set
+              GPUXidCritical. Next to another component the agent runs on every node,
+              so the node can also be a CPU node. As the only component of the agent,
+              the watcher requests no resources and never preempts, so the usual
+              causes are eviction under memory pressure, a node at its pod limit
+              leaving the pod Pending, or a crash loop. Find the node with kubectl
+              get pods -n {{ .Release.Namespace }} -o wide -l app.kubernetes.io/name=union-node-agent.
+        {{- end }}
+        {{- if $quarantine }}
+
+        # A held node carries the quarantine taint without a true GPUXidCritical
+        # condition. Each node is timed on its own, so nodes held one after another do
+        # not add up to an hour. kube-state-metrics must still report the taint on the
+        # node, so a node that is released or deleted drops out at once, as in
+        # UnionDPGPUFaultUnresolved, even while another node is held. The operator's held
+        # count must agree. The quarantine series come from this release's namespace only,
+        # so a second dataplane on the same Prometheus cannot raise this release's alert.
+        # A scrape gap, an operator restart or a change of leader does not start the 1h
+        # timer again (see Scrape gaps above).
+        - alert: UnionDPGPUQuarantineHeld
+          expr: |
+            (
+              max by (namespace, node) (last_over_time(union_gpuquarantine_node_quarantined{namespace="{{ .Release.Namespace }}"}[5m]))
+              unless on(node)
+              max by (node) (last_over_time(kube_node_status_condition{condition="GPUXidCritical", status="true"}[5m]) == 1)
+            )
+            and on(node)
+            max by (node) (kube_node_spec_taint{key="union.ai/gpu-quarantine"} or (last_over_time(kube_node_spec_taint{key="union.ai/gpu-quarantine"}[5m]) unless on(instance) count by (instance) (kube_node_info)))
+            and on(namespace)
+            (max by (namespace) (last_over_time(union_gpuquarantine_held_nodes{namespace="{{ .Release.Namespace }}"}[5m])) > 0)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "GPU node {{ "{{" }} $labels.node {{ "}}" }} held in quarantine for 1h"
+            description: >-
+              Node {{ "{{" }} $labels.node {{ "}}" }} carries the union.ai/gpu-quarantine taint, but its
+              GPUXidCritical condition was cleared without the union.ai/gpu-quarantine-release
+              annotation, so the operator keeps it out of scheduling. It is idle capacity and
+              counts against config.gpuQuarantine.maxQuarantinedNodes. Check the GPU, then
+              release the node with the union.ai/gpu-quarantine-release annotation, or
+              replace it.
+        {{- end }}
+    {{- end }}
+
     {{- if .Values.monitoring.slos.enabled }}
     # --- SLO recording rules (opt-in) ---
     - name: union_dataplane_slo_recording

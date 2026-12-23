@@ -18,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD_FILES = [
     REPO_ROOT / "charts/controlplane/dashboards/union-controlplane-overview.json",
     REPO_ROOT / "charts/dataplane/dashboards/union-dataplane-overview.json",
+    REPO_ROOT / "charts/dataplane/files/dashboards/union-dataplane-gpu-faults.json",
 ]
 
 PROMETHEUSRULE_FILES = [
@@ -136,6 +137,8 @@ EXCLUDE = {
     "action",
     "subsystem",
     "name",
+    "created_by_kind",
+    "created_by_name",
     # Grafana template variables / constants
     "__rate_interval",
     "__name__",
@@ -198,6 +201,9 @@ def _extract_promql_metrics(expr: str, metrics: set) -> None:
             metrics.add(token)
 
 
+RULE_NAME_RE = re.compile(r"^[ \t]*-[ \t]+(record|alert):[ \t]*([^\s#]+)", re.MULTILINE)
+
+
 def extract_from_prometheusrule(filepath: Path) -> dict:
     """Extract recording rule names, alert names, and source metrics from PrometheusRule templates."""
     text = filepath.read_text()
@@ -205,13 +211,10 @@ def extract_from_prometheusrule(filepath: Path) -> dict:
     alerts = set()
     source_metrics = set()
 
-    # Extract recording rule names
-    for m in re.finditer(r"record:\s*(\S+)", text):
-        recording_rules.add(m.group(1))
-
-    # Extract alert names
-    for m in re.finditer(r"alert:\s*(\S+)", text):
-        alerts.add(m.group(1))
+    # Rule names come only from rule entries ("- record: name" or "- alert: name"), not
+    # from comments or text that mentions the word, and never from the next line.
+    for m in RULE_NAME_RE.finditer(text):
+        (recording_rules if m.group(1) == "record" else alerts).add(m.group(2))
 
     # Extract metrics from expr: blocks only (skip annotations, labels, etc.)
     in_expr = False
@@ -318,7 +321,7 @@ def main():
     for df in DASHBOARD_FILES:
         plane = plane_name(df)
         metrics = extract_from_dashboard(df)
-        data.setdefault(plane, {})["dashboard_metrics"] = metrics
+        data.setdefault(plane, {}).setdefault("dashboard_metrics", set()).update(metrics)
 
     for pf in PROMETHEUSRULE_FILES:
         plane = plane_name(pf)
