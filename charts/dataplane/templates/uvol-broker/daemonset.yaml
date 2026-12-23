@@ -16,9 +16,17 @@ Its own DaemonSet rather than a container in union-nodeobserver, because:
     be listed in nodeobserver.config.criticalDaemonSets, so the node stays
     tainted until /readyz reports kubelet has actually registered the driver.
 
-Opt-in: disabled by default; enable per cluster with uvolMountBroker.enabled.
+On by default. Set uvolMountBroker.enabled to false to leave it off a cluster that does not use Volumes.
 */}}
 {{- if .Values.uvolMountBroker.enabled }}
+{{- include "uvolBroker.validateDirs" . }}
+{{- /* The container's mounts below, for the checks the agent also runs. */}}
+{{- $mounts := list (dict "name" "config" "mountPath" "/etc/union") (dict "name" "kubelet-dir" "key" "uvolMountBroker.kubeletDir" "mountPath" .Values.uvolMountBroker.kubeletDir "mountPropagation" "Bidirectional") (dict "name" "uvol-sockets" "key" "uvolMountBroker.socketDir" "mountPath" .Values.uvolMountBroker.socketDir) (dict "name" "uvol-state" "key" "uvolMountBroker.stateDir" "mountPath" .Values.uvolMountBroker.stateDir) (dict "name" "dev-fuse" "mountPath" "/dev/fuse") }}
+{{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
+{{- $mounts = append $mounts (dict "name" "uvol-node-cache" "key" "uvolMountBroker.nodeCache.hostPath" "mountPath" .Values.uvolMountBroker.nodeCache.hostPath) }}
+{{- end }}
+{{- include "dataplane.checkMountPaths" (dict "component" "union-uvol-broker" "mounts" $mounts) }}
+{{- include "dataplane.checkMountNesting" (dict "component" "union-uvol-broker" "mounts" $mounts) }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -96,7 +104,7 @@ spec:
           hostPath:
             path: /dev/fuse
             type: CharDevice
-        {{- if .Values.uvolMountBroker.nodeCache.enabled }}
+        {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
         # The node-shared chunk cache root. Task pods never mount this
         # themselves: the broker bind-mounts a per-namespace subtree into the
         # pod's CSI target (kind=node-cache), so the privilege stays here.
@@ -171,7 +179,7 @@ spec:
               mountPath: {{ .Values.uvolMountBroker.stateDir }}
             - name: dev-fuse
               mountPath: /dev/fuse
-            {{- if .Values.uvolMountBroker.nodeCache.enabled }}
+            {{- if (.Values.uvolMountBroker.nodeCache | default dict).enabled }}
             - name: uvol-node-cache
               mountPath: {{ required "uvolMountBroker.nodeCache.hostPath is required when nodeCache is enabled" .Values.uvolMountBroker.nodeCache.hostPath }}
             {{- end }}
