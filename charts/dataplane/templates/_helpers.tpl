@@ -2287,6 +2287,30 @@ leaseworker
 {{- end -}}
 
 {{/*
+The service account agent sandbox node pods run as (agentSandbox.serviceAccount.name): with
+singleNamespace, the chart's `union` task-pod account by default, else `union-sandbox-node`.
+*/}}
+{{- define "agentSandbox.serviceAccountName" -}}
+{{- with .Values.agentSandbox.serviceAccount.name -}}
+{{- . -}}
+{{- else -}}
+{{- if include "singleNamespace" . -}}union{{- else -}}union-sandbox-node{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the chart creates the sandbox nodes' service account: agentSandbox.serviceAccount.create,
+unless the account is the `union` one the chart already creates with singleNamespace.
+*/}}
+{{- define "agentSandbox.createServiceAccount" -}}
+{{- if and .Values.agentSandbox.enabled .Values.agentSandbox.serviceAccount.create -}}
+{{- if not (and (include "singleNamespace" .) (eq (include "agentSandbox.serviceAccountName" .) "union")) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Returns the webhook service account name, using the common SA when enabled.
 */}}
 {{- define "webhook.serviceAccountName" -}}

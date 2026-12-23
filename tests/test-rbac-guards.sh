@@ -2523,6 +2523,11 @@ union-operator-cluster-read read - /metrics get
 union-proxy-cluster-read read core nodes list,watch
 union-proxy-cluster-read read core pods list,watch
 
+# The leaseworker's sandbox pool controller, only with agentSandbox.enabled. It reads the
+# uvol broker's CSIDriver to decide whether sandbox nodes get the broker's channel
+# (leaseworker/poolcontroller/render.go volumeBroker in unionai/cloud). Pinned by name.
+union-leaseworker-cluster-read read storage.k8s.io csidrivers get volumes.union.ai
+
 union-nodeobserver-cluster-read read core nodes get
 union-nodeobserver-cluster-read read core pods list
 union-nodeobserver-cluster-write unpinned-write core nodes update
@@ -2628,6 +2633,7 @@ max_features=(
   --set nodeBootstrap.enabled=true --set nodeBootstrap.cloudProvider=aws
   --set nodeBootstrap.startupTaintKey=example.com/node-bootstrap-not-ready
   --set unionNodeAgent.enabled=true --set unionNodeAgent.components.gpuFaultWatcher.enabled=true
+  --set agentSandbox.enabled=true
   --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 )
 MAX_APPS="${WORK_DIR}/max-apps.yaml"

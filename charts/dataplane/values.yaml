@@ -1439,6 +1439,32 @@ flyteagent:
   enabled: false
   plugin_config: { }
 
+# Agent sandboxes (Sandbox VMs): microVM and gVisor sandbox nodes that the leaseworker's
+# pool controller runs for the organization's sandbox pools (`flyte create sandbox-pool`).
+# The control plane decides which pools run on this cluster; microVM nodes also need a
+# node pool with nested virtualization and a VM placement on the cluster in the control
+# plane. Sandbox disks, snapshots and forks need the uvol mount broker (uvolMountBroker).
+agentSandbox:
+  # -- Run the leaseworker's sandbox pool controller (`leaseworker.config.desiredState.enabled`)
+  # and let it read the uvol broker's CSIDriver (`volumes.union.ai`), which tells it whether
+  # sandbox nodes get the broker's channel. Sandbox node pods run in the release namespace
+  # (`desiredState.namespace`) as `serviceAccount` below. `leaseworker.raw_config` still
+  # overrides `desiredState`, for example to set `dryRun`.
+  enabled: false
+  serviceAccount:
+    # -- Service account sandbox node pods run as. A node writes its bases to the template's
+    # bucket, so it needs the task pods' cloud identity. Empty: `union` with
+    # `singleNamespace: true`, the release namespace's task-pod service account the chart
+    # already creates and annotates, and `union-sandbox-node` otherwise, which your cloud
+    # IAM must trust (for example a Workload Identity binding for `<release-ns>/union-sandbox-node`).
+    name: ""
+    # -- Create the service account, with the `userRoleAnnotationKey` annotation task pods'
+    # accounts carry. Not created when it is the chart's `union` account. Set false to bring
+    # your own.
+    create: true
+    # -- Extra annotations for the created service account.
+    annotations: {}
+
 leaseworker:
   enabled: true
   raw_config: {}
