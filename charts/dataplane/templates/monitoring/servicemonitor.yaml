@@ -48,3 +48,37 @@ spec:
       path: /metrics
       honorLabels: true
 {{- end }}
+{{- if and (include "gpuFaultWatcher.enabled" $) .Values.monitoring.serviceMonitors.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
+---
+# A PodMonitor rather than a ServiceMonitor: next to another component the agent runs
+# on every node, and one Endpoints object lists at most 1000 pods. Prometheus Operator
+# chooses Endpoints or EndpointSlice discovery for all ServiceMonitors of a Prometheus,
+# not for one of them.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: union-gpufaultwatcher
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    release: {{ .Release.Name | quote }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "nodeAgent.selectorLabels" . | nindent 6 }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace | quote }}
+  podMetricsEndpoints:
+    - port: gpu-metrics
+      interval: 1m
+      path: /metrics
+      # Faults are counted per node, so the node becomes a label and the watcher's own
+      # pod name is dropped. honorLabels keeps the faulting pod's namespace and pod on
+      # union_gpufaultwatcher_pod_faults_total.
+      honorLabels: true
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+        - action: labeldrop
+          regex: pod
+{{- end }}

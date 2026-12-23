@@ -717,6 +717,39 @@ config:
         #   allowPrivilegeEscalation: false
         #   capabilities:
         #     drop: [ALL]
+  # -- GPU node quarantine, run by the operator. When a GPU node's GPUXidCritical
+  # condition (set by gpuFaultWatcher) turns true, the operator taints the node
+  # union.ai/gpu-quarantine:NoSchedule and cordons it, so retries and new work land on
+  # healthy GPUs. Running pods are left alone. The node stays quarantined until it is
+  # annotated union.ai/gpu-quarantine-release or replaced. Rendered into the operator's
+  # gpuQuarantine config section only when enabled. See "GPU fault handling" in the
+  # chart README.
+  gpuQuarantine:
+    # -- Run the controller. The operator acts on nodes only with its cluster
+    # permissions, so this needs singleNamespace false. It also needs an operator image
+    # that includes the controller: the operator rejects config keys it does not know,
+    # so an older image fails to start. The render fails when image.union.tag, or the
+    # chart appVersion, is a release older than the controller. The controller patches
+    # any node, so it also needs commonServiceAccount.enabled false, to keep that grant
+    # off the workloads that share union-system.
+    enabled: false
+    # -- Report what would be quarantined, as node events and metrics, without
+    # tainting or cordoning. On by default because nodes that latched GPUXidCritical
+    # earlier are quarantined as soon as the controller enforces.
+    dryRun: true
+    # -- Cordon a quarantined node as well as tainting it.
+    cordon: true
+    # -- Most nodes kept quarantined at once. Past it, a faulted node is reported and
+    # left schedulable. Set it above 0 and below your GPU node count, so a fleet-wide
+    # cause such as a driver rollout cannot take every GPU node out of scheduling: with
+    # 5 or fewer GPU nodes the default does not prevent that. 0 means no cap.
+    maxQuarantinedNodes: 5
+    # -- Node informer resync, which mainly brings back nodes the cap held back.
+    resyncPeriod: 10m
+    faultHistory:
+      # -- Keep the node's last 10 GPU faults as JSON in the union.ai/gpu-fault-history
+      # annotation, since the condition holds only the latest. Written in dry run too.
+      enabled: true
   # -- Configuration for the Union operator service
   operator:
     # -- Restrict operator to a single namespace. Auto-set in singleNamespace mode.
@@ -2262,6 +2295,196 @@ nodeobserver:
   # -- Appends additional volume mounts to the main container's spec. May include template values.
   additionalVolumeMounts: []
 
+# -- Union node agent: one DaemonSet that runs the node components as parts of one
+# `nodeagent` process (union image 2026.10.0 and later). Its components are node
+# readiness (the job of the nodeobserver DaemonSet), the uvol mount broker (the job of
+# the uvolMountBroker DaemonSet) and the GPU fault watcher, which runs only here. Off
+# by default, and so is each component. The render fails when a component is on in
+# both shapes. Move the broker in two upgrades, because two brokers on one node use the
+# same kubelet CSI socket and journal: drain the task pods that use Volumes, turn
+# uvolMountBroker.enabled off and wait until no union-uvol-broker pod is left, then turn
+# the broker component on. See "Union node agent" in the chart README.
+unionNodeAgent:
+  # -- Deploy the agent DaemonSet. The render fails when this is true and no component is.
+  enabled: false
+  components:
+    readiness:
+      # -- Remove the node's startup taint once the critical DaemonSets are ready.
+      # Reads nodeobserver.config, nodeobserver.additionalVolumes and
+      # nodeobserver.additionalVolumeMounts. Replaces nodeobserver.enabled, which must
+      # be false.
+      enabled: false
+    broker:
+      # -- The uvol mount broker: a CSI node driver that premounts FUSE channels for
+      # task pods. Reads the uvolMountBroker driver, directory, nodeCache, block,
+      # metrics, profilerPort, config and podEnv settings. Placement, resources,
+      # annotations, priority class and maxUnavailable come from unionNodeAgent, so
+      # move custom values of those before you switch. Copy the broker's priority
+      # class name only for a class managed outside this chart: the class that the
+      # chart creates for the broker is deleted with the broker. Replaces
+      # uvolMountBroker.enabled, which must be false.
+      enabled: false
+    gpuFaultWatcher:
+      # -- The GPU fault watcher, configured by gpuFaultWatcher. Needs union image
+      # 2026.11.3 or later. As the only component, the agent runs on GPU nodes only,
+      # with the watcher's affinity, tolerations, priority class, resources and
+      # rolling update budget. Next to another component, the agent keeps its own
+      # placement, and every agent pod then gets hostPID and the /dev/kmsg mount, also
+      # on CPU nodes where the watcher stays idle.
+      enabled: false
+  # -- Existing PriorityClass for the agent. Empty runs it at a class the chart
+  # creates, <release namespace>-union-node-agent. Not used when gpuFaultWatcher is the
+  # only component. Do not use a reserved system class (such as system-node-critical):
+  # GKE admits those outside kube-system only with a ResourceQuota.
+  priorityClassName: ""
+  priorityClass:
+    # -- Value of the chart's class. It schedules the agent ahead of task pods, so a
+    # node's broker is not evicted under the pods that mount Volumes through it.
+    value: 1000000
+  # -- Rolling update budget. The broker is on the task open() path, so a large value
+  # trades mount availability for upgrade speed.
+  maxUnavailable: 25%
+  # -- Additional pod annotations.
+  podAnnotations: {}
+  # -- Annotations on the agent's ServiceAccount.
+  serviceAccountAnnotations: {}
+  # -- On Kubernetes 1.30 and later, install ValidatingAdmissionPolicies that let each
+  # Union node agent write its own node and its status only, and record only events
+  # reported from that node. They hold the watcher and readiness. RBAC alone lets an
+  # agent token rewrite any node. An agent whose token names no node is
+  # refused, so set this false on a cluster with ServiceAccountTokenPodNodeInfo turned
+  # off: there readiness cannot remove its startup taint. Only a YAML boolean false
+  # turns the policies off: a missing or null value means true, and a string fails.
+  # With the watcher and singleNamespace the render fails when this is false, and on
+  # a cluster that does not serve the ValidatingAdmissionPolicy API.
+  restrictNodeWrites: true
+  # -- With restrictNodeWrites, also install the admission policies with the agent off, so a later upgrade that turns the agent on has no window (README, "Installing the admission policies before the agent").
+  preinstallAdmissionPolicies: false
+  # -- Must cover every node a volume-using task pod can land on when the broker runs
+  # here: task pods carry no matching selector of their own. Empty means every node.
+  # Not used when gpuFaultWatcher is the only component.
+  nodeSelector: {}
+  # -- Tolerate everything, for the same reason. Not used when gpuFaultWatcher is the
+  # only component.
+  tolerations:
+    - operator: Exists
+  affinity: {}
+  # -- Requests for the whole agent. There is no cpu limit on purpose: the broker is on
+  # the task open() path, and CFS throttling costs more tail latency than fair-share
+  # contention. Not used when gpuFaultWatcher is the only component.
+  resources:
+    requests:
+      cpu: 30m
+      memory: 32Mi
+    limits:
+      memory: 256Mi
+
+# -- GPU fault watcher settings. The watcher reads Xid and SXid faults from the kernel
+# log of each NVIDIA GPU node, records each as a Warning event on the pods that held
+# the faulting GPU, and sets the node condition GPUXidCritical for a fault the GPU
+# will not recover from. It never cordons or taints; config.gpuQuarantine acts on the
+# condition. It runs as the gpuFaultWatcher component of the Union node agent: set
+# unionNodeAgent.enabled and unionNodeAgent.components.gpuFaultWatcher.enabled. The
+# watcher runs privileged in the host PID namespace. It reads the pods on its node and
+# writes the status of its node, so the render fails with
+# config.operator.disableClusterPermissions. With singleNamespace it gets only those
+# narrow grants and events in the release namespace, records no events on nodes, and
+# needs unionNodeAgent.restrictNodeWrites and a cluster that serves
+# ValidatingAdmissionPolicy. See "GPU fault handling" in the chart README.
+gpuFaultWatcher:
+  # -- Port serving /metrics, /healthz and /readyz.
+  metricsPort: 9096
+  # -- Startup probe failure threshold at a 10s period: how long the watcher may take
+  # to sync its pod informer and start reading the kernel log before it is restarted.
+  # Used when the watcher is the only component of the agent. Next to another
+  # component, the agent has no liveness probe, so a slow watcher never restarts a
+  # serving broker.
+  startupFailureThreshold: 30
+  # -- Rolling update budget when the watcher is the only component of the agent: how
+  # many GPU nodes an upgrade may leave without a ready watcher at once.
+  maxUnavailable: 25%
+  # -- Existing PriorityClass to run the watcher at when it is the only component of
+  # the agent. Empty runs it at a class the chart creates with preemptionPolicy Never,
+  # so on a full node it waits rather than evicting a task. A class of your own should
+  # also set preemptionPolicy Never: one that may preempt lets the watcher evict a task
+  # from a GPU node that is out of room or pod slots.
+  priorityClassName: ""
+  priorityClass:
+    # -- Value of the chart's class. It schedules the watcher ahead of ordinary pods
+    # once room frees up. A PriorityClass value cannot change, so changing this after
+    # install fails the upgrade until the class is deleted.
+    value: 1000000
+  # -- Additional pod annotations when the watcher is the only component of the agent.
+  podAnnotations: {}
+  # -- Used when the watcher is the only component of the agent. Requests are explicit
+  # zeros because an unset request defaults to the limit, and node autoscalers count
+  # DaemonSet requests as node overhead: any request would leave a task sized to a GPU
+  # node's full allocatable nowhere to run. The cost is that the kubelet evicts the
+  # watcher first under memory pressure, which the UnionDPGPUFaultWatcherUnavailable
+  # alert reports.
+  resources:
+    requests:
+      cpu: "0"
+      memory: "0"
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  # -- Nodes the watcher runs on when it is the only component of the agent. The terms
+  # are ORed and match the labels each cloud, and GPU Feature Discovery, put on NVIDIA
+  # GPU nodes. Replace it to target GPU nodes some other way. It needs at least one
+  # required node selector term, so the privileged watcher never runs on every node.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: karpenter.k8s.aws/instance-gpu-manufacturer
+                operator: In
+                values: ["nvidia"]
+          - matchExpressions:
+              - key: eks.amazonaws.com/instance-gpu-manufacturer
+                operator: In
+                values: ["nvidia"]
+          - matchExpressions:
+              - key: cloud.google.com/gke-accelerator
+                operator: Exists
+          - matchExpressions:
+              - key: kubernetes.azure.com/accelerator
+                operator: In
+                values: ["nvidia"]
+          - matchExpressions:
+              - key: platform.union.ai/accelerator
+                operator: Exists
+          - matchExpressions:
+              - key: nvidia.com/gpu.present
+                operator: In
+                values: ["true"]
+  # -- Used when the watcher is the only component of the agent. GPU nodes are commonly
+  # tainted, and a quarantined node still needs its watcher, so it tolerates every
+  # NoSchedule taint.
+  tolerations:
+    - operator: Exists
+      effect: NoSchedule
+  # -- The watcher's config file. Every key has a default in the binary; set only what
+  # differs on your nodes. metricsBindAddress comes from metricsPort and cannot be set here.
+  config:
+    # -- Kernel log device the watcher reads, mounted from the host.
+    kmsgPath: /dev/kmsg
+    # -- kubelet pod-resources socket, which says which pod holds which GPU. Must be an
+    # absolute path on the node, with or without unix://. Its directory is mounted
+    # from the host, read-only. When the broker runs in the same agent and the socket
+    # is under uvolMountBroker.kubeletDir, the watcher reaches it through the broker's
+    # kubelet mount and gets no mount of its own: a mount nested in that Bidirectional
+    # mount propagates back to the host and doubles on every container start.
+    podResourcesSocket: unix:///var/lib/kubelet/pod-resources/kubelet.sock
+    # -- Host directory, mounted read-write, where the watcher keeps its place in the
+    # kernel log so a restart picks up after the last record it handled. Must be an
+    # absolute path other than the node's root. Empty gives
+    # /var/lib/union/gpufaultwatcher/<release namespace>, so two releases that watch
+    # the same node do not share a checkpoint. Releases before 2026.11.3 ignore
+    # this key.
+    stateDir: ""
+
 # -- Union Object Store configuration
 objectStore:
   service:
@@ -2486,7 +2709,16 @@ prometheus:
   # no grant: Helm can't parse the job to work out what it needs, so grant its
   # discovery reads yourself, in that namespace. To filter kube-state-metrics
   # series, use metric_relabel_configs here. Nothing reads a metricRelabelings key
-  # on the subchart.
+  # on the subchart. The chart's own ConfigMap (templates/prometheus/configmap.yaml)
+  # adds the GPU fault handling parts to these jobs, so they also come with a value from
+  # an older chart or your own: with the GPU fault watcher or quarantine on, the
+  # kube-state-metrics job's keep rules on __name__ also keep the series the GPU alerts
+  # and dashboard read. With the watcher, a union-gpufaultwatcher job scrapes
+  # the agent pods. With config.gpuQuarantine.enabled the union-services job labels
+  # the operator's quarantine metrics with their namespace. The chart adds only the
+  # watcher's job: a value of your own must keep the kube-state-metrics and
+  # union-services jobs, or scrape the same targets in other jobs, for the agent
+  # availability, unresolved fault and quarantine alerts and panels.
   extraScrapeConfigs: |
     - job_name: 'kube-state-metrics'
       metrics_path: /metrics
@@ -2698,7 +2930,9 @@ prometheus:
         - role: pod
           # Cluster-wide only when kube-state-metrics collects every namespace (the
           # full-privilege overlay), which templates/prometheus/rbac.yaml grants then.
-          {{- $ksm := index .Values.prometheus "kube-state-metrics" }}
+          {{- /* With prometheus.server.configMapOverrideName empty, the prometheus subchart renders
+          this in its own context, where .Values holds its own values and has no "prometheus" key. */}}
+          {{- $ksm := index (.Values.prometheus | default .Values) "kube-state-metrics" | default dict }}
           {{- if or $ksm.releaseNamespace $ksm.namespaces }}
           namespaces:
             own_namespace: true
@@ -2802,9 +3036,10 @@ prometheus:
 #   code that needs it: node reads, node and API server metrics, and Knative's
 #   informers while app serving is on, among others. SCOPE_ALLOWLIST in
 #   tests/test-rbac-guards.sh is the list; docs/rbac/README.md covers the rest.
-# - Cluster-scoped writes are pinned to named objects. nodeobserver and
-#   node-bootstrap, both off by default, are the exceptions: each removes a
-#   startup taint from its own node.
+# - Cluster-scoped writes are pinned to named objects. The exceptions are all off
+#   by default: nodeobserver, node-bootstrap and the node agent's readiness
+#   component update their own node to remove a startup taint, and the node
+#   agent's GPU fault watcher patches nodes/status of its own node.
 #
 # At `singleNamespace: false`, Union's components reach each work namespace through
 # a RoleBinding there to the `<release-ns>-work-ns` ClusterRole. clusterresourcesync
@@ -2879,6 +3114,19 @@ proxy:
     create: true
     name: proxy-system
     annotations: {}
+  gpuNodes:
+    # -- Let the proxy list and watch nodes across the cluster for the console's GPUs
+    # tab, and with singleNamespace also pods. With split accounts proxy-system gains
+    # the node read, and with singleNamespace the pod read. The shared union-system
+    # account gains the node read when the operator has none of its own (node capacity
+    # reporting off, and disableClusterPermissions true or billing None with
+    # collectUsages and serverless usage collection off), and the pod read with
+    # singleNamespace and apps off, unless
+    # config.operator.clusterHealth.nodeCapacity.enabled and clusterWidePods are both
+    # true. What union-system gains reaches every workload on it. README, "RBAC", has
+    # the table. Set to false to leave it out: the GPUs tab then has no node data unless
+    # the account gets these reads from another role.
+    enabled: true
   autoscaling:
     enabled: false
     minReplicas: 1

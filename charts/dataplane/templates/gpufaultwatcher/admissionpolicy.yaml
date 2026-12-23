@@ -1,0 +1,188 @@
+{{- /*
+RBAC cannot scope nodes, nodes/status or events to one node, so an agent token taken
+from any node could rewrite every node or record events that claim to come from
+another node. These policies hold the Union node agent to the node its token is bound
+to: it may update that node and its status only, and create or update only events
+whose reporter is that node, before and after the update. An event about a node must
+be about that node. In singleNamespace mode it may not write events about a node. The
+policies match the agent's service account, so they hold each component that calls the
+API: readiness, which updates its node to remove a startup taint and records Warning
+events on it, and the GPU watcher.
+Admission cannot look up the node of the pod an event is about, so a token from one
+node can still record an event about a pod on another node, reported from its own
+node.
+A token that carries no node name is refused. Pod-bound tokens carry it from Kubernetes
+1.30 (ServiceAccountTokenPodNodeInfo), so a cluster with that feature off needs
+unionNodeAgent.restrictNodeWrites false. The same feature adds the node's UID, and a
+node write must also match it: Kubernetes does not check a pod-bound token's node
+claims against the Node, so a token from a deleted node could otherwise write a new
+node with the same name. The events policy checks a node event by node name only: the
+watcher sets the node name as the event's UID, as the kubelet does.
+The policies are cluster-scoped and match the agent of one namespace, so their names
+carry the release namespace. With unionNodeAgent.preinstallAdmissionPolicies they render
+also with the agent off, so a later upgrade that turns it on has no window before they
+apply. An offline helm template needs
+--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
+*/}}
+{{- if include "nodeAgent.admissionPoliciesRender" . }}
+{{- $serviceAccount := printf "system:serviceaccount:%s:union-node-agent" .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Namespace }}-node-agent-own-node-status
+  labels:
+    {{- include "nodeAgent.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    # A patch reaches admission as an UPDATE. nodes is the readiness grant.
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["UPDATE"]
+      resources: ["nodes", "nodes/status"]
+  matchConditions:
+  - name: node-agent-service-account
+    expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
+  variables:
+  {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
+  - name: nodeUID
+    expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-uid' in request.userInfo.extra &&
+      size(request.userInfo.extra['authentication.kubernetes.io/node-uid']) > 0 ?
+      request.userInfo.extra['authentication.kubernetes.io/node-uid'][0] : ""
+  validations:
+  - expression: 'variables.node != "" && variables.node == object.metadata.name'
+    message: the Union node agent may only write the node it runs on
+    messageExpression: >-
+      variables.node == "" ?
+      "the Union node agent's token names no node, so it may not write nodes" :
+      "the Union node agent may only write the node it runs on, " +
+      variables.node + ", not " + object.metadata.name
+    reason: Forbidden
+  - expression: 'variables.nodeUID != "" && variables.nodeUID == oldObject.metadata.uid'
+    message: the Union node agent may only write the node object it runs on
+    messageExpression: >-
+      "the Union node agent's token is for node UID " +
+      (variables.nodeUID != "" ? variables.nodeUID : "(none)") + ", not " +
+      oldObject.metadata.uid
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Namespace }}-node-agent-own-node-status
+  labels:
+    {{- include "nodeAgent.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Namespace }}-node-agent-own-node-status
+  validationActions: [Deny]
+---
+# An event's reporter is read from reportingInstance, falling back to source.host. The
+# core/v1 recorder sets both and the events.k8s.io recorder only the first, so each one
+# that is set must name the token's node, and at least one must be set.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Namespace }}-node-agent-own-node-events
+  labels:
+    {{- include "nodeAgent.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # Equivalent also sends events.k8s.io/v1 writes here, converted to core/v1, since
+    # both APIs serve the same objects.
+    matchPolicy: Equivalent
+    resourceRules:
+    # The recorder patches an event to count repeats, and a patch reaches admission as
+    # an UPDATE.
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["events"]
+  matchConditions:
+  - name: node-agent-service-account
+    expression: 'request.userInfo.username == "{{ $serviceAccount }}"'
+  variables:
+  {{- include "gpuFaultWatcher.tokenNodeVariable" . | nindent 2 }}
+  - name: instance
+    expression: 'has(object.reportingInstance) ? object.reportingInstance : ""'
+  - name: host
+    expression: 'has(object.source) && has(object.source.host) ? object.source.host : ""'
+  # On an UPDATE the event's reporter can change, so the stored event must also have
+  # been reported from the token's node. oldObject is null on a CREATE.
+  - name: oldInstance
+    expression: 'oldObject != null && has(oldObject.reportingInstance) ? oldObject.reportingInstance : ""'
+  - name: oldHost
+    expression: 'oldObject != null && has(oldObject.source) && has(oldObject.source.host) ? oldObject.source.host : ""'
+  # The object the event is about. events.k8s.io writes arrive converted to core/v1, so
+  # their regarding field is read as involvedObject.
+  - name: target
+    expression: 'has(object.involvedObject) && has(object.involvedObject.kind) ? object.involvedObject.kind : ""'
+  - name: targetName
+    expression: 'has(object.involvedObject) && has(object.involvedObject.name) ? object.involvedObject.name : ""'
+  - name: oldTarget
+    expression: 'oldObject != null && has(oldObject.involvedObject) && has(oldObject.involvedObject.kind) ? oldObject.involvedObject.kind : ""'
+  - name: oldTargetName
+    expression: 'oldObject != null && has(oldObject.involvedObject) && has(oldObject.involvedObject.name) ? oldObject.involvedObject.name : ""'
+  validations:
+  - expression: >-
+      variables.node != "" &&
+      (variables.instance != "" || variables.host != "") &&
+      variables.instance in ["", variables.node] &&
+      variables.host in ["", variables.node]
+    message: the Union node agent may only record events reported from the node it runs on
+    messageExpression: >-
+      variables.node == "" ?
+      "the Union node agent's token names no node, so it may not record events" :
+      "the Union node agent on " + variables.node +
+      " may only record events reported from that node, not from reporting instance " +
+      (variables.instance != "" ? variables.instance : "(none)") + " and source host " +
+      (variables.host != "" ? variables.host : "(none)")
+    reason: Forbidden
+  - expression: >-
+      request.operation != "UPDATE" ||
+      ((variables.oldInstance != "" || variables.oldHost != "") &&
+      variables.oldInstance in ["", variables.node] &&
+      variables.oldHost in ["", variables.node])
+    message: the Union node agent may only update events reported from the node it runs on
+    messageExpression: >-
+      "the Union node agent on " + (variables.node != "" ? variables.node : "(no node)") +
+      " may only update events reported from that node, not one from reporting instance " +
+      (variables.oldInstance != "" ? variables.oldInstance : "(none)") + " and source host " +
+      (variables.oldHost != "" ? variables.oldHost : "(none)")
+    reason: Forbidden
+  # The reporter check alone lets a token from one node record an event about another
+  # node. Readiness and the watcher record node events only on their own node.
+  - expression: >-
+      (variables.target != "Node" || variables.targetName == variables.node) &&
+      (variables.oldTarget != "Node" || variables.oldTargetName == variables.node)
+    message: the Union node agent may only record events about the node it runs on
+    messageExpression: >-
+      "the Union node agent on " + (variables.node != "" ? variables.node : "(no node)") +
+      " may only record events about that node, not about node " +
+      (variables.target == "Node" && variables.targetName != variables.node ?
+      variables.targetName : variables.oldTargetName)
+    reason: Forbidden
+  {{- if include "singleNamespace" . }}
+  # In singleNamespace mode the agent records no events on nodes: readiness gets no
+  # grant in default, and the DaemonSet turns the watcher's node events off. This also
+  # holds an older watcher that ignores that setting, as when the release namespace is
+  # default, where its event grant meets the events of nodes.
+  - expression: 'variables.target != "Node" && variables.oldTarget != "Node"'
+    message: in singleNamespace mode the Union node agent may not record events on nodes
+    reason: Forbidden
+  {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Namespace }}-node-agent-own-node-events
+  labels:
+    {{- include "nodeAgent.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Namespace }}-node-agent-own-node-events
+  validationActions: [Deny]
+{{- end }}
