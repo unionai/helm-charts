@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Agent sandboxes: `agentSandbox.enabled`
+
+New key `agentSandbox.enabled` (default `false`) turns on what a dataplane needs to run
+agent sandboxes (Sandbox VMs):
+
+- `desiredState.enabled: true` in the leaseworker's config, which starts the sandbox pool
+  controller. `leaseworker.raw_config` still overrides it, for example
+  `desiredState.dryRun`.
+- A `cluster-read` grant for the leaseworker: `get` on the `volumes.union.ai` CSIDriver,
+  pinned by name, as ClusterRole `<release-ns>-leaseworker-cluster-read`. Before this,
+  the chart never granted it, so the pool controller could not see the uvol broker. It
+  logged a warning and started sandbox nodes without the broker channel or a disk
+  template, which left sessions without saved disks, forks or snapshots. The grant is in
+  the `singleNamespace` allowlist.
+
+Fleet accepts `agentSandbox.enabled` because it has a default; it rejects
+`leaseworker.config.desiredState`. A render with `agentSandbox.enabled` and
+`leaseworker.enabled: false` fails. See the README's "Agent sandboxes" section for the
+rest of a cluster's setup: the control plane turning on pools for the org, the sandbox
+nodes' namespace, privileged pods, and nested virtualization for microVMs.
+
 ### DCGM exporter: driver and CUDA version labels, GKE settings
 
 - `dcgm-exporter.customMetrics` adds `DCGM_FI_DRIVER_VERSION` and

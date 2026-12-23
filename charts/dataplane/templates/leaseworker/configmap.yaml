@@ -49,6 +49,13 @@ data:
     {{- $_ = set $wi "tokenFile" (printf "%s/token" .Values.workloadIdentity.tokenMountPath) }}
     {{- $_ = set $leaseworkerConfig "workloadIdentity" $wi }}
     {{- end }}
+    {{- if .Values.agentSandbox.enabled }}
+    {{- /* The sandbox pool controller. Keep the rest of leaseworker.config.desiredState
+         (dryRun); raw_config below still has the last word. */}}
+    {{- $ds := deepCopy (index $leaseworkerConfig "desiredState" | default dict) }}
+    {{- $_ = set $ds "enabled" true }}
+    {{- $_ = set $leaseworkerConfig "desiredState" $ds }}
+    {{- end }}
     {{- with .Values.leaseworker.raw_config }}
     {{- $_ = mustMergeOverwrite $leaseworkerConfig (deepCopy .) }}
     {{- end }}

@@ -26,7 +26,9 @@ both are set and disagree. Write these keys as unquoted booleans.
   `tests/test-rbac-guards.sh`). Most have no namespaced form: nodes, namespaces for
   kube-state-metrics, node and API server metrics, IngressClass, the
   `flyte-pod-webhook` MutatingWebhookConfiguration that the webhook cleanup hook reads
-  and deletes, and Knative's informers. The others read pods in all namespaces:
+  and deletes, Knative's informers, and, with `agentSandbox.enabled`, the
+  `volumes.union.ai` CSIDriver that the leaseworker's sandbox pool controller reads. The
+  others read pods in all namespaces:
   - the operator proxy lists and watches nodes and pods for the console's GPUs tab
     (`proxy.gpuNodes.enabled`, on by default);
   - Knative's autoscaler and net-kourier list and watch pods, with app serving on;

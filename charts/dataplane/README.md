@@ -994,6 +994,44 @@ drops it. The counter is a poor signal for this: a series appears with its first
 already counted, which `increase()` misses, and every series looks new after Prometheus
 restarts with empty storage.
 
+## Agent sandboxes
+
+Agent sandboxes (Sandbox VMs) run as long-lived sandbox nodes: pods that each host many
+microVM (Firecracker) or gVisor sandboxes. The leaseworker's pool controller starts and
+stops them for the organization's sandbox pools, which are created with
+`flyte create sandbox-template` and `flyte create sandbox-pool`. Turn it on with:
+
+```yaml
+agentSandbox:
+  enabled: true
+```
+
+That sets `desiredState.enabled` in the leaseworker's config, and gives the leaseworker a
+cluster-scoped read of the uvol broker's `volumes.union.ai` CSIDriver, pinned by name, in
+either `singleNamespace` mode. The pool controller checks that driver before it starts a
+sandbox node. Without the driver, or without the read, a node gets no broker channel and no
+disk template, so sandboxes run on scratch disks and can't commit, fork or snapshot. Keep
+`uvolMountBroker.enabled` (the default) on. `leaseworker.raw_config` still overrides
+`desiredState`, for example `leaseworker.raw_config.desiredState.dryRun: true`.
+
+What else a cluster needs:
+
+- **The control plane must turn on sandbox pools for the organization.** Until it does,
+  the leaseworker logs that the desired state is not turned on for the org, and runs no
+  sandbox nodes.
+- **Sandbox nodes run in project `system`, domain `development`.** With
+  `singleNamespace: true` that is the release namespace. With `singleNamespace: false` it
+  is that project's namespace from the namespace template, which your namespace
+  provisioning must create (clusterresourcesync, `namespaces.static`, or your own tooling),
+  with the work-namespace RoleBinding and the cloud identity task pods use. The nodes write
+  to `<bucket>/microvm-bases/<arch>/` in the template's bucket.
+- **Sandbox node pods are privileged.** Pod security admission or SCCs must allow them in
+  that namespace.
+- **microVM sandboxes need `/dev/kvm`.** They need x86_64 nodes with nested virtualization
+  or bare metal (for example GKE N2 with `--enable-nested-virtualization`), in their own
+  node pool with a label and a taint, plus the cluster's VM placement (node selector,
+  tolerations, pod size) in the control plane. gVisor sandboxes run on any worker node.
+
 ## RBAC
 
 `singleNamespace: true`, the default, runs Union in the release namespace with namespaced
