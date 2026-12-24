@@ -271,6 +271,30 @@ spec:
       port: 443
       protocol: TCP
       targetPort: 8444
+{{- if include "llmGatewayAlias.enabled" . }}
+---
+# The cluster-local alias of the org's default LLM gateway:
+# http://<hostLabel>.<release namespace>.svc.<cluster domain>. Same pods and port
+# as kourier-internal; Kourier routes the alias host to the one gateway app the
+# operator gives it (the app's external-hosts annotation). Plain http only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "llmGatewayAlias.hostLabel" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: gateway
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: gateway
+  ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+{{- end }}
 {{- end }}
 {{- with $comp.hpa }}
 ---

@@ -2863,3 +2863,46 @@ setting and the operator's ReplicaSet/Deployment informer rules.
 {{- if or (not (hasKey $wi "enabled")) $wi.enabled -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{- /*
+llmGatewayAlias.config is the operator's apps.controller.clusterAlias as YAML: from
+config.configOverrides.operator, with config.operator winning per key (as for the PDB switch). A
+null operator override reads as no override. It copies key by key because merge takes a false for
+not set.
+*/ -}}
+{{- define "llmGatewayAlias.config" -}}
+{{- $alias := dict -}}
+{{- range $operator := list (get (.Values.config.configOverrides | default dict) "operator") .Values.config.operator -}}
+{{- range $key, $value := dig "apps" "controller" "clusterAlias" dict ($operator | default dict) -}}
+{{- $_ := set $alias $key $value -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $alias -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.enabled is "true" when the operator serves the cluster-local alias of the org's
+default LLM gateway (apps.controller.clusterAlias.enabled in the operator config, off by default):
+the chart then adds the alias Service in the release namespace, the union-llm-gateway ConfigMap the
+operator publishes the alias URL in, and the rights on that ConfigMap: the operator's to update it
+and the leaseworker's to read it. The alias goes through the gateway Envoy, so it needs
+gateway.enabled.
+*/ -}}
+{{- define "llmGatewayAlias.enabled" -}}
+{{- if include "apps.enabled" . -}}
+{{- $alias := fromYaml (include "llmGatewayAlias.config" .) -}}
+{{- if eq (include "dataplane.parseBool" (dict "value" (get $alias "enabled") "ctx" . "key" "config.operator.apps.controller.clusterAlias.enabled")) "true" -}}
+{{- if not (include "serving.renderGateway" .) -}}
+{{- fail "config.operator.apps.controller.clusterAlias.enabled needs gateway.enabled: the LLM gateway alias goes through the gateway Envoy" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel.
+*/ -}}
+{{- define "llmGatewayAlias.hostLabel" -}}
+{{- get (fromYaml (include "llmGatewayAlias.config" .)) "hostLabel" | default "llm-gateway" -}}
+{{- end -}}
