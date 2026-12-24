@@ -2920,8 +2920,8 @@ true
 
 {{- /*
 llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. It is
-llm-gateway or starts with llm-gateway-: no other Service of the release has that prefix, so the
-alias never replaces one, whatever names the other values set.
+llm-gateway or starts with llm-gateway-. No other Service of the release has such a name
+(llmGatewayAlias.checkNames), so the alias never replaces one.
 */ -}}
 {{- define "llmGatewayAlias.hostLabel" -}}
 {{- $label := dig "hostLabel" "" (fromYaml (include "llmGatewayAlias.config" .)) -}}
@@ -2932,5 +2932,27 @@ alias never replaces one, whatever names the other values set.
 {{- if or (gt (len $label) 63) (not (regexMatch "^llm-gateway(-[-a-z0-9]*[a-z0-9])?$" $label)) -}}
 {{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be llm-gateway, or llm-gateway- and more lowercase letters, digits and dashes (at most 63 characters, not a dash at the end)" $label) -}}
 {{- end -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" "The release name" "name" .Release.Name) -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" "" "values" .Values) -}}
 {{- $label -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.checkNames fails the render when a name that Services are named after is
+llm-gateway or starts with llm-gateway-: the release name, or a fullnameOverride at any depth of the
+values, also a subchart's.
+*/ -}}
+{{- define "llmGatewayAlias.checkNames" -}}
+{{- if and (kindIs "string" .name) (regexMatch "^llm-gateway(-|$)" (toString .name)) -}}
+{{- fail (printf "%s is %q, but the LLM gateway alias is on: names that are llm-gateway, or start with llm-gateway-, are for its Service. Use another name." .path .name) -}}
+{{- end -}}
+{{- $path := .path -}}
+{{- range $key, $value := .values -}}
+{{- $at := ternary $key (printf "%s.%s" $path $key) (eq $path "") -}}
+{{- if kindIs "map" $value -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" $at "values" $value) -}}
+{{- else if eq $key "fullnameOverride" -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" $at "name" $value) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

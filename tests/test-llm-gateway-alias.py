@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -41,12 +42,12 @@ def alias(value):
     return {"apps": {"controller": {"clusterAlias": value}}}
 
 
-def template(config, **values):
+def template(config, release="union", **values):
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
         yaml.safe_dump({**VALUES, **values, "config": config}, file)
         file.flush()
         return subprocess.run(
-            [HELM, "template", "union", ROOT / "charts/dataplane", "-n", "union", "-f", file.name],
+            [HELM, "template", release, ROOT / "charts/dataplane", "-n", "union", "-f", file.name],
             capture_output=True,
             text=True,
         )
@@ -163,6 +164,45 @@ class LLMGatewayAliasTest(unittest.TestCase):
         ]
         self.assertGreater(len(names), 20)
         self.assertEqual([n for n in names if n.startswith("llm-gateway")], ["llm-gateway"])
+
+    def test_no_other_service_may_take_the_alias_prefix(self):
+        def nested(path, name):
+            for key in reversed(path.split(".")):
+                name = {key: name}
+            return name
+
+        def overrides(values, path=""):
+            for key, value in values.items():
+                if isinstance(value, dict):
+                    yield from overrides(value, f"{path}{key}.")
+                elif key == "fullnameOverride":
+                    yield f"{path}{key}"
+
+        chart = ROOT / "charts/dataplane"
+        paths = set(overrides(yaml.safe_load((chart / "values.yaml").read_text())))
+        # A subchart's own override, also where the chart's values don't list it.
+        for dependency in yaml.safe_load((chart / "Chart.yaml").read_text())["dependencies"]:
+            paths.add(f"{dependency.get('alias', dependency['name'])}.fullnameOverride")
+        paths.add("prometheus.server.fullnameOverride")
+        self.assertIn("imageBuilder.buildkit.fullnameOverride", paths)
+        cases = [
+            (path, nested(path, name))
+            for path in sorted(paths)
+            for name in ("llm-gateway", "llm-gateway-arm")
+        ]
+        on = {"operator": alias({"enabled": True})}
+        with ThreadPoolExecutor(6) as pool:
+            for (path, _), result in zip(
+                cases, pool.map(lambda case: template(on, **case[1]), cases)
+            ):
+                with self.subTest(path=path):
+                    self.assertIn(f'{path} is "llm-gateway', result.stderr)
+        self.assertIn("The release name is", template(on, release="llm-gateway").stderr)
+        # The names are free while the alias is off, and other names always are.
+        taken = nested("imageBuilder.buildkit.fullnameOverride", "llm-gateway")
+        self.assertEqual(template({}, **taken).returncode, 0)
+        other = nested("imageBuilder.buildkit.fullnameOverride", "llm-gateways")
+        self.assertEqual(template(on, **other).returncode, 0)
 
     def test_no_app_serving_no_alias(self):
         result = template({"operator": alias({"enabled": True})}, apps={"enabled": False})
