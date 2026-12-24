@@ -2932,15 +2932,16 @@ llm-gateway or starts with llm-gateway-. No other Service of the release has suc
 {{- if or (gt (len $label) 63) (not (regexMatch "^llm-gateway(-[-a-z0-9]*[a-z0-9])?$" $label)) -}}
 {{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be llm-gateway, or llm-gateway- and more lowercase letters, digits and dashes (at most 63 characters, not a dash at the end)" $label) -}}
 {{- end -}}
-{{- include "llmGatewayAlias.checkNames" (dict "path" "The release name" "name" .Release.Name) -}}
+{{- if regexMatch "^llm(-gateway(-.*)?)?$" .Release.Name -}}
+{{- fail (printf "The release name is %q, but the LLM gateway alias is on: subcharts name their Services <release>-<name>, and names that are llm-gateway, or start with llm-gateway-, are for its Service. Use another release name." .Release.Name) -}}
+{{- end -}}
 {{- include "llmGatewayAlias.checkNames" (dict "path" "" "values" .Values) -}}
 {{- $label -}}
 {{- end -}}
 
 {{- /*
-llmGatewayAlias.checkNames fails the render when a name that Services are named after is
-llm-gateway or starts with llm-gateway-: the release name, or a fullnameOverride at any depth of the
-values, also a subchart's.
+llmGatewayAlias.checkNames fails the render when a fullnameOverride, at any depth of the values and
+also a subchart's, is llm-gateway or starts with llm-gateway-.
 */ -}}
 {{- define "llmGatewayAlias.checkNames" -}}
 {{- if and (kindIs "string" .name) (regexMatch "^llm-gateway(-|$)" (toString .name)) -}}

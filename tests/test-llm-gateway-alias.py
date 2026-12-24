@@ -197,7 +197,12 @@ class LLMGatewayAliasTest(unittest.TestCase):
             ):
                 with self.subTest(path=path):
                     self.assertIn(f'{path} is "llm-gateway', result.stderr)
-        self.assertIn("The release name is", template(on, release="llm-gateway").stderr)
+        # A subchart's Service is <release>-<name>: llm with the name gateway is llm-gateway.
+        for release in ("llm", "llm-gateway", "llm-gateway-2"):
+            with self.subTest(release=release):
+                self.assertIn(
+                    f'The release name is "{release}"', template(on, release=release).stderr
+                )
         # The names are free while the alias is off, and other names always are.
         taken = nested("imageBuilder.buildkit.fullnameOverride", "llm-gateway")
         self.assertEqual(template({}, **taken).returncode, 0)
