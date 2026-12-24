@@ -2919,9 +2919,9 @@ true
 {{- end -}}
 
 {{- /*
-llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. The
-name of another Service of this chart is refused, enabled or not: the alias would replace it. The
-alias test checks the list against the Services the chart renders.
+llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. It is
+llm-gateway or starts with llm-gateway-: no other Service of the release has that prefix, so the
+alias never replaces one, whatever names the other values set.
 */ -}}
 {{- define "llmGatewayAlias.hostLabel" -}}
 {{- $label := dig "hostLabel" "" (fromYaml (include "llmGatewayAlias.config" .)) -}}
@@ -2929,13 +2929,8 @@ alias test checks the list against the Services the chart renders.
 {{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel must be a string, not %s." (toJson $label)) -}}
 {{- end -}}
 {{- $label = $label | default "llm-gateway" -}}
-{{- if or (gt (len $label) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $label)) -}}
-{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be a Service name (at most 63 lowercase letters, digits and dashes, the first a letter)" $label) -}}
-{{- end -}}
-{{- $webhook := include "flyte-pod-webhook.name" . | trim -}}
-{{- $taken := list "kourier-internal" "net-kourier-controller" "activator-service" "autoscaler" "autoscaler-hpa" "controller" "webhook" "syncresources" "flytepropeller" (include "flyteconnector.name" . | trim) $webhook (printf "%s-headless" $webhook) (include "imagebuilder.buildkit.workloadName" . | trim) -}}
-{{- if or (has $label $taken) (hasPrefix (include "union-operator.fullname" . | trim) $label) (hasPrefix (include "gateway.fullname" .) $label) -}}
-{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q, the name of another Service of this chart. Use another name." $label) -}}
+{{- if or (gt (len $label) 63) (not (regexMatch "^llm-gateway(-[-a-z0-9]*[a-z0-9])?$" $label)) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be llm-gateway, or llm-gateway- and more lowercase letters, digits and dashes (at most 63 characters, not a dash at the end)" $label) -}}
 {{- end -}}
 {{- $label -}}
 {{- end -}}
