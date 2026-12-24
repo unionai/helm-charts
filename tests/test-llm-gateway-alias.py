@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -134,6 +135,46 @@ class LLMGatewayAliasTest(unittest.TestCase):
             with self.subTest(config=config):
                 self.assertEqual(services(config), want)
 
+    def test_a_null_at_any_level_is_not_set(self):
+        for config in (
+            {"operator": {"apps": None}},
+            {"operator": {"apps": {"controller": None}}},
+            {"operator": alias(None)},
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(services(config), [])
+
+    def test_a_name_that_yaml_reads_as_another_type_stays_a_name(self):
+        for label in ("true", "null", "no"):
+            with self.subTest(label=label):
+                config = {"operator": alias({"enabled": True, "hostLabel": label})}
+                self.assertEqual(services(config), [label])
+
+    def test_the_alias_takes_no_other_service_of_the_chart(self):
+        everything = {
+            "flytepropeller": {"enabled": True},
+            "flyteconnector": {"enabled": True},
+            "clusterresourcesync": {"enabled": True},
+            "gateway": {"publicLoadBalancer": {"enabled": True}},
+        }
+        result = template({"operator": alias({"enabled": True})}, **everything)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        taken = {
+            yaml.safe_load(doc)["metadata"]["name"]
+            for doc in result.stdout.split("\n---\n")
+            if "# Source: dataplane/templates/" in doc and "\nkind: Service\n" in doc
+        } - {"llm-gateway"}
+        self.assertGreater(len(taken), 12)
+        with ThreadPoolExecutor(6) as pool:
+            on = {"enabled": True}
+            renders = pool.map(
+                lambda name: (name, template({"operator": alias({**on, "hostLabel": name})})),
+                sorted(taken),
+            )
+            for name, result in renders:
+                with self.subTest(name=name):
+                    self.assertIn("the name of another Service", result.stderr)
+
     def test_no_app_serving_no_alias(self):
         result = template({"operator": alias({"enabled": True})}, apps={"enabled": False})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -147,7 +188,7 @@ class LLMGatewayAliasTest(unittest.TestCase):
             (
                 {"operator": alias({**on, "hostLabel": "kourier-internal"})},
                 {},
-                "the name of a gateway Service",
+                "the name of another Service",
             ),
             ({"operator": alias({**on, "hostLabel": False})}, {}, "must be a string"),
             ({"operator": alias({**on, "hostLabel": 0})}, {}, "must be a string"),

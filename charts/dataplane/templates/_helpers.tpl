@@ -2870,17 +2870,24 @@ setting and the operator's ReplicaSet/Deployment informer rules.
 llmGatewayAlias.config is the operator's apps.controller.clusterAlias as YAML: from
 config.configOverrides.operator, with config.operator winning per key: the operator merges its
 config files by name, config-overrides.yaml before config.yaml. Both are read after templating, as
-the operator ConfigMap renders them. A null reads as not set. It copies key by key because merge
-takes a false for not set.
+the operator ConfigMap renders them. A null reads as not set, at every level. It copies key by key
+because merge takes a false for not set.
 */ -}}
 {{- define "llmGatewayAlias.config" -}}
 {{- $alias := dict -}}
 {{- $overrides := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
 {{- $apps := fromYaml (tpl (toYaml (.Values.config.operator.apps | default dict)) .) -}}
 {{- range $operator := list (get $overrides "operator") (dict "apps" $apps) -}}
-{{- $set := dig "apps" "controller" "clusterAlias" dict ($operator | default dict) -}}
-{{- if not (or (kindIs "invalid" $set) (kindIs "map" $set)) -}}
-{{- fail (printf "config.operator.apps.controller.clusterAlias must be a map such as {enabled: true}, not %s." (toJson $set)) -}}
+{{- $set := $operator | default dict -}}
+{{- $path := "config.operator" -}}
+{{- range $key := list "apps" "controller" "clusterAlias" -}}
+{{- $set = index $set $key -}}
+{{- $path = printf "%s.%s" $path $key -}}
+{{- if kindIs "invalid" $set -}}
+{{- $set = dict -}}
+{{- else if not (kindIs "map" $set) -}}
+{{- fail (printf "%s must be a map, not %s." $path (toJson $set)) -}}
+{{- end -}}
 {{- end -}}
 {{- range $key, $value := $set -}}
 {{- if not (kindIs "invalid" $value) -}}
@@ -2912,8 +2919,9 @@ true
 {{- end -}}
 
 {{- /*
-llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. A
-gateway Service's name is refused: the alias would replace it, and every app loses its route.
+llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. The
+name of another Service of this chart is refused, enabled or not: the alias would replace it. The
+alias test checks the list against the Services the chart renders.
 */ -}}
 {{- define "llmGatewayAlias.hostLabel" -}}
 {{- $label := dig "hostLabel" "" (fromYaml (include "llmGatewayAlias.config" .)) -}}
@@ -2924,9 +2932,10 @@ gateway Service's name is refused: the alias would replace it, and every app los
 {{- if or (gt (len $label) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $label)) -}}
 {{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be a Service name (at most 63 lowercase letters, digits and dashes, the first a letter)" $label) -}}
 {{- end -}}
-{{- $gateway := include "gateway.fullname" . -}}
-{{- if has $label (list "kourier-internal" $gateway (printf "%s-public" $gateway)) -}}
-{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q, the name of a gateway Service. Use another name." $label) -}}
+{{- $webhook := include "flyte-pod-webhook.name" . | trim -}}
+{{- $taken := list "kourier-internal" "net-kourier-controller" "activator-service" "autoscaler" "autoscaler-hpa" "controller" "webhook" "syncresources" "flytepropeller" (include "flyteconnector.name" . | trim) $webhook (printf "%s-headless" $webhook) (include "imagebuilder.buildkit.workloadName" . | trim) -}}
+{{- if or (has $label $taken) (hasPrefix (include "union-operator.fullname" . | trim) $label) (hasPrefix (include "gateway.fullname" .) $label) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q, the name of another Service of this chart. Use another name." $label) -}}
 {{- end -}}
 {{- $label -}}
 {{- end -}}
