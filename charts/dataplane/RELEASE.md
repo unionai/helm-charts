@@ -1,5 +1,26 @@
 # dataplane — Release Notes
 
+## 2026.12.6
+
+`version` moves `2026.12.5` → `2026.12.6` and `appVersion` moves `2026.12.4` →
+`2026.12.5`, picking up the new images. Released together with the `controlplane`
+chart 2026.12.5, whose images it matches.
+
+### Workload identity covers multi-pod plugins ([cloud#21580](https://github.com/unionai/cloud/pull/21580))
+
+Applies only where `workloadIdentity.enabled` is `true` (off by default) and the
+control plane verifies the cluster's tokens. Ray, Dask, PyTorch, MPI, TensorFlow,
+clustered-task and shared-cluster Ray (fastray) pods built by flyte-sdk 2.15.0 or
+later now authenticate with their projected service-account token alone and no longer
+get `EAGER_API_KEY`. Spark pods do the same when the SparkApplication CRD takes pod
+templates (spark-operator 2.x); otherwise they keep the key.
+
+**Action required if you set `leaseworker.config.workloadIdentity.plugins` or
+`multiPodPlugins`.** `plugins` is now a map instead of a list: `plugins.singlePod`
+(was `plugins`), `plugins.multiPod` (was `multiPodPlugins`) and the new
+`plugins.excluded`, which keeps the named plugins on the key. The chart sets none of
+these, so default installs need no change.
+
 ## 2026.12.5
 
 `version` moves `2026.12.4` → `2026.12.5`. `appVersion` stays `2026.12.4`, so the
