@@ -208,9 +208,21 @@ jobs:
           client-id: ${{ vars.HELM_CHARTS_CI_AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.HELM_CHARTS_CI_AZURE_TENANT_ID }}
           subscription-id: ${{ vars.HELM_CHARTS_CI_AZURE_SUB_ID }}
+      - uses: azure/use-kubelogin@v1
+        if: matrix.cloud == 'azure'
+        with:
+          kubelogin-version: 'v0.2.23'
       - name: Kubeconfig (AKS)
         if: matrix.cloud == 'azure'
-        run: az aks get-credentials --admin --overwrite-existing -g "${{ steps.cluster.outputs.resource_group }}" -n "${{ steps.cluster.outputs.name }}"
+        # Local accounts are off on this cluster, so there is no --admin kubeconfig:
+        # sign in through Entra with the `az login` session above.
+        run: |
+          set -euo pipefail
+          az aks get-credentials --overwrite-existing -g "${{ steps.cluster.outputs.resource_group }}" -n "${{ steps.cluster.outputs.name }}"
+          kubelogin convert-kubeconfig -l azurecli
+          # The OIDC assertion behind `az login` expires within minutes. Get the cluster
+          # token now, so az caches it for the rest of the job.
+          kubectl auth can-i '*' '*' --all-namespaces
 
       # ── k3d: bootstrap an ephemeral cluster instead of using a standing kubeconfig ──
       - name: Auth (AWS ci_deployer, for k3d creds)
