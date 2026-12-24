@@ -18,10 +18,15 @@ VALUES = {
 }
 
 
-RIGHTS = {
-    ("union-operator-comp-ns-write", "union-system", "union", ("configmaps",), ("get", "update")),
-    ("union-leaseworker-comp-ns-read", "union-system", "union", ("configmaps",), ("get",)),
-}
+def rule(*verbs):
+    return {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["union-llm-gateway"], "verbs": list(verbs)}
+
+
+# (role, service account, namespace) and the rule it gets.
+RIGHTS = [
+    ("union-leaseworker-comp-ns-read", "union-system", "union", rule("get")),
+    ("union-operator-comp-ns-write", "union-system", "union", rule("get", "update")),
+]
 
 
 def alias(value):
@@ -60,22 +65,22 @@ def services(config):
         for d in docs
         if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "union-llm-gateway"
     ]
-    rules = {
-        (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): (r["resources"], r["verbs"])
+    rules = [
+        (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"], r)
         for d in docs
         if d["kind"] in ("Role", "ClusterRole")
         for r in d["rules"] or []
         if "union-llm-gateway" in r.get("resourceNames", [])
-    }
-    rights = {
-        (name, s["name"], namespace, tuple(resources), tuple(verbs))
-        for (kind, namespace, name), (resources, verbs) in rules.items()
+    ]
+    rights = [
+        (name, s["name"], namespace, r)
+        for kind, namespace, name, r in rules
         for d in docs
         if d["kind"] == f"{kind}Binding" and d["roleRef"]["name"] == name and d["metadata"].get("namespace") == namespace
         for s in d["subjects"]
-    }
+    ]
     assert maps == [("union", False)] * len(names), maps
-    assert rights == (RIGHTS if names else set()), rights
+    assert sorted(rights, key=str) == (RIGHTS if names else []), rights
     return names
 
 
@@ -111,6 +116,10 @@ class LLMGatewayAliasTest(unittest.TestCase):
             ({"operator": alias(on)}, {"gateway": {"enabled": False}}, "needs gateway.enabled"),
             ({"operator": alias({**on, "hostLabel": "AI.gateway"})}, {}, "must be a Service name"),
             ({"operator": alias({**on, "hostLabel": "kourier-internal"})}, {}, "the name of a gateway Service"),
+            ({"operator": alias({**on, "hostLabel": False})}, {}, "must be a string"),
+            ({"operator": alias({**on, "hostLabel": 0})}, {}, "must be a string"),
+            ({"operator": alias([])}, {}, "must be a map"),
+            ({"configOverrides": {"operator": alias([])}}, {}, "must be a map"),
         ):
             with self.subTest(config=config, values=values):
                 result = template(config, **values)

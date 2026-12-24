@@ -475,8 +475,10 @@ string is templated and read as the operator reads a boolean.
 {{/*
 "true" when either config.operator.disableClusterPermissions or
 config.configOverrides.operator.disableClusterPermissions (read after templating) is
-true. The GPU guards use it instead of operator.clusterPermissionsDisabled, whose
-precedence lets a false explicit value hide a true override the operator still reads.
+true. The operator merges config-overrides.yaml before config.yaml, so there a quoted
+"false" in config.operator hides a true override (an unquoted one is not rendered). The
+GPU guards use this helper instead of operator.clusterPermissionsDisabled, so that they
+refuse in that case too.
 An empty or null operator override reads as no override, as in that helper.
 */}}
 {{- define "gpu.clusterPermissionsDisabled" -}}
@@ -2876,7 +2878,11 @@ takes a false for not set.
 {{- $overrides := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
 {{- $apps := fromYaml (tpl (toYaml (.Values.config.operator.apps | default dict)) .) -}}
 {{- range $operator := list (get $overrides "operator") (dict "apps" $apps) -}}
-{{- range $key, $value := dig "apps" "controller" "clusterAlias" dict ($operator | default dict) -}}
+{{- $set := dig "apps" "controller" "clusterAlias" dict ($operator | default dict) -}}
+{{- if not (or (kindIs "invalid" $set) (kindIs "map" $set)) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias must be a map such as {enabled: true}, not %s." (toJson $set)) -}}
+{{- end -}}
+{{- range $key, $value := $set -}}
 {{- if not (kindIs "invalid" $value) -}}
 {{- $_ := set $alias $key $value -}}
 {{- end -}}
@@ -2910,7 +2916,11 @@ llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAli
 gateway Service's name is refused: the alias would replace it, and every app loses its route.
 */ -}}
 {{- define "llmGatewayAlias.hostLabel" -}}
-{{- $label := get (fromYaml (include "llmGatewayAlias.config" .)) "hostLabel" | default "llm-gateway" | toString -}}
+{{- $label := dig "hostLabel" "" (fromYaml (include "llmGatewayAlias.config" .)) -}}
+{{- if not (kindIs "string" $label) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel must be a string, not %s." (toJson $label)) -}}
+{{- end -}}
+{{- $label = $label | default "llm-gateway" -}}
 {{- if or (gt (len $label) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $label)) -}}
 {{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be a Service name (at most 63 lowercase letters, digits and dashes, the first a letter)" $label) -}}
 {{- end -}}
