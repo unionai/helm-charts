@@ -13,13 +13,21 @@ ROOT = Path(__file__).resolve().parents[1]
 HELM = os.environ.get("HELM_BIN", "helm")
 VALUES = {
     "orgName": "test-org",
-    "global": {"UNION_CONTROL_PLANE_HOST": "test-controlplane-host", "AUTH_CLIENT_ID": "test-client-id"},
+    "global": {
+        "UNION_CONTROL_PLANE_HOST": "test-controlplane-host",
+        "AUTH_CLIENT_ID": "test-client-id",
+    },
     "secrets": {"admin": {"create": False}},
 }
 
 
 def rule(*verbs):
-    return {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["union-llm-gateway"], "verbs": list(verbs)}
+    return {
+        "apiGroups": [""],
+        "resources": ["configmaps"],
+        "resourceNames": ["union-llm-gateway"],
+        "verbs": list(verbs),
+    }
 
 
 # (role, service account, namespace) and the rule it gets.
@@ -76,7 +84,9 @@ def services(config):
         (name, s["name"], namespace, r)
         for kind, namespace, name, r in rules
         for d in docs
-        if d["kind"] == f"{kind}Binding" and d["roleRef"]["name"] == name and d["metadata"].get("namespace") == namespace
+        if d["kind"] == f"{kind}Binding"
+        and d["roleRef"]["name"] == name
+        and d["metadata"].get("namespace") == namespace
         for s in d["subjects"]
     ]
     assert maps == [("union", False)] * len(names), maps
@@ -93,14 +103,33 @@ class LLMGatewayAliasTest(unittest.TestCase):
             ({"configOverrides": {"operator": alias(on)}}, ["llm-gateway"]),
             # config.operator wins per key, also with a false.
             ({"operator": alias(off), "configOverrides": {"operator": alias(on)}}, []),
-            ({"operator": alias({"hostLabel": "ai"}), "configOverrides": {"operator": alias(on)}}, ["ai"]),
+            (
+                {
+                    "operator": alias({"hostLabel": "ai"}),
+                    "configOverrides": {"operator": alias(on)},
+                },
+                ["ai"],
+            ),
             # A null override is no override.
             ({"operator": alias(on), "configOverrides": {"operator": None}}, ["llm-gateway"]),
-            ({"operator": alias(on), "configOverrides": {"operator": alias(None)}}, ["llm-gateway"]),
-            ({"operator": alias({"enabled": None}), "configOverrides": {"operator": alias(on)}}, ["llm-gateway"]),
+            (
+                {"operator": alias(on), "configOverrides": {"operator": alias(None)}},
+                ["llm-gateway"],
+            ),
+            (
+                {"operator": alias({"enabled": None}), "configOverrides": {"operator": alias(on)}},
+                ["llm-gateway"],
+            ),
             # Read after templating, as the operator reads it.
             ({"operator": alias({**on, "hostLabel": "{{ .Values.orgName }}-ai"})}, ["test-org-ai"]),
-            ({"configOverrides": {"operator": alias({**on, "hostLabel": "{{ .Values.orgName }}-ai"})}}, ["test-org-ai"]),
+            (
+                {
+                    "configOverrides": {
+                        "operator": alias({**on, "hostLabel": "{{ .Values.orgName }}-ai"})
+                    }
+                },
+                ["test-org-ai"],
+            ),
         ):
             with self.subTest(config=config):
                 self.assertEqual(services(config), want)
@@ -115,7 +144,11 @@ class LLMGatewayAliasTest(unittest.TestCase):
         for config, values, message in (
             ({"operator": alias(on)}, {"gateway": {"enabled": False}}, "needs gateway.enabled"),
             ({"operator": alias({**on, "hostLabel": "AI.gateway"})}, {}, "must be a Service name"),
-            ({"operator": alias({**on, "hostLabel": "kourier-internal"})}, {}, "the name of a gateway Service"),
+            (
+                {"operator": alias({**on, "hostLabel": "kourier-internal"})},
+                {},
+                "the name of a gateway Service",
+            ),
             ({"operator": alias({**on, "hostLabel": False})}, {}, "must be a string"),
             ({"operator": alias({**on, "hostLabel": 0})}, {}, "must be a string"),
             ({"operator": alias([])}, {}, "must be a map"),
