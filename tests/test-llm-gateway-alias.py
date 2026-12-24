@@ -31,10 +31,27 @@ def rule(*verbs):
     }
 
 
+def lease_rule(*verbs, **names):
+    return {
+        "apiGroups": ["coordination.k8s.io"],
+        "resources": ["leases"],
+        **names,
+        "verbs": list(verbs),
+    }
+
+
 # (role, service account, namespace) and the rule it gets.
 RIGHTS = [
     ("union-leaseworker-comp-ns-read", "union-system", "union", rule("get")),
     ("union-operator-comp-ns-write", "union-system", "union", rule("get", "update")),
+    # The operator's leader election. RBAC cannot limit create to a name.
+    ("union-operator-comp-ns-write", "union-system", "union", lease_rule("create")),
+    (
+        "union-operator-comp-ns-write",
+        "union-system",
+        "union",
+        lease_rule("get", "update", resourceNames=["union-llm-gateway-alias"]),
+    ),
 ]
 
 
@@ -80,6 +97,10 @@ def services(config):
         if d["kind"] in ("Role", "ClusterRole")
         for r in d["rules"] or []
         if "union-llm-gateway" in r.get("resourceNames", [])
+        or (
+            d["metadata"]["name"].startswith("union-operator-")
+            and "leases" in r.get("resources", [])
+        )
     ]
     rights = [
         (name, s["name"], namespace, r)
@@ -91,7 +112,7 @@ def services(config):
         for s in d["subjects"]
     ]
     assert maps == [("union", False)] * len(names), maps
-    assert sorted(rights, key=str) == (RIGHTS if names else []), rights
+    assert sorted(rights, key=str) == (sorted(RIGHTS, key=str) if names else []), rights
     return names
 
 
