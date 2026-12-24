@@ -70,9 +70,9 @@ jobs:
           ./scripts/generate-release-notes.sh --publish
 
       # Add a newly published stable dataplane version to Fleet: start cloud's
-      # fleet-chart-staging-release pipeline, which publishes it to Fleet's OCI
-      # registry and, once approved, registers it in each staging region serving
-      # stored templates. Canary and production are started by hand for now.
+      # fleet-chart-rollout pipeline, which publishes it to Fleet's OCI registry
+      # and registers it in staging, then canary, then production, each in every
+      # region serving stored templates and each once the one before is done.
       # This workflow runs on every Chart.yaml change, so it triggers only when
       # this push changed the dataplane version. That is decided from the push
       # itself (before/after commits), not from the tags this run created, so
@@ -102,5 +102,5 @@ jobs:
           git fetch -q --tags
           git rev-parse -q --verify "refs/tags/${tag}" >/dev/null ||
             { echo "${tag} was not released by chart-releaser; nothing to register" >&2; exit 1; }
-          .github/scripts/trigger-buildkite-build.sh fleet-chart-staging-release \
+          .github/scripts/trigger-buildkite-build.sh fleet-chart-rollout \
             CHART_NAME=dataplane CHART_VERSION="${ver}"
