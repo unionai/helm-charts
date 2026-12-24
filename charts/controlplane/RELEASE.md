@@ -1,8 +1,9 @@
 # controlplane — Release Notes
 
-## Unreleased
+## 2026.12.5
 
-<!-- Rename this heading to the version that first ships unionai/cloud a287e0a469 (cloud#19409), and replace "the next release after 2026.12.4" in docs/authz-action-ids.md with that version. -->
+`version` and `appVersion` move `2026.12.4` → `2026.12.5`, picking up the new
+images. Lockstep release with the `dataplane` chart.
 
 ### Breaking for external authorizers: operations move to granular actions ([cloud#19409](https://github.com/unionai/cloud/pull/19409))
 
@@ -23,6 +24,14 @@ Before upgrading, regenerate your authorizer's stubs and grant every role, the s
 With `authorizer.type: "Union"`, built-in roles keep their access, with two exceptions: Viewer and Serverless Viewer can no longer create or delete API keys through `APIKeyService`, and Cluster Manager can now read clusters. Custom roles may need the same additions.
 
 **External authorizers:** action IDs requested above 17: 18 to 36, 38 to 42. New: 24, 26, 29, 30, 32 to 35, 38. 27, 28, 31 and 36, which only webhook and integration calls requested in 2026.12.4, now cover every trigger and settings call. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
+Notable image changes (unionai/cloud `release/2026.12.4..release/2026.12.5`, `eff79f7c7c`):
+
+- **Authorization:** secrets, apps, triggers, settings and API keys check their own actions ([cloud#19409](https://github.com/unionai/cloud/pull/19409)), see above.
+- **Sign-in:** a failed sign-in returns a fixed 401 message, and redirects to another origin are refused ([cloud#21633](https://github.com/unionai/cloud/pull/21633)).
+- **Console:** persistent navigation and shared search ([cloud#21377](https://github.com/unionai/cloud/pull/21377)), Images under Infrastructure ([cloud#21684](https://github.com/unionai/cloud/pull/21684)), and stable project lists and metrics intervals ([cloud#21642](https://github.com/unionai/cloud/pull/21642)).
+- **Image builds:** build-step traces are grouped by attempt ([cloud#21464](https://github.com/unionai/cloud/pull/21464)).
+- **Dependencies:** 136 JavaScript dependency alerts fixed ([cloud#20832](https://github.com/unionai/cloud/pull/20832)).
 
 ## 2026.12.4
 

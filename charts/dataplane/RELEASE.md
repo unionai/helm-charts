@@ -1,6 +1,24 @@
 # dataplane — Release Notes
 
-## Unreleased
+## 2026.12.5
+
+`version` and `appVersion` move `2026.12.4` → `2026.12.5`, picking up the new
+images. Lockstep release with the `controlplane` chart.
+
+### Workload identity covers multi-pod plugins ([cloud#21580](https://github.com/unionai/cloud/pull/21580))
+
+Applies only where `workloadIdentity.enabled` is `true` (off by default) and the
+control plane verifies the cluster's tokens. Ray, Dask, PyTorch, MPI, TensorFlow,
+clustered-task and shared-cluster Ray (fastray) pods built by flyte-sdk 2.15.0 or
+later now authenticate with their projected service-account token alone and no longer
+get `EAGER_API_KEY`. Spark pods do the same when the SparkApplication CRD takes pod
+templates (spark-operator 2.x); otherwise they keep the key.
+
+**Action required if you set `leaseworker.config.workloadIdentity.plugins` or
+`multiPodPlugins`.** `plugins` is now a map instead of a list: `plugins.singlePod`
+(was `plugins`), `plugins.multiPod` (was `multiPodPlugins`) and the new
+`plugins.excluded`, which keeps the named plugins on the key. The chart sets none of
+these, so default installs need no change.
 
 ### DCGM exporter: driver and CUDA version labels, GKE settings
 
@@ -142,6 +160,13 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 - GPU quarantine (`config.gpuQuarantine.enabled`) still fails to render with
   `singleNamespace`. With `singleNamespace: false`, the watcher keeps its one
   ClusterRole and nothing changes.
+
+Notable image changes (unionai/cloud `release/2026.12.4..release/2026.12.5`, `eff79f7c7c`):
+
+- **Workload identity:** see above.
+- **GPUs:** GPU timelines show MIG slices and sharing ([cloud#20681](https://github.com/unionai/cloud/pull/20681)), and the GPU fault history shows recovery windows ([cloud#18753](https://github.com/unionai/cloud/pull/18753)). The GPU fault watcher can turn off node events for `singleNamespace` installs ([cloud#21288](https://github.com/unionai/cloud/pull/21288)).
+- **GKE:** the operator can report GKE node pools as node groups, off by default ([cloud#21312](https://github.com/unionai/cloud/pull/21312)).
+- **Authorization, console:** see the `controlplane` notes.
 
 ## 2026.12.4
 
