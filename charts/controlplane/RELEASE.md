@@ -3,7 +3,7 @@
 ## 2026.12.5
 
 `version` and `appVersion` move `2026.12.4` → `2026.12.5`, picking up the new
-images. Lockstep release with the `dataplane` chart.
+images. Released together with the `dataplane` chart 2026.12.6.
 
 ### Breaking for external authorizers: operations move to granular actions ([cloud#19409](https://github.com/unionai/cloud/pull/19409))
 

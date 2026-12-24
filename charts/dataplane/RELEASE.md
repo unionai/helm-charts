@@ -1,9 +1,10 @@
 # dataplane — Release Notes
 
-## 2026.12.5
+## 2026.12.6
 
-`version` and `appVersion` move `2026.12.4` → `2026.12.5`, picking up the new
-images. Lockstep release with the `controlplane` chart.
+`version` moves `2026.12.5` → `2026.12.6` and `appVersion` moves `2026.12.4` →
+`2026.12.5`, picking up the new images. Released together with the `controlplane`
+chart 2026.12.5, whose images it matches.
 
 ### Workload identity covers multi-pod plugins ([cloud#21580](https://github.com/unionai/cloud/pull/21580))
 
@@ -20,7 +21,13 @@ templates (spark-operator 2.x); otherwise they keep the key.
 `plugins.excluded`, which keeps the named plugins on the key. The chart sets none of
 these, so default installs need no change.
 
-### DCGM exporter: driver and CUDA version labels, GKE settings
+## 2026.12.5
+
+`version` moves `2026.12.4` → `2026.12.5`. `appVersion` stays `2026.12.4`, so the
+images do not change. Chart-only release of the dataplane chart. The other charts
+stay at `2026.12.4`.
+
+### DCGM exporter: driver and CUDA version labels, GKE settings ([#732](https://github.com/unionai/helm-charts/pull/732))
 
 - `dcgm-exporter.customMetrics` adds `DCGM_FI_DRIVER_VERSION` and
   `DCGM_FI_CUDA_DRIVER_VERSION` as labels. Every series from the exporter now
@@ -50,7 +57,7 @@ these, so default installs need no change.
   quota never binds.
 - `values.schema.json` declares `dcgm-exporter.securityContext.privileged`.
 
-### Proxy node and pod reads for the GPUs tab
+### Proxy node and pod reads for the GPUs tab ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 - An upgrade gives the proxy `list` and `watch` on nodes across the cluster, and with
   `singleNamespace` also on pods, in the ClusterRole `<namespace>-proxy-cluster-read`,
@@ -70,7 +77,7 @@ these, so default installs need no change.
 - To leave it out, set `proxy.gpuNodes.enabled: false`. The GPUs tab then has no node
   data unless the proxy's account has these reads from another role.
 
-### Union node agent (opt-in)
+### Union node agent (opt-in) ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 - `unionNodeAgent.enabled: true` deploys `union-node-agent`, one DaemonSet that runs
   `nodeagent run` from the union operator image (2026.10.0 or later). It runs the
@@ -108,7 +115,7 @@ these, so default installs need no change.
   cluster-wide grant. With `singleNamespace` it has no event grant in `default`, and
   the event is only logged.
 
-### GPU fault detection and quarantine (opt-in)
+### GPU fault detection and quarantine (opt-in) ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 All of these are off by default. See "GPU fault handling" in the chart README.
 
@@ -139,7 +146,7 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 - Turn on the watcher and quarantine in one release per cluster only, in the same
   release (README, "GPU fault handling").
 
-### GPU fault watcher with singleNamespace
+### GPU fault watcher with singleNamespace ([#733](https://github.com/unionai/helm-charts/pull/733))
 
 - The watcher renders with `singleNamespace` (the default). In that mode the agent
   gets `get` on nodes and `list` and `watch` on pods (ClusterRole
@@ -160,13 +167,6 @@ All of these are off by default. See "GPU fault handling" in the chart README.
 - GPU quarantine (`config.gpuQuarantine.enabled`) still fails to render with
   `singleNamespace`. With `singleNamespace: false`, the watcher keeps its one
   ClusterRole and nothing changes.
-
-Notable image changes (unionai/cloud `release/2026.12.4..release/2026.12.5`, `eff79f7c7c`):
-
-- **Workload identity:** see above.
-- **GPUs:** GPU timelines show MIG slices and sharing ([cloud#20681](https://github.com/unionai/cloud/pull/20681)), and the GPU fault history shows recovery windows ([cloud#18753](https://github.com/unionai/cloud/pull/18753)). The GPU fault watcher can turn off node events for `singleNamespace` installs ([cloud#21288](https://github.com/unionai/cloud/pull/21288)).
-- **GKE:** the operator can report GKE node pools as node groups, off by default ([cloud#21312](https://github.com/unionai/cloud/pull/21312)).
-- **Authorization, console:** see the `controlplane` notes.
 
 ## 2026.12.4
 

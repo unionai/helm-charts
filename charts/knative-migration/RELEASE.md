@@ -4,7 +4,7 @@
 
 ## 2026.12.5
 
-Lockstep chart-only release with the `controlplane` / `dataplane` charts.
+Lockstep chart-only release with the `controlplane` chart and `dataplane` 2026.12.6.
 `appVersion` stays `0.1.0`; no migration-tool or template changes, no functional changes.
 
 ## 2026.12.4
