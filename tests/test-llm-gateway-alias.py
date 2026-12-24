@@ -18,25 +18,35 @@ VALUES = {
 }
 
 
+RIGHTS = {
+    ("union-operator-comp-ns-write", "union-system", "union", ("configmaps",), ("get", "update")),
+    ("union-leaseworker-comp-ns-read", "union-system", "union", ("configmaps",), ("get",)),
+}
+
+
 def alias(value):
     return {"apps": {"controller": {"clusterAlias": value}}}
 
 
-def render(config):
-    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as values:
-        yaml.safe_dump({**VALUES, "config": config}, values)
-        values.flush()
-        result = subprocess.run(
-            [HELM, "template", "union", ROOT / "charts/dataplane", "-n", "union", "-f", values.name],
+def template(config, **values):
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
+        yaml.safe_dump({**VALUES, **values, "config": config}, file)
+        file.flush()
+        return subprocess.run(
+            [HELM, "template", "union", ROOT / "charts/dataplane", "-n", "union", "-f", file.name],
             capture_output=True,
             text=True,
         )
+
+
+def render(config):
+    result = template(config)
     assert result.returncode == 0, result.stderr
     return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
 
 
 def services(config):
-    """The alias Service names; the ConfigMap and the rights on it come and go with them."""
+    """The alias Service names. The ConfigMap and the exact rights on it come and go with them."""
     docs = render(config)
     names = [
         d["metadata"]["name"]
@@ -45,15 +55,27 @@ def services(config):
         and [p["targetPort"] for p in d["spec"]["ports"]] == [8081]
         and d["metadata"]["name"] != "kourier-internal"
     ]
-    maps = [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "union-llm-gateway"]
-    rights = [
-        d["metadata"]["name"]
+    maps = [
+        (d["metadata"].get("namespace"), "data" in d)
         for d in docs
-        if d["kind"] == "Role"
-        for r in d["rules"] or []
-        if r.get("resourceNames") == ["union-llm-gateway"]
+        if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "union-llm-gateway"
     ]
-    assert len(maps) == len(names) and len(rights) == 2 * len(names), (names, maps, rights)
+    rules = {
+        (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): (r["resources"], r["verbs"])
+        for d in docs
+        if d["kind"] in ("Role", "ClusterRole")
+        for r in d["rules"] or []
+        if "union-llm-gateway" in r.get("resourceNames", [])
+    }
+    rights = {
+        (name, s["name"], namespace, tuple(resources), tuple(verbs))
+        for (kind, namespace, name), (resources, verbs) in rules.items()
+        for d in docs
+        if d["kind"] == f"{kind}Binding" and d["roleRef"]["name"] == name and d["metadata"].get("namespace") == namespace
+        for s in d["subjects"]
+    }
+    assert maps == [("union", False)] * len(names), maps
+    assert rights == (RIGHTS if names else set()), rights
     return names
 
 
@@ -70,9 +92,30 @@ class LLMGatewayAliasTest(unittest.TestCase):
             # A null override is no override.
             ({"operator": alias(on), "configOverrides": {"operator": None}}, ["llm-gateway"]),
             ({"operator": alias(on), "configOverrides": {"operator": alias(None)}}, ["llm-gateway"]),
+            ({"operator": alias({"enabled": None}), "configOverrides": {"operator": alias(on)}}, ["llm-gateway"]),
+            # Read after templating, as the operator reads it.
+            ({"operator": alias({**on, "hostLabel": "{{ .Values.orgName }}-ai"})}, ["test-org-ai"]),
+            ({"configOverrides": {"operator": alias({**on, "hostLabel": "{{ .Values.orgName }}-ai"})}}, ["test-org-ai"]),
         ):
             with self.subTest(config=config):
                 self.assertEqual(services(config), want)
+
+    def test_no_app_serving_no_alias(self):
+        result = template({"operator": alias({"enabled": True})}, apps={"enabled": False})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("union-llm-gateway", result.stdout)
+
+    def test_a_config_that_cannot_work_fails_the_render(self):
+        on = {"enabled": True}
+        for config, values, message in (
+            ({"operator": alias(on)}, {"gateway": {"enabled": False}}, "needs gateway.enabled"),
+            ({"operator": alias({**on, "hostLabel": "AI.gateway"})}, {}, "must be a Service name"),
+            ({"operator": alias({**on, "hostLabel": "kourier-internal"})}, {}, "the name of a gateway Service"),
+        ):
+            with self.subTest(config=config, values=values):
+                result = template(config, **values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
 
 if __name__ == "__main__":

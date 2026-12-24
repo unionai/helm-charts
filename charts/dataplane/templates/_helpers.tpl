@@ -2866,15 +2866,20 @@ setting and the operator's ReplicaSet/Deployment informer rules.
 
 {{- /*
 llmGatewayAlias.config is the operator's apps.controller.clusterAlias as YAML: from
-config.configOverrides.operator, with config.operator winning per key (as for the PDB switch). A
-null operator override reads as no override. It copies key by key because merge takes a false for
-not set.
+config.configOverrides.operator, with config.operator winning per key: the operator merges its
+config files by name, config-overrides.yaml before config.yaml. Both are read after templating, as
+the operator ConfigMap renders them. A null reads as not set. It copies key by key because merge
+takes a false for not set.
 */ -}}
 {{- define "llmGatewayAlias.config" -}}
 {{- $alias := dict -}}
-{{- range $operator := list (get (.Values.config.configOverrides | default dict) "operator") .Values.config.operator -}}
+{{- $overrides := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
+{{- $apps := fromYaml (tpl (toYaml (.Values.config.operator.apps | default dict)) .) -}}
+{{- range $operator := list (get $overrides "operator") (dict "apps" $apps) -}}
 {{- range $key, $value := dig "apps" "controller" "clusterAlias" dict ($operator | default dict) -}}
+{{- if not (kindIs "invalid" $value) -}}
 {{- $_ := set $alias $key $value -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- toYaml $alias -}}
@@ -2901,8 +2906,17 @@ true
 {{- end -}}
 
 {{- /*
-llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel.
+llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. A
+gateway Service's name is refused: the alias would replace it, and every app loses its route.
 */ -}}
 {{- define "llmGatewayAlias.hostLabel" -}}
-{{- get (fromYaml (include "llmGatewayAlias.config" .)) "hostLabel" | default "llm-gateway" -}}
+{{- $label := get (fromYaml (include "llmGatewayAlias.config" .)) "hostLabel" | default "llm-gateway" | toString -}}
+{{- if or (gt (len $label) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $label)) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be a Service name (at most 63 lowercase letters, digits and dashes, the first a letter)" $label) -}}
+{{- end -}}
+{{- $gateway := include "gateway.fullname" . -}}
+{{- if has $label (list "kourier-internal" $gateway (printf "%s-public" $gateway)) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q, the name of a gateway Service. Use another name." $label) -}}
+{{- end -}}
+{{- $label -}}
 {{- end -}}
