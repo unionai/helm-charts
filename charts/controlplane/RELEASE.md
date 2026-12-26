@@ -23,6 +23,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_actions_run_parent_created
 Check that the index is valid (`pg_index.indisvalid`) before upgrading. If it is not,
 drop it and build it again.
 
+**External authorizers:** action IDs requested above 17: 18 to 36, 38 to 42, unchanged since 2026.12.5. See [authorization action IDs](https://github.com/unionai/helm-charts/blob/main/charts/controlplane/docs/authz-action-ids.md).
+
 Other notable image changes (unionai/cloud `release/2026.12.5..release/2026.12.6`, `175411393b`):
 
 - **Image lookups:** when a data plane can no longer refresh its Google registry credentials, the lookup returns `FailedPrecondition` instead of `Internal` ([cloud#21792](https://github.com/unionai/cloud/pull/21792)). The `dataplane` chart 2026.12.7 fixes the cause.
