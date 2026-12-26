@@ -1,5 +1,33 @@
 # controlplane — Release Notes
 
+## 2026.12.6
+
+`version` and `appVersion` move `2026.12.5` → `2026.12.6`, picking up the new
+images. Released together with the `dataplane` chart 2026.12.7. No template or values
+changes.
+
+### New index on the executions `actions` table ([cloud#21743](https://github.com/unionai/cloud/pull/21743))
+
+**Check the size of the `actions` table before upgrading.** The executions database
+migration adds `idx_actions_run_parent_created`, which speeds up listing a run's
+actions by parent. The migration runs in the service's init container, so on a large
+table the upgrade waits for the index to build. To avoid that, build it by hand
+first; the migration then does nothing:
+
+```sql
+SET statement_timeout = 0;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_actions_run_parent_created
+    ON actions (org, project, domain, run_name, parent_name, created_at);
+```
+
+Check that the index is valid (`pg_index.indisvalid`) before upgrading. If it is not,
+drop it and build it again.
+
+Other notable image changes (unionai/cloud `release/2026.12.5..release/2026.12.6`, `175411393b`):
+
+- **Image lookups:** when a data plane can no longer refresh its Google registry credentials, the lookup returns `FailedPrecondition` instead of `Internal` ([cloud#21792](https://github.com/unionai/cloud/pull/21792)). The `dataplane` chart 2026.12.7 fixes the cause.
+- **Console:** a per-cluster switch for GPU metrics on the GPUs tab ([cloud#21287](https://github.com/unionai/cloud/pull/21287)).
+
 ## 2026.12.5
 
 `version` and `appVersion` move `2026.12.4` → `2026.12.5`, picking up the new
