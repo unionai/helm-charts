@@ -1,5 +1,28 @@
 # dataplane — Release Notes
 
+## 2026.12.7
+
+`version` moves `2026.12.6` → `2026.12.7` and `appVersion` moves `2026.12.5` →
+`2026.12.6`, picking up the new images. Released together with the `controlplane`
+chart 2026.12.6, whose images it matches. No template or values changes.
+
+### Image lookups keep working after the first Google token expires ([cloud#21791](https://github.com/unionai/cloud/pull/21791))
+
+Affects data planes that read Google Artifact Registry with federated credentials
+(workload identity federation), typically clusters running outside Google Cloud.
+Image lookups worked until the first Google access token expired, usually after
+about an hour, then failed with `context canceled` until the pod restarted. The data
+plane now refreshes the token for as long as the pod runs. No configuration change
+is needed.
+
+### GPUs tab: driver, CUDA and share data without GPU Feature Discovery ([cloud#21287](https://github.com/unionai/cloud/pull/21287))
+
+For a GPU node without GPU Feature Discovery labels, the operator proxy reads the
+driver and CUDA versions from the DCGM exporter, and the number of GPU shares from
+GKE labels, the Karpenter GPU count or the exporter. Utilization now comes from
+`DCGM_FI_PROF_GR_ENGINE_ACTIVE` when the exporter collects it, so the values shown
+can differ from earlier releases. The exporter stays off by default.
+
 ## 2026.12.6
 
 `version` moves `2026.12.5` → `2026.12.6` and `appVersion` moves `2026.12.4` →
