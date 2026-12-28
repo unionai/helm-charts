@@ -2644,6 +2644,10 @@ data:
           org: test-org
         identityProviderConfig:
           provider: noop
+      selfServeConfig:
+        onboardingConfig:
+          enableAlreadyOnboardedCheck: true
+          enableServerlessBilling: false
     logger:
       formatter:
         type: json
@@ -8642,6 +8646,16 @@ data:
     
 
 ---
+# Source: controlplane/templates/scylla/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scylla-config
+  namespace: union
+data:
+  scylla.yaml: |
+
+---
 # Source: controlplane/templates/scylla/storageclass.yaml
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -14028,7 +14042,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: identity
-        checksum/config: 865b0986f04eec09da18c694bd9e82dae05db7ba8bbb95e742deca9027fb85f4
+        checksum/config: 3f415ed11d3881f959841a9a44f155777e2452d6b0ee848da12fefb0a1e51d7d
         linkerd.io/inject: disabled
         prometheus.io/path: /metrics
         prometheus.io/port: "10254"
@@ -15732,6 +15746,20 @@ spec:
                 port:
                   name: connect
           - path: /cloudidl.cluster.ClusterStatusService
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: cluster
+                port:
+                  name: connect
+          - path: /cloudidl.fleet.FleetService/*
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: cluster
+                port:
+                  name: connect
+          - path: /cloudidl.fleet.FleetService
             pathType: ImplementationSpecific
             backend:
               service:
@@ -17528,6 +17556,7 @@ spec:
         requests:
           cpu: 2
           memory: 4Gi
+      scyllaConfig: scylla-config
       storage:
         capacity: 100Gi
         storageClassName: scylladb
