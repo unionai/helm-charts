@@ -91,7 +91,7 @@ check-vendored-crds:
 	exit $${fail}
 
 .PHONY: helm-test
-helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test gpu-fault-handling-test
+helm-test: $(TMP_DIR) snapshot-generator-test k3d-storage-test billing-test buildkit-arm-test workload-labels-test rbac-guard-test build-image-task-test inline-leaseworker-test gpu-fault-handling-test llm-gateway-alias-test
 	./tests/run.sh helm
 
 # Every Union workload the dataplane chart renders carries the component label the
@@ -132,6 +132,11 @@ build-image-task-test:
 gpu-fault-handling-test: requirements
 	helm dependency update $(CHART_DIR)
 	uv run python tests/test-gpu-fault-handling.py
+
+.PHONY: llm-gateway-alias-test
+llm-gateway-alias-test: requirements
+	helm dependency update $(CHART_DIR)
+	uv run python tests/test-llm-gateway-alias.py
 
 .PHONY: kubeconform-test
 kubeconform-test:

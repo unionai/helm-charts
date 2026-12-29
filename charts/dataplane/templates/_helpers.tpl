@@ -475,8 +475,10 @@ string is templated and read as the operator reads a boolean.
 {{/*
 "true" when either config.operator.disableClusterPermissions or
 config.configOverrides.operator.disableClusterPermissions (read after templating) is
-true. The GPU guards use it instead of operator.clusterPermissionsDisabled, whose
-precedence lets a false explicit value hide a true override the operator still reads.
+true. The operator merges config-overrides.yaml before config.yaml, so there a quoted
+"false" in config.operator hides a true override (an unquoted one is not rendered). The
+GPU guards use this helper instead of operator.clusterPermissionsDisabled, so that they
+refuse in that case too.
 An empty or null operator override reads as no override, as in that helper.
 */}}
 {{- define "gpu.clusterPermissionsDisabled" -}}
@@ -2861,5 +2863,97 @@ setting and the operator's ReplicaSet/Deployment informer rules.
 {{- $controller := get (.Values.config.operator.apps | default dict) "controller" | default dict -}}
 {{- $wi := get $controller "workloadIdentity" | default dict -}}
 {{- if or (not (hasKey $wi "enabled")) $wi.enabled -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.config is the operator's apps.controller.clusterAlias as YAML: from
+config.configOverrides.operator, with config.operator winning per key: the operator merges its
+config files by name, config-overrides.yaml before config.yaml. Both are read after templating, as
+the operator ConfigMap renders them. A null reads as not set, at every level. It copies key by key
+because merge takes a false for not set.
+*/ -}}
+{{- define "llmGatewayAlias.config" -}}
+{{- $alias := dict -}}
+{{- $overrides := fromYaml (tpl (toYaml (.Values.config.configOverrides | default dict)) .) -}}
+{{- $apps := fromYaml (tpl (toYaml (.Values.config.operator.apps | default dict)) .) -}}
+{{- range $operator := list (get $overrides "operator") (dict "apps" $apps) -}}
+{{- $set := $operator | default dict -}}
+{{- $path := "config.operator" -}}
+{{- range $key := list "apps" "controller" "clusterAlias" -}}
+{{- $set = index $set $key -}}
+{{- $path = printf "%s.%s" $path $key -}}
+{{- if kindIs "invalid" $set -}}
+{{- $set = dict -}}
+{{- else if not (kindIs "map" $set) -}}
+{{- fail (printf "%s must be a map, not %s." $path (toJson $set)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $value := $set -}}
+{{- if not (kindIs "invalid" $value) -}}
+{{- $_ := set $alias $key $value -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $alias -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.enabled is "true" when the operator serves the cluster-local alias of the org's
+default LLM gateway (apps.controller.clusterAlias.enabled in the operator config, off by default):
+the chart then adds the alias Service in the release namespace, the union-llm-gateway ConfigMap the
+operator publishes the alias URL in, and the rights on that ConfigMap: the operator's to update it
+and the leaseworker's to read it. The alias goes through the gateway Envoy, so it needs
+gateway.enabled.
+*/ -}}
+{{- define "llmGatewayAlias.enabled" -}}
+{{- if include "apps.enabled" . -}}
+{{- $alias := fromYaml (include "llmGatewayAlias.config" .) -}}
+{{- if eq (include "dataplane.parseBool" (dict "value" (get $alias "enabled") "ctx" . "key" "config.operator.apps.controller.clusterAlias.enabled")) "true" -}}
+{{- if not (include "serving.renderGateway" .) -}}
+{{- fail "config.operator.apps.controller.clusterAlias.enabled needs gateway.enabled: the LLM gateway alias goes through the gateway Envoy" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.hostLabel is the alias Service's name, the operator's clusterAlias.hostLabel. It is
+llm-gateway or starts with llm-gateway-. No other Service of the release has such a name
+(llmGatewayAlias.checkNames), so the alias never replaces one.
+*/ -}}
+{{- define "llmGatewayAlias.hostLabel" -}}
+{{- $label := dig "hostLabel" "" (fromYaml (include "llmGatewayAlias.config" .)) -}}
+{{- if not (kindIs "string" $label) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel must be a string, not %s." (toJson $label)) -}}
+{{- end -}}
+{{- $label = $label | default "llm-gateway" -}}
+{{- if or (gt (len $label) 63) (not (regexMatch "^llm-gateway(-[-a-z0-9]*[a-z0-9])?$" $label)) -}}
+{{- fail (printf "config.operator.apps.controller.clusterAlias.hostLabel is %q: it must be llm-gateway, or llm-gateway- and more lowercase letters, digits and dashes (at most 63 characters, not a dash at the end)" $label) -}}
+{{- end -}}
+{{- if regexMatch "^llm(-gateway(-.*)?)?$" .Release.Name -}}
+{{- fail (printf "The release name is %q, but the LLM gateway alias is on: subcharts name their Services <release>-<name>, and names that are llm-gateway, or start with llm-gateway-, are for its Service. Use another release name." .Release.Name) -}}
+{{- end -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" "" "values" .Values) -}}
+{{- $label -}}
+{{- end -}}
+
+{{- /*
+llmGatewayAlias.checkNames fails the render when a fullnameOverride, at any depth of the values and
+also a subchart's, is llm-gateway or starts with llm-gateway-.
+*/ -}}
+{{- define "llmGatewayAlias.checkNames" -}}
+{{- if and (kindIs "string" .name) (regexMatch "^llm-gateway(-|$)" (toString .name)) -}}
+{{- fail (printf "%s is %q, but the LLM gateway alias is on: names that are llm-gateway, or start with llm-gateway-, are for its Service. Use another name." .path .name) -}}
+{{- end -}}
+{{- $path := .path -}}
+{{- range $key, $value := .values -}}
+{{- $at := ternary $key (printf "%s.%s" $path $key) (eq $path "") -}}
+{{- if kindIs "map" $value -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" $at "values" $value) -}}
+{{- else if eq $key "fullnameOverride" -}}
+{{- include "llmGatewayAlias.checkNames" (dict "path" $at "name" $value) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
